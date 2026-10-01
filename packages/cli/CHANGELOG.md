@@ -7,117 +7,141 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- Reference Graph quality evaluation now lowercases mixed-case corpus folder
-  names into portable project identifiers, so repositories such as OpenBot are
-  not rejected as `GRAPH_REPO_SCOPE_INVALID` before any facts are scored.
-- G8 shadow comparison now maps ASP.NET root routes such as `GET /` onto one
-  comparable endpoint identity instead of treating the trailing slash as an
-  unsafe empty filesystem locator.
-- G8 completeness comparison no longer treats package binding-precision call
-  coverage (`source-calls-resolved` / `ambiguous` / `unresolved`) as inventory
-  truncation. Those KPIs have no released-CLI counterpart, so `attention` on
-  them must not fail the committed real-workspace corpus with
-  `GRAPH_SHADOW_COMPLETENESS_DIFFERENT`.
-- G8 shadow comparison now keeps package `exports` (and other composer-absent
-  ontology relations) outside the released-CLI comparable relation surface.
-  Those edges remain Graph truth-depth; they are not unapproved shadow
-  regressions against `defines`.
-- Real-workspace qualification now reuses the discovered canonical package
-  graph for the compare pass in the same child. The second pass does not
-  rebuild. No daemon or on-disk cache is introduced.
-- Windows CLI wrapper tests that spawn `dist` now use the same 90s timeout as
-  the Vitest Windows coverage budget instead of a 20s per-test cap.
+## [0.79.0] - 2026-09-30
 
 ### Changed
 
-- Incremental no-change builds reuse the base generation's content-state
-  manifest and semantic stamps, skip a second canonical graph diff when the
-  published graph object is unchanged, and reuse a fresh Git index snapshot
-  when HEAD and the index file are unchanged. Equivalence against an
-  independent current-tree full build stays mandatory. One-file declaration
-  reuse no longer filters the full fact list once per file. Unchanged
-  per-file provider facts are reused instead of rereading the tree, and
-  accepted edges whose fact ids are unchanged keep their previous proof.
-- Isolated Graph producer benchmarks now use schema v5: a host deadline, a
-  per-child timeout that SIGKILLs hung workers, stderr phase logs, and
-  `--skip-full` / `--incremental-kinds` so no-change and one-file can run
-  without mixing four full modes and seven incremental kinds. A timeout
-  writes diagnostics and last phase and does not record a performance claim.
-  Process-cold times are spawn-to-exit, including the child's JSON
-  serialization and stdout write. Process-warm times are the inner build call
-  after warmup. Incremental output is compared to an independent current-tree
-  full build. This is not an installed CLI measurement.
-- Adaptive source-structure extraction now uses the deep-scan file window
-  instead of 25% of it, so large polyglot inventories are not stuck at the
-  2,000-file floor after deep scan already admitted more candidates.
-- G8 Workspace Intelligence consumers now have a package shadow adapter for
-  source projection, query, overlay, Doctor/MCP/runner surfaces and a typed
-  authority receipt. Production still uses the released CLI composer. Host
-  reachability can select the bundled Rust/WASM engine only when it matches
-  TypeScript; users never choose an engine and package-primary replacement
-  remains unauthorized. Unadmitted package-primary calls
-  (`refuseUnadmittedPackagePrimaryExecution`) always throw
-  `GRAPH_PACKAGE_PRIMARY_NOT_ADMITTED`. There is no flag-gated
-  `executePackagePrimaryWithCompare` wrapper around shadow parity.
-- G8 shadow comparison now emits directional leftover identities, relations,
-  proofs and unknown families after mapping version `v2`. Package execution
-  receipts now carry `omittedFiles` and `omittedBytes` from Graph inventory
-  metrics. Duplicated project
-  prefixes and generated `.workspai` locators are normalized only in the
-  comparison projection. Encoded unsafe locators fail closed after decode.
-  Difference approvals must bind mapping version, key and set digest; code-only
-  fallbacks are rejected. The approvals ledger is `v2`. The released CLI remains
-  authoritative. The
-  representative committed Node corpus is the only matrix admission input.
-  Difference approvals default to zero and must be bound to a corpus,
-  source-tree digest and code. Optional local reference repositories are
-  observed when explicitly provided, are not trusted baselines, and are never
-  treated as cross-platform evidence. Isolated child execution is terminated at
-  the deadline. The harness is repository and CI TypeScript only: it forks a
-  `.ts` worker with an absolute `tsx` loader, is not a published CLI runtime
-  capability, and does not add `tsx` as a user install dependency. Nested Graph
-  composition workers still start after the child chdirs to a write sentinel.
-  The representative corpus has no third-party runtime dependencies, so
-  Security Audit does not treat its manifest as a product package. Platform
-  reports require semantic equivalence, measured read-only execution, and
-  recomputed qualification digests. Temporary copies retry Windows
-  `ENOTEMPTY` cleanup after isolated children are killed. Shadow comparison
-  now projects CLI test-suite aggregates onto the same project-level test
-  identity as package test files, inverts `tests` to `contains`, and compares
-  only released-CLI source claims. Manifest scripts, config/docs files, Node
-  builtins, test-file-local symbols, host identity inputs,
-  repository-configuration proofs and unbound deploy/ownership overlays stay
-  outside that comparable surface. Remote Linux, macOS
-  and Windows admission remains pending, and the released CLI remains
-  authoritative.
-- Retried transient Windows `EPERM`, `EBUSY` and `EACCES` failures when
-  replacing the shared workspace registry so concurrent registrations cannot
-  disappear behind a swallowed optional-registry warning.
-- Added a versioned G8 semantic shadow-parity corpus covering identity,
-  relation, proof lineage, unknown accounting, completeness, diagnostics and
-  explicitly reviewed improvements while the released CLI remains authoritative.
-- Made clean CLI builds prepare the private Shared and Graph bundle inputs in
-  dependency order, without invoking the Rust toolchain. Fresh CI runners no
-  longer depend on ignored workspace `dist` directories, while the public CLI
-  still embeds its internal Graph code instead of exposing runtime packages.
-- Routed one-shot test and generator-smoke builds through the same dependency-
-  ordered lifecycle so clean workflow jobs cannot bypass internal bundle-input
-  preparation.
-- Added the first read-only G8 Graph package shadow bridge. It executes the
-  private package from an explicitly prepared project context, preserves the
-  released CLI as the sole authority, bundles all internal code and worker
-  assets into the public CLI artifact, and never falls back silently.
-- Added fail-closed artifact and live-project qualification runners with exact
-  scope, authorization, inventory, provider, policy, resource, version and
-  commit bindings. Comparisons cover semantic identities, relations, proof
-  lineage, unknowns, completeness and diagnostics rather than counts alone.
+- Updated tested Agent Framework baselines to Microsoft Agent Framework Python
+  `1.19.0` with Foundry `1.13.1`, Microsoft Agent Framework .NET `1.22.0`
+  with Foundry `1.22.0-preview.260918.1`, OpenAI Agents Python `0.22.3`, and
+  Google ADK Python `2.10.0`. TypeScript agent starters now pin TypeScript
+  `7.0.2` and `@types/node` `26.6.3`.
+- Aligned generated Python lifecycle code with current upstream contracts:
+  Microsoft agents are entered as async context managers, while Google ADK
+  constructs an `App`, passes it to `Runner`, and closes the runner through
+  its async context.
+- Updated source-ready OpenRouter Client SDK baselines to TypeScript `1.3.33`
+  and Python `1.2.32`. The beta Go SDK remains excluded at `v0.8.32`.
 
 ### Fixed
 
-- Tolerate Windows runner `fsync` `EPERM`/`ENOSYS` during atomic file replace so
-  durability sync cannot abort an otherwise successful overwrite.
+- Release admission, Create hints, and framework user-flow tests now assess
+  the current adapter manifest and version baseline instead of treating the
+  presence of stale inventory evidence as authorization. The complete six-kit
+  baseline is now admitted from Agent Framework Adapter Matrix run 88 after all
+  Linux, macOS, and Windows lanes passed.
+- Validate and normalize an agent instance name before release-admission
+  lookup so malformed path-shaped input fails deterministically.
+- Resolve the September 30 security audit findings by pinning
+  `brace-expansion` `5.0.12` and refreshing the AJV transitive dependency to
+  `fast-uri` `3.1.8`.
+
+## [0.78.0] - 2026-09-23
+
+### Added
+
+- Implemented Google Agent Development Kit adapters for Python (`google-adk`)
+  and TypeScript (`@google/adk`) as independent runtimes in the existing Agent
+  Framework registry. Create kit ids are `agent.google-adk.python` and
+  `agent.google-adk.typescript`. Adapters are labeled `preview`. Gemini
+  Developer API (`gemini-api`) and Vertex AI (`vertex-ai`) are provider
+  profiles, not gateway kits. OpenRouter remains a separate Gateway category.
+  The reviewed v2 release inventory now admits both adapters from the complete
+  Linux, macOS, and Windows qualification matrix. Sequential, parallel, loop,
+  graph Workflow Runtime, A2A, MCP, Agent Engine, and hosted Google tools stay
+  unsupported.
+
+### Changed
+
+- Agent Framework Create refuses any kit that is absent from the reviewed v2
+  admission inventory before `--dry-run` and before project or workspace
+  filesystem mutation. The admitted Google ADK kits remain labeled `preview`
+  while Create and Attach are enabled for their exact reviewed baselines.
+- Google ADK starters emit `event.partial` fragments as display deltas and
+  keep the SDK-recognized final response as canonical streamed text without
+  re-emitting it after fragments. Intermediate metadata does not reset the
+  fragment window; tool-call and function-response events do. Python and
+  TypeScript both use the official final-response predicate. Telemetry stays
+  off unless `WORKSPAI_AGENT_TRACING=1` is set from process startup;
+  credentialless conformance observes a non-recording span without opt-in and
+  a recording span in a separate opted-in process with a test TracerProvider.
+  Starters consume the shared `agent-frameworks/context-loaders` sources
+  instead of OpenAI-owned copies. `OTEL_SDK_DISABLED` is process-global;
+  generated starters are isolated CLI processes. Conformance path filters now
+  include Create, Doctor, and planner contract surfaces. Linux credentialless
+  evidence records `streamingPartialSemantics`, `streamingMetadataInterleaving`,
+  `streamingToolBoundary`, `telemetryDefaultNonRecording`, and
+  `telemetryOptInRecording` as distinct verification-binding fields.
+- Align the CLI bundle-size metrics gate with the existing 10000 KB limit
+  already set on the graph worktree. This ADK branch still inherited the stale
+  3000 KB `origin/main` value, which is why Linux metrics failed at 3068 KB.
+
+### Fixed
+
+- Require the packed enterprise CLI to expose the exact six-adapter release
+  inventory, including Google ADK Python and TypeScript, so package smoke
+  verifies the same admission state as source execution.
+- Allow the generated OpenRouter TypeScript starter install enough time for a
+  cold registry cache without weakening install or credentialless verification
+  failures.
+
+## [0.77.0] - 2026-09-21
+
+### Added
+
+- Introduced the first-class **AI Gateway** Create category (`Unified model
+access and routing`) with OpenRouter Client SDK kits
+  `gateway.openrouter.typescript` (`@openrouter/sdk` `1.3.11`) and
+  `gateway.openrouter.python` (`openrouter` `1.2.11`). Generated projects are
+  server-owned, pin reviewed SDK baselines, keep the model as runtime
+  configuration, and do not call a model during Create. The official Go SDK
+  remains beta and is not included on the Create surface. Attach is unsupported
+  for this surface. Version discovery and three-OS qualification workflows are
+  read-only and do not admit a Workspai release by themselves. This release
+  keeps the surface `source-ready`; it does not label the kits `qualified` or
+  `stable`.
+
+### Changed
+
+- Workspace Model kind/category enums, Create planner native kits, interactive
+  Create, Workspace Run/Verify polyglot lifecycle, and doctor runtime adapters
+  now recognize `gateway` as a first-class project category distinct from
+  Agent Framework.
+- Model Gateway qualification CI runs one job per OS that qualifies both
+  TypeScript and Python adapters, instead of an unused kit axis that duplicated
+  the same suites. Path-triggered runs and manual `full` mode use Linux, macOS,
+  and Windows. Manual `fast` mode stays on Linux. Job-level cache env no longer
+  uses `runner.temp` or a duplicate `NPM_CONFIG_CACHE`; `setup-node` owns the
+  npm cache.
+- Model Gateway version discovery prints the sdk-core candidate diff when the
+  registry and GitHub agree. Exit status `10` means `update-available`; it is
+  not a count of updates. Runtime-support pins are not candidates, and a `0.x`
+  Go release stays excluded.
+
+### Fixed
+
+- Generated Python `max_price` validation now rejects overflow-to-infinity
+  strings, NaN, and non-finite values while preserving accepted numeric strings
+  for the SDK. Stream cleanup in both generated gateways is once-only and
+  prefers iterator `return()`/`close()` over a second SDK close/cancel.
+- Workspace Run stage commands, including `&&` chains, execute as argv and are
+  not passed to a shell. An absolute interpreter path can no longer be expanded
+  by the shell, and Python gateway projects whose install path contains spaces
+  still fail closed on missing credentials.
+- `validateCommand` accepts a space-containing executable path only when that
+  path exists, then falls back to the first token so commands such as
+  `go build ./...` still resolve through `which`.
+- Model Gateway version discovery is a read-only `discover → propose → review
+→ qualify → merge` path. Registry and GitHub must agree before a baseline
+  proposal can be written. Workspace lifecycle qualification no longer returns
+  green when package installation fails.
+- Qualification treats sparse workspace-run init receipts (`errorCategory:
+unknown` and `Stage failed with exit code 1`, including missing npm/pip
+  excerpts) as registry infrastructure, not product failure, and retries once.
+- Doctor and the workspace model keep an OpenRouter gateway as framework
+  `openrouter` and kind `gateway`, instead of collapsing it to generic Python
+  or Node.js. Python src-layout packages are no longer blocked for a missing
+  `src/__init__.py` when a nested package already has one.
 
 ## [0.76.0] - 2026-09-20
 

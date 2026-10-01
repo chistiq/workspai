@@ -66,6 +66,22 @@ describe('kit picker choices', () => {
           value: 'agent.openai.typescript',
           label: 'AI Agent · OpenAI Agents SDK · TypeScript',
         }),
+        expect.objectContaining({
+          value: 'agent.google-adk.python',
+          label: 'AI Agent · Google Agent Development Kit · Python',
+        }),
+        expect.objectContaining({
+          value: 'agent.google-adk.typescript',
+          label: 'AI Agent · Google Agent Development Kit · TypeScript',
+        }),
+        expect.objectContaining({
+          value: 'gateway.openrouter.typescript',
+          label: 'AI Gateway · OpenRouter · TypeScript',
+        }),
+        expect.objectContaining({
+          value: 'gateway.openrouter.python',
+          label: 'AI Gateway · OpenRouter · Python',
+        }),
       ])
     );
   });
@@ -76,6 +92,11 @@ describe('kit picker choices', () => {
       expect.objectContaining({ value: 'frontend', label: 'Frontend' }),
       expect.objectContaining({ value: 'desktop', label: 'Desktop' }),
       expect.objectContaining({ value: 'agent', label: 'AI Agent' }),
+      expect.objectContaining({
+        value: 'gateway',
+        label: 'AI Gateway',
+        hint: 'Unified model access and routing',
+      }),
       expect.objectContaining({ value: 'extension', label: 'Extension' }),
     ]);
   });
@@ -88,18 +109,34 @@ describe('kit picker choices', () => {
     expect(backend.every((choice) => choice.category === 'backend')).toBe(true);
     expect(frontend.length).toBeGreaterThan(5);
     expect(frontend.every((choice) => choice.category === 'frontend')).toBe(true);
-    expect(buildKitPickerChoices('agent')).toHaveLength(4);
+    expect(buildKitPickerChoices('agent')).toHaveLength(6);
     expect(buildKitPickerChoices('agent').map((choice) => choice.value)).toEqual(
       expect.arrayContaining([
         'agent.microsoft.dotnet',
         'agent.microsoft.python',
         'agent.openai.python',
         'agent.openai.typescript',
+        'agent.google-adk.python',
+        'agent.google-adk.typescript',
       ])
     );
     expect(buildKitPickerChoices('agent').every((choice) => choice.category === 'agent')).toBe(
       true
     );
+    expect(
+      buildKitPickerChoices('agent').find((choice) => choice.value === 'agent.google-adk.python')
+        ?.hint
+    ).toBe('python · release-admitted baseline');
+    expect(
+      buildKitPickerChoices('agent').find(
+        (choice) => choice.value === 'agent.google-adk.typescript'
+      )?.hint
+    ).toBe('node · release-admitted baseline');
+    expect(buildKitPickerChoices('gateway')).toHaveLength(2);
+    expect(buildKitPickerChoices('gateway').map((choice) => choice.value)).toEqual([
+      'gateway.openrouter.python',
+      'gateway.openrouter.typescript',
+    ]);
     expect(buildKitPickerChoices('gaming')).toEqual([]);
   });
 });

@@ -5,10 +5,11 @@ import fsExtra from 'fs-extra';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  assessBundledAgentFrameworkRelease,
+  BUILTIN_AGENT_FRAMEWORK_ADAPTERS,
   applyPreparedAgentFrameworkAttachment,
   prepareAgentFrameworkAttachment,
-} from '../agent-frameworks/user-flow.js';
-import { listBundledAgentFrameworkReleaseAdmissions } from '../agent-frameworks/release-admission.js';
+} from '../agent-frameworks/index.js';
 import { readDecisionTransaction } from '../decisions/decision-store.js';
 import { inspectGoalLifecycle } from '../goal-lifecycle.js';
 import { verifyProofCarryingChange } from '../proof-carrying-change.js';
@@ -16,7 +17,15 @@ import { buildWorkspaceModel, writeWorkspaceModel } from '../workspace-model.js'
 import { runWorkspaceIntelligenceChain } from '../workspace-intelligence-runner.js';
 
 const roots: string[] = [];
-const releaseAdmitted = listBundledAgentFrameworkReleaseAdmissions().length === 4;
+function isReleaseAdmitted(adapterId: string): boolean {
+  const adapter = BUILTIN_AGENT_FRAMEWORK_ADAPTERS.find(
+    (candidate) => candidate.manifest.adapter.id === adapterId
+  );
+  return adapter ? assessBundledAgentFrameworkRelease(adapter).status === 'admitted' : false;
+}
+
+const releaseAdmitted = isReleaseAdmitted('microsoft-agent-framework-python');
+const googleAdmitted = isReleaseAdmitted('google-adk-python');
 
 async function fixture(
   options: { secondProject?: boolean; extraProjects?: string[] } = {}
@@ -112,6 +121,41 @@ describe.skipIf(releaseAdmitted)('agent framework user flow fail-closed', () => 
         instanceName: 'primary',
       })
     ).rejects.toThrow(/not release-admitted/i);
+  });
+});
+
+describe.skipIf(googleAdmitted)('Google ADK user flow fail-closed', () => {
+  it('refuses prepare while Google adapters remain outside the reviewed admission inventory', async () => {
+    const { workspacePath } = await fixture();
+    await expect(
+      prepareAgentFrameworkAttachment({
+        workspacePath,
+        project: 'api',
+        runtime: 'python',
+        framework: 'google-adk',
+        instanceName: 'primary',
+      })
+    ).rejects.toThrow(/not release-admitted/i);
+  });
+});
+
+describe.skipIf(!googleAdmitted)('Google ADK user flow', () => {
+  it('prepares a governed attachment from the reviewed admission', async () => {
+    const { workspacePath } = await fixture();
+    await expect(
+      prepareAgentFrameworkAttachment({
+        workspacePath,
+        project: 'api',
+        runtime: 'python',
+        framework: 'google-adk',
+        instanceName: 'primary',
+      })
+    ).resolves.toMatchObject({
+      status: 'planned',
+      frameworkId: 'google-adk',
+      adapterId: 'google-adk-python',
+      runtime: 'python',
+    });
   });
 });
 

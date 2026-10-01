@@ -13,6 +13,8 @@ Map of GitHub Actions workflows in this repository. Use this when editing CI to 
 | Official generator smoke  | `.github/workflows/frontend-generator-smoke.yml`          | Contract-driven official-generator drift gate                                             |
 | Agent Framework matrix    | `.github/workflows/agent-framework-conformance.yml`       | Affected-family Linux PR gate plus manual twelve-lane release qualification and admission |
 | Agent Framework discovery | `.github/workflows/agent-framework-version-discovery.yml` | Weekly PyPI/NuGet candidate report; no commit, PR, or contract rewrite                    |
+| Model Gateway matrix      | `.github/workflows/model-gateway-qualification.yml`       | Three-OS generated-project and lifecycle qualification; manual fast mode stays on Linux   |
+| Model Gateway discovery   | `.github/workflows/model-gateway-version-discovery.yml`   | Weekly npm/PyPI/GitHub candidate report; no baseline write, commit, or PR                 |
 | Security                  | `.github/workflows/security.yml`                          | Path-aware scanning plus the always-resolved `Security Gate`                              |
 | Manual npm release        | `.github/workflows/release-npm-manual.yml`                | Maintainer-only release gate and publish workflow                                         |
 | Discord announcement      | `.github/workflows/discord-release-announcement.yml`      | Preview and publish one idempotent product-aware release announcement                     |
@@ -27,16 +29,25 @@ a report and artifact. It does not commit, open a pull request, regenerate
 Create contracts, or write `release-admissions.v2.json`. A human pin update
 still has to pass the manual `full` mode of `agent-framework-conformance` on
 Linux, macOS, and Windows for every built-in adapter runtime. Pull requests run
-the faster Linux gate only for the affected Microsoft or OpenAI family; shared
-agent-framework surfaces select both, while documentation-only changes skip the
-specialized workflow. The full matrix compiles the nested `agents/primary`
+the faster Linux gate only for the affected Microsoft, OpenAI, or Google family;
+shared agent-framework surfaces select the affected families, while documentation-only
+changes skip the specialized workflow. The full matrix compiles the nested `agents/primary`
 runtime, runs credentialless context-boundary tests, and records manifest-bound
 admission data plus semantic implementation provenance. Promotion requires the
 candidate source commit to equal the checked-out promotion commit. An
 implementation digest is audit evidence, not a runtime lock and not a manual
 maintenance requirement after every routine adapter edit.
-It never sets Foundry or OpenAI credentials. Only a reviewed admission on the protected
+It never sets Foundry, OpenAI, Gemini, or Vertex credentials. Only a reviewed admission on the protected
 version-update branch can promote a green candidate.
+
+OpenRouter AI Gateway kits are not part of the Agent Framework conformance
+matrix. They use a dedicated qualification workflow for generated-project
+install, tests, smoke, missing-key startup, Workspace Run, and Workspace
+Verify. Path-triggered runs and manual `full` mode qualify both adapters on
+Linux, macOS, and Windows. Manual `fast` mode is the only single-OS path.
+Weekly discovery reports newer stable sdk-core versions, with registry and
+GitHub agreement shown as a candidate diff. It does not write the baseline or
+open a pull request. See [AI Gateway](./model-gateways.md).
 
 The PR template at `.github/agent-framework-version-update.md` is for that
 human pin update. It is not opened by the weekly discovery workflow.
@@ -102,7 +113,10 @@ cross-platform qualification is needed. npm and Composer download caches reduce
 repeated network work without treating an earlier commit or calendar-day result
 as proof for a new SHA.
 
-The Windows coverage lane intentionally uses bounded Vitest worker concurrency
+Linux is the only matrix job that collects V8 coverage, and that report is
+text plus `coverage-final.json`. macOS and Windows run the same suite without
+coverage instrumentation and without a second `tsup`, because the job build
+already produced `dist`. The Windows test lane intentionally uses bounded Vitest worker concurrency
 and platform-aware transaction timeouts. Filesystem-heavy workspace tests must
 finish their transaction before teardown; cleanup retries transient Windows
 `EBUSY`, `ENOTEMPTY`, and `EPERM` states instead of converting one slow operation into a
@@ -125,7 +139,7 @@ Validate or preview the current CLI announcement locally:
 npm --workspace workspai run check:release-announcement
 npm --workspace workspai run release:announcement -- \
   --product workspai-cli \
-  --tag v0.76.0 \
+  --tag v0.79.0 \
   --markdown-output /tmp/workspai-discord-announcement.md
 ```
 

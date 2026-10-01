@@ -2,12 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   createBuiltinAgentFrameworkRegistry,
-  listBundledAgentFrameworkReleaseAdmissions,
   parseAgentFrameworkRuntime,
   resolveAgentFrameworkSelection,
 } from '../agent-frameworks/index.js';
-
-const releaseAdmitted = listBundledAgentFrameworkReleaseAdmissions().length === 4;
 
 describe('agent framework selection', () => {
   it('refuses to guess Python when Microsoft and OpenAI are both published', () => {
@@ -27,7 +24,7 @@ describe('agent framework selection', () => {
     ).toMatchObject({
       adapterId: 'microsoft-agent-framework-python',
       frameworkId: 'microsoft-agent-framework',
-      admitted: releaseAdmitted,
+      admitted: true,
     });
   });
 
@@ -76,7 +73,7 @@ describe('agent framework selection', () => {
     ).toMatchObject({
       adapterId: 'openai-agents-python',
       frameworkId: 'openai-agents',
-      admitted: releaseAdmitted,
+      admitted: true,
     });
     expect(
       resolveAgentFrameworkSelection({
@@ -87,7 +84,36 @@ describe('agent framework selection', () => {
     ).toMatchObject({
       adapterId: 'openai-agents-typescript',
       frameworkId: 'openai-agents',
-      admitted: releaseAdmitted,
+      admitted: true,
+    });
+  });
+
+  it('selects Google ADK adapters by framework id and reports reviewed admission exactly', () => {
+    const registry = createBuiltinAgentFrameworkRegistry(
+      {},
+      { trustReviewedReleaseAdmissions: true }
+    );
+    expect(
+      resolveAgentFrameworkSelection({
+        registry,
+        runtime: 'python',
+        framework: 'google-adk',
+      })
+    ).toMatchObject({
+      adapterId: 'google-adk-python',
+      frameworkId: 'google-adk',
+      admitted: true,
+    });
+    expect(
+      resolveAgentFrameworkSelection({
+        registry,
+        runtime: 'node',
+        framework: 'google-adk',
+      })
+    ).toMatchObject({
+      adapterId: 'google-adk-typescript',
+      frameworkId: 'google-adk',
+      admitted: true,
     });
   });
 });

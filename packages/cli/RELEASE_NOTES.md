@@ -5,6 +5,119 @@
 > `rapidkit` commands and `.rapidkit` paths. Use the [CLI README](./README.md) and
 > [Command Reference](./docs/commands-reference.md) for current usage.
 
+## v0.79.0 (September 30, 2026)
+
+### Current agent SDK baselines, fully release-admitted
+
+Workspai 0.79.0 updates the Microsoft, OpenAI Python, Google ADK Python, and
+OpenRouter SDK baselines. Agent Framework Adapter Matrix run 88 passed all
+Linux, macOS, and Windows lanes, so the exact six-adapter candidate is now in
+the reviewed release inventory.
+
+**What's New:**
+
+- Admit Microsoft Agent Framework Python `1.19.0` and .NET `1.22.0`, OpenAI
+  Agents Python `0.22.3`, Google ADK Python `2.10.0`, and the unchanged OpenAI
+  and Google TypeScript baselines.
+- Align Microsoft and Google generated Python code with their current async
+  lifecycle contracts.
+- Update source-ready OpenRouter Client SDK baselines to TypeScript `1.3.33`
+  and Python `1.2.32`.
+- Resolve the September 30 npm audit advisories with `brace-expansion`
+  `5.0.12` and `fast-uri` `3.1.8`.
+
+**Compatibility:** Existing commands and schema versions remain supported.
+OpenAI adapters remain stable; Microsoft and Google ADK adapters remain
+preview; all six exact Agent Framework baselines are release-admitted.
+OpenRouter gateways remain source-ready.
+
+**Publication status:** Released September 30, 2026.
+
+**Install:**
+
+```bash
+npm install -g workspai@0.79.0
+workspai --version
+```
+
+[Full Release Notes](https://github.com/chistiq/workspai/blob/v0.79.0/packages/cli/releases/RELEASE_NOTES_v0.79.0.md)
+
+---
+
+## v0.78.0 (September 23, 2026)
+
+### Release-admitted Google ADK agents for Python and TypeScript
+
+Workspai 0.78.0 adds preview Google ADK starters whose exact Python and
+TypeScript baselines passed the complete Linux, macOS, and Windows
+qualification matrix and entered the reviewed v2 release inventory.
+
+**What's New:**
+
+- Enable `agent.google-adk.python` with `google-adk` `2.9.2` and
+  `agent.google-adk.typescript` with `@google/adk` `2.1.0` for governed Create
+  and Attach.
+- Keep Gemini Developer API and Vertex AI as explicit provider profiles while
+  Google ADK remains the framework identity.
+- Stream official ADK partial events without losing repeated fragments or
+  appending the canonical final response twice.
+- Keep telemetry off by default and verify recording only in a separately
+  opted-in process.
+- Bind packaged CLI availability to the same exact six-adapter reviewed
+  inventory used by source execution.
+
+**Compatibility:** Existing commands and schema versions remain supported.
+Google ADK remains `preview`; OpenAI Agents SDK remains `stable`; Microsoft
+Agent Framework remains `preview`; OpenRouter gateways remain source-ready.
+
+**Publication status:** Released September 23, 2026.
+
+**Install:**
+
+```bash
+npm install -g workspai@0.78.0
+workspai --version
+```
+
+[Full Release Notes](https://github.com/chistiq/workspai/blob/v0.78.0/packages/cli/releases/RELEASE_NOTES_v0.78.0.md)
+
+---
+
+## v0.77.0 (September 21, 2026)
+
+### Source-ready OpenRouter AI Gateway kits
+
+Workspai 0.77.0 adds AI Gateway Create kits for the OpenRouter TypeScript and
+Python Client SDKs. The kits are source-ready. This release does not label
+them qualified or stable.
+
+**What's New:**
+
+- Add `gateway.openrouter.typescript` (`@openrouter/sdk` 1.3.11) and
+  `gateway.openrouter.python` (`openrouter` 1.2.11).
+- Keep Create server-owned, pinned, and free of live model calls. Attach stays
+  unsupported, and the beta Go SDK stays off the Create surface.
+- Keep Doctor and the workspace model on framework `openrouter`, kind
+  `gateway`, and the authored Node.js or Python runtime.
+- Qualify both adapters on Linux, macOS, and Windows when the qualification
+  paths change. Manual fast mode stays on Linux.
+- Show sdk-core version candidates as a diff. Discovery does not write the
+  baseline or admit a release.
+
+**Compatibility:** Existing commands and schema versions remain supported.
+OpenAI Agents SDK adapters stay stable. Microsoft adapters stay preview.
+Workspace Run lifecycle commands run as argv, including `&&` chains, and are
+not passed to a shell.
+
+**Install:**
+
+```bash
+npm install -g workspai@0.77.0
+workspai --version
+```
+
+[Full Release Notes](https://github.com/chistiq/workspai/blob/v0.77.0/packages/cli/releases/RELEASE_NOTES_v0.77.0.md)
+
 ## v0.76.0 (September 20, 2026)
 
 ### Stable OpenAI Agents SDK Adapters

@@ -27,6 +27,10 @@ complete cross-platform matrix is reviewed into that inventory. Public
 commands fail closed rather than silently substituting Microsoft, OpenAI, or
 another runtime.
 
+OpenRouter Client SDK access belongs to the [AI Gateway](./model-gateways.md)
+category. Do not add OpenRouter under Agent Frameworks, and do not use
+`@openrouter/agent` to implement a gateway kit.
+
 ## Published contracts
 
 | Contract                                                                       | Purpose                                                                                  |
@@ -96,15 +100,15 @@ verified from the Microsoft source tree:
 
 | Adapter                            | Tested framework | Runtime         | Authored detection                         |
 | ---------------------------------- | ---------------- | --------------- | ------------------------------------------ |
-| `microsoft-agent-framework-python` | `1.18.0`         | Python `>=3.10` | `agent-framework` PyPI package family      |
-| `microsoft-agent-framework-dotnet` | `1.21.0`         | .NET `>=8.0`    | `Microsoft.Agents.AI` NuGet package family |
+| `microsoft-agent-framework-python` | `1.19.0`         | Python `>=3.10` | `agent-framework` PyPI package family      |
+| `microsoft-agent-framework-dotnet` | `1.22.0`         | .NET `>=8.0`    | `Microsoft.Agents.AI` NuGet package family |
 
 The first provider profile pins its integration independently: Python uses
-`agent-framework-foundry` `1.13.0`, while .NET uses
-`Microsoft.Agents.AI.Foundry` `1.21.0-preview.260911.1` over the stable
-`Microsoft.Agents.AI` `1.21.0` core. Preview integration status is not
+`agent-framework-foundry` `1.13.1`, while .NET uses
+`Microsoft.Agents.AI.Foundry` `1.22.0-preview.260918.1` over the stable
+`Microsoft.Agents.AI` `1.22.0` core. Preview integration status is not
 misrepresented as framework stability. The dedicated .NET test project pins
-`Microsoft.NET.Test.Sdk` `18.10.0` and `xunit.v3.mtp-v2` `4.0.1`.
+`Microsoft.NET.Test.Sdk` `18.10.1` and `xunit.v3.mtp-v2` `4.0.1`.
 
 Each adapter implements detection, scaffold and attach planning, managed-file
 rendering, project context, validation, and runtime resolution. It never
@@ -125,7 +129,9 @@ Loaders share the OpenAI containment contract: canonical path walk, regular-file
 open, 128 KiB cap, UTF-8 JSON, and `schemaVersion: project-context-agent.v1`.
 The Python starter is pip-editable (`[build-system]` + setuptools modules) and
 uses the official Foundry hello-world `Agent(client=FoundryChatClient(...))`
-pattern with three read-only documented tools: `describe_workspai_context`,
+pattern. Agent execution enters the SDK agent as an async context manager so
+framework resources are closed according to the current upstream lifecycle.
+The starter exposes three read-only documented tools: `describe_workspai_context`,
 `read_workspai_project_summary`, and `list_workspai_supported_commands`. The
 .NET starter uses `AIProjectClient.AsAIAgent` plus `AIFunctionFactory.Create`,
 enables `RestorePackagesWithLockFile`, and does not emit invented NuGet lock
@@ -164,11 +170,11 @@ not reuse Microsoft detection, kits, or model-provider defaults.
 
 | Adapter                    | Tested framework | Runtime         | Authored detection                 |
 | -------------------------- | ---------------- | --------------- | ---------------------------------- |
-| `openai-agents-python`     | `0.22.2`         | Python `>=3.10` | exact PyPI package `openai-agents` |
+| `openai-agents-python`     | `0.22.3`         | Python `>=3.10` | exact PyPI package `openai-agents` |
 | `openai-agents-typescript` | `0.18.0`         | Node.js `>=22`  | exact npm package `@openai/agents` |
 
-The TypeScript starter also pins peer `zod` `4.6.5`, TypeScript `5.9.3`, and
-`@types/node` `22.20.3`. The `openai` PyPI or npm package alone is not this
+The TypeScript starter also pins peer `zod` `4.6.5`, TypeScript `7.0.2`, and
+`@types/node` `26.6.3`. The `openai` PyPI or npm package alone is not this
 framework. Generated markers under `.workspai/agent-frameworks/` cannot select
 it.
 
@@ -201,7 +207,7 @@ Claimed capabilities are conservative and independently evidenced:
   hosted tools, and human-approval loops
 
 Python cancellation uses `Runner.max_turns` and `ModelSettings.timeout` from
-`openai-agents` `0.22.2`. `ModelSettings.timeout` is a per-model-request
+`openai-agents` `0.22.3`. `ModelSettings.timeout` is a per-model-request
 timeout applied only on the live model path. Injected `ScriptedModel` runs omit
 it because that setting hung the official test double on Python 3.13.
 TypeScript cancellation uses `maxTurns` plus `AbortSignal` from
@@ -229,20 +235,71 @@ workspace profile. A later adapter-manifest change must not hide a kit.
 Create and Attach still refuse a kit whose adapter is not release-admitted;
 visibility in the picker is not permission to write a blocked adapter.
 Attach still requires `--framework openai-agents` when the
-runtime is shared. OpenAI adapters are labeled `stable`; release admission
-remains blocked until the exact v2 cross-platform candidate is promoted.
+runtime is shared. OpenAI adapters are labeled `stable`; Python `0.22.3` and
+TypeScript `0.18.0` are release-admitted from the complete reviewed matrix.
 Handoffs, MCP, sessions, voice, sandbox, and approval loops stay unsupported.
 Microsoft adapters remain `preview`.
 
-A path-filtered PR gate compiles only the affected Microsoft or OpenAI adapter
-family on Linux. Shared lifecycle, security, registry, admission, and contract
-changes select both families; documentation-only edits do not run adapter
-conformance. The complete twelve-lane matrix is an explicit release-
-qualification operation: it compiles Microsoft Python/.NET and OpenAI
-Python/TypeScript on Linux, macOS, and Windows. Every full-qualification lane
+## Google Agent Development Kit baseline
+
+Google ADK is an agent runtime and orchestration framework. It is not an AI
+Gateway, not OpenRouter, and not a Gemini/Vertex model-provider product.
+Provider profiles in the generated starter are `gemini-api` (Gemini Developer
+API) and `vertex-ai`. OpenRouter stays in the separate Gateway category.
+
+Python `google-adk` and TypeScript `@google/adk` are independent runtimes.
+Exact pins live in `src/agent-frameworks/version-baselines.v1.json`. Discovery
+must re-prove registry and GitHub agreement on the day it runs; TypeScript 2.0
+graph Workflow Runtime is not generalized to Python.
+
+| Adapter                 | Runtime           | Authored detection              |
+| ----------------------- | ----------------- | ------------------------------- |
+| `google-adk-python`     | Python `>=3.10`   | exact PyPI package `google-adk` |
+| `google-adk-typescript` | Node.js `>=20.19` | exact npm package `@google/adk` |
+
+The Python baseline is `google-adk` `2.10.0`. The TypeScript baseline is
+`@google/adk` `2.1.0` with `zod` `4.6.5`, TypeScript `7.0.2`, and
+`@types/node` `26.6.3`. `@google/adk-devtools` is not a v1 dependency. Do not
+run unqualified `npx adk`.
+
+Adapters are labeled `preview`. Create kits are `agent.google-adk.python` and
+`agent.google-adk.typescript`. Python `2.10.0` and TypeScript `2.1.0` are
+admitted by the reviewed v2 Linux, macOS, and Windows evidence. The generic
+admission boundary refuses any unpublished or drifted kit before
+`--dry-run` and before filesystem or workspace mutation. Generated Python code
+uses the current ADK lifecycle: construct `App(root_agent=...)`, pass that app
+to `Runner`, and enter the runner as an async context manager.
+Streaming emits `event.partial` fragments as
+display deltas. The SDK-recognized final response is retained as canonical text
+and is not re-emitted after streamed fragments. Intermediate metadata does not
+close the fragment window; tool-call and function-response events do. Telemetry
+stays off unless `WORKSPAI_AGENT_TRACING=1` is set from process startup;
+otherwise the starter sets `OTEL_SDK_DISABLED=true` before importing ADK. That
+env var is process-global, so the generated starter is an isolated CLI process
+and must not be imported into a host that still needs OpenTelemetry.
+Credentialless conformance observes a non-recording span in a process without
+opt-in and a recording span in a separate opted-in process with a test
+TracerProvider. Context loaders live
+in `src/agent-frameworks/context-loaders/` and are shared by Google, OpenAI, and
+Microsoft adapters. Sequential, parallel, loop, graph workflow, A2A, MCP, Agent Engine,
+Cloud Run, GKE, Google Search, voice, browser agents, and remote agents are
+unsupported. In-memory sessions are process-local, not durable persistence.
+
+Credentialless conformance subclasses the public `BaseLlm` surface. It does not
+monkey-patch private SDK internals and does not call Gemini or Vertex.
+
+A path-filtered PR gate compiles only the affected Microsoft, OpenAI, or Google
+adapter family on Linux. Shared lifecycle, security, registry, admission,
+Create/Doctor integration, and contract changes select the affected families;
+documentation-only edits do not run adapter conformance. The complete matrix is
+an explicit release-qualification operation: it compiles every built-in adapter runtime on Linux,
+macOS, and Windows. Every full-qualification lane
 records all 18 mandatory checks, the exact runtime and framework baseline,
 digests of the adapter manifest and semantic implementation, and one bounded
-evidence file per check. Reports are retained as CI artifacts for review. A
+evidence file per check. Google ADK `verification-binding` evidence records
+`streamingPartialSemantics`, `streamingMetadataInterleaving`,
+`streamingToolBoundary`, `telemetryDefaultNonRecording`, and
+`telemetryOptInRecording` as distinct booleans. Reports are retained as CI artifacts for review. A
 final job validates every evidence path and emits an admission candidate only
 when all three operating-system lanes pass for every built-in adapter.
 Python conformance is pinned to 3.10.11, the final Python 3.10 release with
@@ -287,10 +344,11 @@ npx workspai agent framework plan \
   --name support-agent
 ```
 
-When more than one admitted framework shares a runtime, pass `--framework`
+When more than one published framework shares a runtime, pass `--framework`
 explicitly. Workspai does not guess or fall back. `--runtime python` without
-`--framework` now requires an explicit choice because Microsoft Agent Framework
-and OpenAI Agents SDK are both admitted.
+`--framework` requires an explicit choice because Microsoft Agent Framework,
+OpenAI Agents SDK, and Google ADK are all published. A published choice may
+still be blocked when its current baseline is not release-admitted.
 
 The interactive attach command displays the same plan and asks before granting
 its filesystem effect. Automation must opt in with `--yes` and records the
@@ -319,7 +377,8 @@ consequences rather than unrelated surprises. A blocked or no-op
 request created without an external Goal closes its generated Change and Goal
 instead of leaving actionable lifecycle state behind.
 
-The same admitted lifecycle is available for a new project:
+The same admission-governed lifecycle is available for a new project when the
+selected baseline is currently admitted:
 
 ```bash
 npx workspai create project agent.microsoft.python support-agent
@@ -397,12 +456,12 @@ and unadvertised runtimes fail closed.
 
 The generic boundary was hardened against two deliberately different
 integration shapes: a filesystem-first Node.js framework and the
-multi-language Microsoft Agent Framework. OpenAI Agents SDK Python and
-TypeScript adapters now share that same create, attach, detection, ownership,
-and verification host. They are selectable for Create and Attach only after
-their exact manifest digest, framework baseline, runtime, and platform list
-enter the reviewed release-admission inventory. Microsoft adapters remain
-selectable while their current inventory entries stay valid.
+multi-language Microsoft Agent Framework. OpenAI Agents SDK and Google ADK
+Python and TypeScript adapters share that same create, attach, detection,
+ownership, and verification host. They are selectable for Create and Attach
+only while their exact manifest digest, framework baseline, runtime, and
+platform list remain in the reviewed release-admission inventory. All six
+current baselines are admitted by Agent Framework Adapter Matrix run 88.
 
 ## Implementation sequence
 
@@ -411,8 +470,9 @@ selectable while their current inventory entries stay valid.
 2. Use the framework-neutral registry, detector, and bounded manifest loader.
 3. Review the Microsoft Python and .NET digest-bound evidence produced by the
    full conformance matrix.
-4. Review the OpenAI Python and TypeScript digest-bound evidence produced by
-   the same matrix; do not treat local Linux success as multi-OS admission.
+4. Review the OpenAI and Google Python and TypeScript digest-bound evidence
+   produced by the same matrix; do not treat local Linux success as multi-OS
+   admission.
 5. Keep automated upstream discovery separate from release authority: report
    newer registry versions, then update pins only through a reviewed change.
    Re-run the full matrix before treating a new pin as independently proven.

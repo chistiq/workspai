@@ -21,7 +21,9 @@ export default defineConfig({
     exclude: [...configDefaults.exclude, 'test-data/**'],
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'json', 'html'],
+      // HTML is a local report. CI keeps text plus coverage-final.json; Codecov
+      // reads that JSON, and writing the HTML tree on a runner is wasted I/O.
+      reporter: process.env.CI ? ['text', 'json'] : ['text', 'json', 'html'],
       include: [
         'src/index.ts',
         'src/workspace.ts',
@@ -42,6 +44,8 @@ export default defineConfig({
         'src/core-bridge/**/*.ts',
         'src/generators/**/*.ts',
         'src/agent-frameworks/adapters/openai-agents/**/*.ts',
+        'src/agent-frameworks/adapters/google-adk/**/*.ts',
+        'src/model-gateways/**/*.ts',
         'src/observability/**/*.ts',
         'src/runtime-adapters/**/*.ts',
         'src/utils/**/*.ts',

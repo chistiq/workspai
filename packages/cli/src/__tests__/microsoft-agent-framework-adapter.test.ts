@@ -119,6 +119,7 @@ describe('Microsoft Agent Framework adapters', () => {
     expect(entrypoint).toContain('redact');
     expect(entrypoint).toContain('read_user_prompt');
     expect(entrypoint).toContain('run_stream');
+    expect(entrypoint).toContain('async with agent');
     expect(agent).toContain('describe_workspai_context');
     expect(agent).toContain('read_workspai_project_summary');
     expect(agent).toContain('list_workspai_supported_commands');
@@ -374,6 +375,8 @@ describe('Microsoft Agent Framework adapters', () => {
     await fs.writeFile(path.join(root, 'requirements.txt'), 'agent-framework-foundry==1.17.0\n');
     const registry = createBuiltinAgentFrameworkRegistry();
     expect(registry.list().map((entry) => entry.manifest.adapter.id)).toEqual([
+      'google-adk-python',
+      'google-adk-typescript',
       'microsoft-agent-framework-dotnet',
       'microsoft-agent-framework-python',
       'openai-agents-python',

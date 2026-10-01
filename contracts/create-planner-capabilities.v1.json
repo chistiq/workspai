@@ -118,7 +118,7 @@
       "plannerFramework": "microsoft-agent-framework",
       "category": "agent",
       "owner": "workspai",
-      "stability": "stable",
+      "stability": "preview",
       "versionPolicy": "tested-baseline",
       "moduleSupport": false,
       "workspacePythonEngine": "none"
@@ -130,7 +130,7 @@
       "plannerFramework": "microsoft-agent-framework",
       "category": "agent",
       "owner": "workspai",
-      "stability": "stable",
+      "stability": "preview",
       "versionPolicy": "tested-baseline",
       "moduleSupport": false,
       "workspacePythonEngine": "none"
@@ -153,6 +153,54 @@
       "framework": "openai-agents",
       "plannerFramework": "openai-agents",
       "category": "agent",
+      "owner": "workspai",
+      "stability": "stable",
+      "versionPolicy": "tested-baseline",
+      "moduleSupport": false,
+      "workspacePythonEngine": "none"
+    },
+    {
+      "id": "agent.google-adk.python",
+      "runtime": "python",
+      "framework": "google-adk",
+      "plannerFramework": "google-adk",
+      "category": "agent",
+      "owner": "workspai",
+      "stability": "preview",
+      "versionPolicy": "tested-baseline",
+      "moduleSupport": false,
+      "workspacePythonEngine": "none"
+    },
+    {
+      "id": "agent.google-adk.typescript",
+      "runtime": "node",
+      "framework": "google-adk",
+      "plannerFramework": "google-adk",
+      "category": "agent",
+      "owner": "workspai",
+      "stability": "preview",
+      "versionPolicy": "tested-baseline",
+      "moduleSupport": false,
+      "workspacePythonEngine": "none"
+    },
+    {
+      "id": "gateway.openrouter.typescript",
+      "runtime": "node",
+      "framework": "openrouter",
+      "plannerFramework": "openrouter",
+      "category": "gateway",
+      "owner": "workspai",
+      "stability": "stable",
+      "versionPolicy": "tested-baseline",
+      "moduleSupport": false,
+      "workspacePythonEngine": "none"
+    },
+    {
+      "id": "gateway.openrouter.python",
+      "runtime": "python",
+      "framework": "openrouter",
+      "plannerFramework": "openrouter",
+      "category": "gateway",
       "owner": "workspai",
       "stability": "stable",
       "versionPolicy": "tested-baseline",
@@ -470,7 +518,7 @@
       "canExecuteCreate": true,
       "versionPolicy": "latest-stable",
       "officialCommands": [
-        "npx create-electron-app@latest <name> --template=vite-typescript"
+        "npx create-electron-app@latest <name> --template vite --typescript"
       ],
       "adoptAfterCreate": true,
       "category": "desktop"

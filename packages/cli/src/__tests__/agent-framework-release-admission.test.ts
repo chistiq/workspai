@@ -9,21 +9,49 @@ import {
 } from '../agent-frameworks/index.js';
 
 describe('agent framework release admission', () => {
-  it('admits exactly the four adapters promoted from the reviewed v2 matrix', () => {
+  it('keeps the reviewed inventory while blocking adapters changed after promotion', () => {
     const admissions = listBundledAgentFrameworkReleaseAdmissions();
-    expect(admissions.map((admission) => admission.id).sort()).toEqual(
+    expect(admissions.map((admission) => admission.id).sort()).toEqual([
+      'google-adk-python',
+      'google-adk-typescript',
+      'microsoft-agent-framework-dotnet',
+      'microsoft-agent-framework-python',
+      'openai-agents-python',
+      'openai-agents-typescript',
+    ]);
+    expect(
       BUILTIN_AGENT_FRAMEWORK_ADAPTERS.map((adapter) => adapter.manifest.adapter.id).sort()
-    );
+    ).toEqual([
+      'google-adk-python',
+      'google-adk-typescript',
+      'microsoft-agent-framework-dotnet',
+      'microsoft-agent-framework-python',
+      'openai-agents-python',
+      'openai-agents-typescript',
+    ]);
 
-    for (const adapter of BUILTIN_AGENT_FRAMEWORK_ADAPTERS) {
-      const resolution = assessBundledAgentFrameworkRelease(adapter);
-      expect(resolution.status).toBe('admitted');
-      expect(resolution.blockers).toEqual([]);
-    }
+    expect(
+      Object.fromEntries(
+        BUILTIN_AGENT_FRAMEWORK_ADAPTERS.map((adapter) => [
+          adapter.manifest.adapter.id,
+          assessBundledAgentFrameworkRelease(adapter).status,
+        ])
+      )
+    ).toEqual({
+      'microsoft-agent-framework-python': 'admitted',
+      'microsoft-agent-framework-dotnet': 'admitted',
+      'openai-agents-python': 'admitted',
+      'openai-agents-typescript': 'admitted',
+      'google-adk-python': 'admitted',
+      'google-adk-typescript': 'admitted',
+    });
   });
 
   it('records deterministic implementation provenance without making it runtime authority', () => {
-    const adapter = BUILTIN_AGENT_FRAMEWORK_ADAPTERS[0];
+    const adapter = BUILTIN_AGENT_FRAMEWORK_ADAPTERS.find(
+      (candidate) => candidate.manifest.adapter.id === 'openai-agents-typescript'
+    );
+    if (!adapter) throw new Error('OpenAI TypeScript adapter fixture is missing.');
     const changed = {
       ...adapter,
       render: (input: Parameters<typeof adapter.render>[0]) => ({
@@ -64,7 +92,7 @@ describe('agent framework release admission', () => {
   });
 
   it('keeps raw registries blocked and admits reviewed adapters only when explicitly trusted', () => {
-    const adapterId = BUILTIN_AGENT_FRAMEWORK_ADAPTERS[0].manifest.adapter.id;
+    const adapterId = 'openai-agents-typescript';
     expect(createBuiltinAgentFrameworkRegistry().resolveAdapter(adapterId).status).toBe('blocked');
     expect(
       createBuiltinAgentFrameworkRegistry(
@@ -79,7 +107,7 @@ describe('agent framework release admission', () => {
     ).not.toHaveProperty('releaseAdapter');
   });
 
-  it('keeps stable-labeled OpenAI adapters visible and admitted after promotion', () => {
+  it('keeps every promoted adapter visible with its declared stability', () => {
     const registry = createBuiltinAgentFrameworkRegistry(
       {},
       { trustReviewedReleaseAdmissions: true }
@@ -89,11 +117,16 @@ describe('agent framework release admission', () => {
       status: registry.resolveAdapter(entry.manifest.adapter.id).status,
       stability: entry.manifest.adapter.stability,
     }));
-    expect(adapters.filter((adapter) => adapter.status === 'admitted')).toHaveLength(4);
+    expect(adapters.filter((adapter) => adapter.status === 'admitted')).toHaveLength(6);
     expect(
       adapters
         .filter((adapter) => adapter.id.startsWith('openai-agents-'))
         .every((adapter) => adapter.status === 'admitted' && adapter.stability === 'stable')
+    ).toBe(true);
+    expect(
+      adapters
+        .filter((adapter) => adapter.id.startsWith('google-adk-'))
+        .every((adapter) => adapter.status === 'admitted' && adapter.stability === 'preview')
     ).toBe(true);
     expect(
       createBuiltinAgentFrameworkRegistry().resolveAdapter('openai-agents-python').status

@@ -9,9 +9,20 @@ import path from 'path';
 import * as cliPrompts from '../cli-ui/prompts.js';
 import * as frontendProject from '../frontend-project.js';
 import * as officialProject from '../official-project.js';
-import { listBundledAgentFrameworkReleaseAdmissions } from '../agent-frameworks/release-admission.js';
+import {
+  assessBundledAgentFrameworkRelease,
+  BUILTIN_AGENT_FRAMEWORK_ADAPTERS,
+} from '../agent-frameworks/index.js';
 
-const releaseAdmitted = listBundledAgentFrameworkReleaseAdmissions().length === 4;
+function isReleaseAdmitted(adapterId: string): boolean {
+  const adapter = BUILTIN_AGENT_FRAMEWORK_ADAPTERS.find(
+    (candidate) => candidate.manifest.adapter.id === adapterId
+  );
+  return adapter ? assessBundledAgentFrameworkRelease(adapter).status === 'admitted' : false;
+}
+
+const releaseAdmitted = isReleaseAdmitted('openai-agents-python');
+const googleAdmitted = isReleaseAdmitted('google-adk-python');
 
 describe('handleCreateOrFallback - wrapper flags handling', () => {
   let tmpDir: string;
@@ -84,6 +95,10 @@ describe('handleCreateOrFallback - wrapper flags handling', () => {
     expect(runSpy).not.toHaveBeenCalled();
     const output = stdoutSpy.mock.calls.map((call) => String(call[0])).join('\n');
     expect(output).toContain('Usage: npx workspai create project');
+    expect(output).toContain('agent.google-adk.python Google Agent Development Kit · Python');
+    expect(output).toContain(
+      'agent.google-adk.typescript Google Agent Development Kit · TypeScript'
+    );
     expect(output).not.toContain('Usage: rapidkit create project');
   });
 
@@ -143,6 +158,105 @@ describe('handleCreateOrFallback - wrapper flags handling', () => {
       expect(stderrSpy.mock.calls.map((call) => String(call[0])).join('')).toMatch(
         /not release-admitted/i
       );
+    },
+    60_000
+  );
+
+  it.skipIf(googleAdmitted)(
+    'refuses Google ADK kits until their adapters are release-admitted',
+    async () => {
+      await create.createProject('agent-workspace', {
+        parentDirectory: tmpDir,
+        profile: 'minimal',
+        skipPythonEngine: true,
+        skipGit: true,
+        yes: true,
+      });
+      const workspacePath = path.join(tmpDir, 'agent-workspace');
+      process.chdir(workspacePath);
+      const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const snapshotWorkspace = async () =>
+        (await fsExtra.readdir(path.join(workspacePath, '.workspai'), { recursive: true })).sort();
+      const beforeWorkspace = await snapshotWorkspace();
+
+      const dryRun = await index.handleCreateOrFallback([
+        'create',
+        'project',
+        'agent.google-adk.python',
+        'google-python-agent',
+        '--dry-run',
+      ]);
+      expect(dryRun).toBe(1);
+      expect(await fsExtra.pathExists(path.join(workspacePath, 'google-python-agent'))).toBe(false);
+      expect(await snapshotWorkspace()).toEqual(beforeWorkspace);
+      expect(stderrSpy.mock.calls.map((call) => String(call[0])).join('')).toMatch(
+        /not release-admitted/i
+      );
+
+      stderrSpy.mockClear();
+      const code = await index.handleCreateOrFallback([
+        'create',
+        'project',
+        'agent.google-adk.python',
+        'google-python-agent',
+        '--skip-git',
+        '--yes',
+      ]);
+
+      expect(code).toBe(1);
+      expect(await fsExtra.pathExists(path.join(workspacePath, 'google-python-agent'))).toBe(false);
+      expect(await snapshotWorkspace()).toEqual(beforeWorkspace);
+      expect(stderrSpy.mock.calls.map((call) => String(call[0])).join('')).toMatch(
+        /not release-admitted/i
+      );
+    },
+    60_000
+  );
+
+  it.skipIf(!googleAdmitted)(
+    'creates admitted Google ADK Python and TypeScript projects',
+    async () => {
+      await create.createProject('agent-workspace', {
+        parentDirectory: tmpDir,
+        profile: 'minimal',
+        skipPythonEngine: true,
+        skipGit: true,
+        yes: true,
+      });
+      const workspacePath = path.join(tmpDir, 'agent-workspace');
+      process.chdir(workspacePath);
+
+      expect(
+        await index.handleCreateOrFallback([
+          'create',
+          'project',
+          'agent.google-adk.python',
+          'google-python-agent',
+          '--skip-git',
+          '--yes',
+        ])
+      ).toBe(0);
+      expect(
+        await fsExtra.pathExists(
+          path.join(workspacePath, 'google-python-agent', 'agents', 'primary', 'main.py')
+        )
+      ).toBe(true);
+
+      expect(
+        await index.handleCreateOrFallback([
+          'create',
+          'project',
+          'agent.google-adk.typescript',
+          'google-typescript-agent',
+          '--skip-git',
+          '--yes',
+        ])
+      ).toBe(0);
+      expect(
+        await fsExtra.pathExists(
+          path.join(workspacePath, 'google-typescript-agent', 'agents', 'primary', 'src', 'main.ts')
+        )
+      ).toBe(true);
     },
     60_000
   );
@@ -297,6 +411,155 @@ describe('handleCreateOrFallback - wrapper flags handling', () => {
       expect.arrayContaining([expect.objectContaining({ slug: 'broken-agent' })])
     );
   }, 60_000);
+
+  it('creates OpenRouter gateway projects without installing dependencies or calling a model', async () => {
+    await create.createProject('gateway-workspace', {
+      parentDirectory: tmpDir,
+      profile: 'minimal',
+      skipPythonEngine: true,
+      skipGit: true,
+      yes: true,
+    });
+    const workspacePath = path.join(tmpDir, 'gateway-workspace');
+    process.chdir(workspacePath);
+    const stdoutSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    const typescriptCode = await index.handleCreateOrFallback([
+      'create',
+      'project',
+      'gateway.openrouter.typescript',
+      'ts-gateway',
+      '--skip-git',
+      '--yes',
+    ]);
+    const pythonCode = await index.handleCreateOrFallback([
+      'create',
+      'project',
+      'gateway.openrouter.python',
+      'py-gateway',
+      '--skip-git',
+      '--yes',
+    ]);
+
+    expect(typescriptCode).toBe(0);
+    expect(pythonCode).toBe(0);
+    expect(await fsExtra.pathExists(path.join(workspacePath, 'ts-gateway', 'src', 'main.ts'))).toBe(
+      true
+    );
+    expect(await fsExtra.pathExists(path.join(workspacePath, 'py-gateway', 'main.py'))).toBe(true);
+    expect(await fsExtra.pathExists(path.join(workspacePath, 'ts-gateway', 'node_modules'))).toBe(
+      false
+    );
+    expect(await fsExtra.pathExists(path.join(workspacePath, 'py-gateway', '.venv'))).toBe(false);
+    const output = stdoutSpy.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(output.toLowerCase()).not.toContain('authorization: bearer');
+    const contract = await fsExtra.readJson(
+      path.join(workspacePath, '.workspai', 'workspace.contract.json')
+    );
+    expect(contract.projects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ slug: 'ts-gateway', kit: 'gateway.openrouter.typescript' }),
+        expect.objectContaining({ slug: 'py-gateway', kit: 'gateway.openrouter.python' }),
+      ])
+    );
+    const model = await fsExtra.readJson(
+      path.join(workspacePath, '.workspai', 'reports', 'workspace-model.json')
+    );
+    expect(
+      model.projects.find((project: { name?: string }) => project.name === 'ts-gateway')
+    ).toMatchObject({
+      kind: 'gateway',
+      category: 'gateway',
+      kit: 'gateway.openrouter.typescript',
+    });
+    expect(model.identity.categories).toEqual(expect.arrayContaining(['gateway']));
+  }, 90_000);
+
+  it('supports dry-run, JSON, duplicate, and invalid-name contracts for gateway create', async () => {
+    await create.createProject('gateway-flags', {
+      parentDirectory: tmpDir,
+      profile: 'minimal',
+      skipPythonEngine: true,
+      skipGit: true,
+      yes: true,
+    });
+    const workspacePath = path.join(tmpDir, 'gateway-flags');
+    process.chdir(workspacePath);
+    const stdoutSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    const dryRun = await index.handleCreateOrFallback([
+      'create',
+      'project',
+      'gateway.openrouter.typescript',
+      'preview-gateway',
+      '--dry-run',
+      '--json',
+    ]);
+    expect(dryRun).toBe(0);
+    expect(await fsExtra.pathExists(path.join(workspacePath, 'preview-gateway'))).toBe(false);
+    const jsonText = stdoutSpy.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(jsonText).toContain('"dryRun": true');
+    expect(jsonText).toContain('gateway.openrouter.typescript');
+
+    const invalid = await index.handleCreateOrFallback([
+      'create',
+      'project',
+      'gateway.openrouter.python',
+      'Not Valid',
+      '--skip-git',
+    ]);
+    expect(invalid).toBe(1);
+
+    const created = await index.handleCreateOrFallback([
+      'create',
+      'project',
+      'gateway.openrouter.python',
+      'once-gateway',
+      '--skip-git',
+      '--yes',
+    ]);
+    expect(created).toBe(0);
+    const duplicate = await index.handleCreateOrFallback([
+      'create',
+      'project',
+      'gateway.openrouter.python',
+      'once-gateway',
+      '--skip-git',
+      '--yes',
+    ]);
+    expect(duplicate).toBe(1);
+    const stderr = stderrSpy.mock.calls.map((call) => String(call[0])).join('');
+    expect(stderr).toMatch(/already exists|invalid|must/i);
+  }, 90_000);
+
+  it('creates a gateway project under a path that contains spaces', async () => {
+    await create.createProject('gateway-spaces', {
+      parentDirectory: tmpDir,
+      profile: 'minimal',
+      skipPythonEngine: true,
+      skipGit: true,
+      yes: true,
+    });
+    const workspacePath = path.join(tmpDir, 'gateway-spaces');
+    const outputDir = path.join(workspacePath, 'nested kits');
+    await fsExtra.ensureDir(outputDir);
+    process.chdir(workspacePath);
+    const code = await index.handleCreateOrFallback([
+      'create',
+      'project',
+      'gateway.openrouter.typescript',
+      'space-gateway',
+      '--output',
+      outputDir,
+      '--skip-git',
+      '--yes',
+    ]);
+    expect(code).toBe(0);
+    expect(await fsExtra.pathExists(path.join(outputDir, 'space-gateway', 'package.json'))).toBe(
+      true
+    );
+  }, 90_000);
 
   it('maps explicit --skip-install to the core scaffold-only contract', async () => {
     vi.spyOn(coreExec, 'resolveRapidkitPython').mockResolvedValue();

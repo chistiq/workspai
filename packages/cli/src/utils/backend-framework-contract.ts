@@ -28,6 +28,8 @@ export type BackendRuntimeFamily =
 export type BackendPlatformKey =
   | 'microsoft-agent-framework'
   | 'openai-agents'
+  | 'google-adk'
+  | 'openrouter'
   | 'fastapi'
   | 'django'
   | 'flask'
@@ -141,6 +143,24 @@ const BACKEND_CONTRACTS: Record<BackendPlatformKey, BackendContractDescriptor> =
     importStack: 'unknown',
     aliases: ['openai-agents', 'openai agents', 'openai agents sdk'],
     kitPrefixes: ['agent.openai'],
+  },
+  'google-adk': {
+    key: 'google-adk',
+    runtime: 'python',
+    displayName: 'Google Agent Development Kit',
+    supportTier: 'extended',
+    importStack: 'unknown',
+    aliases: ['google-adk', 'google adk', 'google agent development kit', 'adk'],
+    kitPrefixes: ['agent.google-adk', 'agent.google.'],
+  },
+  openrouter: {
+    key: 'openrouter',
+    runtime: 'node',
+    displayName: 'OpenRouter',
+    supportTier: 'extended',
+    importStack: 'unknown',
+    aliases: ['openrouter'],
+    kitPrefixes: ['gateway.openrouter'],
   },
   fastapi: {
     key: 'fastapi',
@@ -784,7 +804,11 @@ export function getBackendFrameworkContract(key: BackendPlatformKey): BackendFra
 }
 
 export function isAgentFrameworkPlatformKey(key: BackendPlatformKey): boolean {
-  return key === 'microsoft-agent-framework' || key === 'openai-agents';
+  return key === 'microsoft-agent-framework' || key === 'openai-agents' || key === 'google-adk';
+}
+
+function preservesAuthoredRuntime(key: BackendPlatformKey): boolean {
+  return isAgentFrameworkPlatformKey(key) || key === 'openrouter';
 }
 
 export function detectBackendFrameworkFromHints(input: {
@@ -795,7 +819,7 @@ export function detectBackendFrameworkFromHints(input: {
   const byKit = findByKitName(input.kitName);
   if (byKit !== 'unknown') {
     const detected = buildDetection(byKit, 'high', 'kit');
-    return isAgentFrameworkPlatformKey(byKit) && input.runtime
+    return preservesAuthoredRuntime(byKit) && input.runtime
       ? { ...detected, runtime: normalizeBackendRuntimeFamily(input.runtime) }
       : detected;
   }
@@ -803,7 +827,7 @@ export function detectBackendFrameworkFromHints(input: {
   const byFramework = normalizeBackendPlatformKey(input.framework);
   if (byFramework !== 'unknown') {
     const detected = buildDetection(byFramework, 'high', 'framework');
-    return isAgentFrameworkPlatformKey(byFramework) && input.runtime
+    return preservesAuthoredRuntime(byFramework) && input.runtime
       ? { ...detected, runtime: normalizeBackendRuntimeFamily(input.runtime) }
       : detected;
   }
