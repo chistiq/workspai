@@ -1,109 +1,65 @@
-# Workspai NPM — Documentation Index
+# Workspai documentation
 
-Workspai helps people and tools understand the same software system. Use these
-guides to connect existing projects, create new ones, map their relationships,
-check changes, prepare AI context, and automate release checks.
+**New here? Start with your project.** You do not need to learn the architecture
+or move your source to try Workspai.
 
-Start with the [main README](../README.md) for the product overview, or use the
-quickstart below. `workspai` is the main package and command; `wspai` is only a
-shorter optional name.
+[Product overview](../README.md) · [Command reference](./commands-reference.md) ·
+[Glossary](./GLOSSARY.md)
 
-## Quickstart: from zero to value in 60 seconds
+## First run
 
-You have an existing project. You want AI agents (and your team) to understand
-it as a system—not just a pile of files. Three commands:
+You need **Node.js 20.19+ and npm**. In your project's terminal:
 
 ```bash
-# Step 1: Adopt the project (it stays where it is)
-cd /path/to/your/project
 npx workspai adopt .
+npx workspai workspace intelligence run --for-agent generic
+```
 
-# Step 2: Build the full workspace intelligence
+Workspai adds metadata and agent entry files to your project and saves shared
+reports in a linked workspace. The system map and checks do not require an AI
+API key. Read the terminal summary to find context and checks that need attention.
+
+Starting a new project? Run `npx workspai create` for guided setup.
+
+## What do you want to do next?
+
+| Your goal | Start here |
+| --- | --- |
+| Set up an existing or new project | [Getting started](./creating-workspaces-and-projects.md) |
+| Connect Codex, Claude Code, Cursor, or Copilot | [Agent setup](./agent-entry.md) |
+| Find relationships and their source references | [Explore the graph](./workspace-knowledge-graph.md) |
+| Give an agent a specific outcome | [Plan a goal](./goal-packs.md) |
+| Record and verify an agent's changes | [Proof-Carrying Change](./proof-carrying-change.md) |
+| Fix a reported blocker | [Doctor](./doctor-command.md) · [Repair workflow](./workspace-repair-engine.md) |
+| Run checks in CI | [CI guide](./ci-workflows.md) |
+
+You can keep working from the same project terminal. After changes, rerun the
+intelligence command to refresh the saved view. A blocked check names something
+to investigate; an empty graph search means no current evidence proves a match.
+
+## For CI and automation
+
+Use the strict JSON runner:
+
+```bash
 npx workspai workspace intelligence run --for-agent generic --strict --json
-
-# Step 3: Validate the canonical agent entry
-npx workspai agent bootstrap --for-agent generic --strict --json
 ```
 
-That is it. Your project now has:
+[Runner behavior and exit codes](./workspace-intelligence-runner.md) ·
+[Generated files and schemas](./contracts/ARTIFACT_CATALOG.md)
 
-- A **Workspace Model** describing every project, runtime, and dependency
-- A **Knowledge Graph** with searchable, proof-backed relationships
-- **Agent grounding** files (`AGENTS.md`, Cursor rules, Claude rules, etc.)
-- **Health checks** that name what is broken and why
+## Building agents or model gateways?
 
-Continue from the same project terminal for any Workspai command—no `cd` needed.
+[Agent framework adapters](./agent-framework-adapters.md) covers the supported
+framework kits. [Model gateways](./model-gateways.md) covers server-owned SDK
+starters. These are separate from giving a coding agent context about your project.
 
-Use `generic` for a vendor-neutral context pack, or select a published host
-target such as `codex`, `claude`, `gemini`, `qwen`, `kimi`, `grok`, `copilot`,
-`cursor`, `windsurf`, or `amazon-q`. Agent Sync publishes shared files and thin
-host adapters that route every consumer to the same evidence.
+## Reference library
 
-Use the release pipeline when you need the broader release workflow:
+Looking for a specific feature, integration, or contract? Open the complete index.
 
-```bash
-npx workspai pipeline --json --strict
-```
-
-Adoption keeps source in place. The command maps the system and its
-connections, checks what changes may affect, runs health and release checks,
-and prepares focused AI context under `.workspai/`. When the workspace is not
-ready, the report shows the reason and points to the files or reports behind
-it. Automation details and supported AI tools are documented in the
-[Unified runner](./workspace-intelligence-runner.md). See the
-[Artifact Catalog](./contracts/ARTIFACT_CATALOG.md) for exact paths, writers,
-schemas, and consumers.
-
-To start with a new workspace instead:
-
-```bash
-npx workspai create workspace my-workspace --profile minimal --yes
-cd ~/.workspai/workspaces/my-workspace
-npx workspai create project nextjs web --yes
-```
-
-From the workspace terminal, create a project, use `adopt` to link one in place,
-or use `import` to copy or clone one into the workspace.
-
-## Table of contents
-
-- [Choose a guide by goal](#choose-a-guide-by-goal)
-- [User documentation](#user-documentation)
-- [Operations & security](#operations--security)
-- [AI module recommendations](#ai-module-recommendations)
-- [Technical contracts](#technical-contracts)
-- [Contributor documentation](#contributor-documentation)
-- [Validation commands](#validation-commands)
-
-## Choose a guide by goal
-
-| I want to…                                         | Start here                                                                                  | Expected outcome                                                         |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Create a workspace or project                      | [Creating workspaces and projects](./creating-workspaces-and-projects.md)                   | A registered project with canonical `.workspai` metadata                 |
-| Bring an existing repository under governance      | [Workspace operations](./workspace-operations.md#import-and-adoption)                       | Source stays in place with `adopt`, or is copied/cloned with `import`    |
-| Run the complete intelligence loop                 | [Unified runner](./workspace-intelligence-runner.md)                                        | One ordered run report with durable stage evidence                       |
-| Turn plain language into governed work             | [Goal Packs](./goal-packs.md)                                                               | A scope-bound, evidence-pinned plan and portable agent handoff           |
-| Prove what an agent changed and why                | [Proof-Carrying Change](./proof-carrying-change.md)                                         | A Goal-bound, effect-receipted, independently verified change capsule    |
-| Define or implement an agent framework integration | [Agent Framework Adapter Contract](./agent-framework-adapters.md)                           | One provider-neutral manifest, ownership boundary, and conformance gate  |
-| Create a server-owned model gateway                | [AI Gateway](./model-gateways.md)                                                           | OpenRouter TypeScript or Python Client SDK starter with workspace lifecycle |
-| Ground an agent before broad source discovery      | [Canonical-first agent entry](./agent-entry.md)                                             | A portable receipt for host discovery, evidence integrity, and freshness |
-| Repair a blocker through an approved transaction   | [Workspace Repair Engine](./workspace-repair-engine.md)                                     | Checkpointed execution, validation, canonical verify, and safe rollback  |
-| Observe current CLI and Studio activity            | [Workspai Live](./workspace-live-activity.md)                                               | One bounded activity projection for terminal, IDE, replay, and capture   |
-| Set a release, security, or coverage outcome       | [Verified engineering goals](./workspace-intelligence-runner.md#verified-engineering-goals) | A durable success contract with a current evidence-backed verdict        |
-| Ask an architecture or dependency question         | [Workspace Knowledge Graph](./workspace-knowledge-graph.md)                                 | A bounded answer with proof references rather than the whole graph       |
-| Measure agent token, cost, and outcome efficiency  | [Workspace Intelligence Evaluation](./workspace-intelligence-evaluation.md)                 | A live, provenance-aware report suitable for CLI, IDE, and CI            |
-| Benchmark bounded retrieval across fixed scenarios | [Workspace Intelligence Benchmark](./workspace-intelligence-benchmark.md)                   | An offline suite with honest estimate/measurement boundaries             |
-| Integrate CI or release gates                      | [CI workflows](./ci-workflows.md)                                                           | Machine-readable exit codes and uploadable evidence                      |
-| Find the writer, schema, or path for an output     | [Artifact Catalog](./contracts/ARTIFACT_CATALOG.md)                                         | One canonical source instead of path guessing                            |
-| Understand Workspai terminology                    | [Glossary](./GLOSSARY.md)                                                                   | Shared meanings for model, graph, evidence, gate, and artifacts          |
-| Review or change the main product README           | [README content contract](./README_CONTENT_CONTRACT.md)                                     | Stable narrative, claim boundaries, and machine-enforced drift rules     |
-| Choose a first contribution path                   | [Contribution Hub](../../../.github/CONTRIBUTING.md)                                        | One bounded task, support route, and file-aware validation plan          |
-| Contribute to the CLI                              | [Development](./DEVELOPMENT.md)                                                             | Local build, test, contract, and documentation gates                     |
-
-There are two different AI-facing features. Workspace Intelligence is
-deterministic, proof-backed, and does not require an AI API key. The optional
-module recommender uses embeddings to suggest FastAPI or NestJS modules; start
-with [AI Quickstart](./AI_QUICKSTART.md) only when that is your goal.
+<details>
+<summary>All guides, technical contracts, and contributor resources</summary>
 
 ## User documentation
 
@@ -210,35 +166,11 @@ npm run validate:docs-examples # example JSON/YAML in docs
 npm run smoke:readme           # CLI help smoke for documented commands
 ```
 
-## Repository layout
 
-```text
-workspai/
-├── README.md                 # Monorepo overview
-├── package.json              # Private workspace root
-└── packages/
-    └── cli/
-        ├── README.md         # CLI user hub (install, quickstarts, doc links)
-        ├── CHANGELOG.md
-        ├── RELEASE_NOTES.md
-        ├── releases/         # Per-version release notes
-        └── docs/
-            ├── README.md     # This index
-            ├── README_CONTENT_CONTRACT.md
-            ├── commands-reference.md
-            ├── workspace-knowledge-graph.md
-            ├── workspace-intelligence-evaluation.md
-            ├── workspace-operations.md
-            ├── workspace-run.md
-            ├── ci-workflows.md
-            ├── doctor-command.md
-            ├── OPEN_SOURCE_USER_SCENARIOS.md
-            ├── config-file-guide.md
-            ├── SECURITY.md
-            ├── SETUP.md
-            ├── DEVELOPMENT.md
-            ├── contracts/    # Contract docs (mirrors + matrices)
-            └── …             # AI guides, policies, examples
-```
+</details>
 
-Enterprise governance runbooks are maintained outside this OSS docs tree.
+## Help and feedback
+
+[Ask a question](https://github.com/chistiq/workspai/discussions) ·
+[Report a problem](https://github.com/chistiq/workspai/issues) ·
+[Contribute](../../../.github/CONTRIBUTING.md)
