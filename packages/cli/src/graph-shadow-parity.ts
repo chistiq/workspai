@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 
 import {
-  classifyModuleSpecifier,
-  resolveEcmaScriptModuleLocator,
-} from '../../graph/src/domain/module-resolution.js';
+  referenceClassifyModuleSpecifier as classifyModuleSpecifier,
+  referenceResolveEcmaScriptModuleLocator as resolveEcmaScriptModuleLocator,
+} from './graph-package-runtime.js';
 import { GRAPH_INVENTORY_SURFACE } from './graph-package-runtime.js';
 
 import {
@@ -67,6 +67,24 @@ export interface LegacyGraphShadowInput {
   diagnostics: readonly { code: string }[];
 }
 
+export interface PackageGraphProofEvidence {
+  id?: string;
+  sourceKind?: string;
+  relativeLocator?: string;
+  pointer?: string;
+  line?: number;
+  column?: number;
+  digest?: { algorithm?: string; canonicalization?: string; value?: string };
+  artifact?: {
+    id: string;
+    generationId: string;
+    schemaId?: string;
+    mediaType?: string;
+    relativeLocator?: string;
+  };
+  producer?: { id: string; version?: string };
+}
+
 export interface PackageGraphShadowInput {
   graph: {
     contract: { id: string; version: string };
@@ -85,17 +103,32 @@ export interface PackageGraphShadowInput {
       from: string;
       to: string;
       relation: string;
+      state?: string;
+      facts?: readonly string[];
+      derivations?: readonly string[];
+      freshness?: {
+        status: 'current' | 'stale' | 'unknown';
+        validUntil?: string;
+        renewal?: string;
+      };
       proof: {
         state?: string;
         authorities?: readonly string[];
-        inputDigest?: { algorithm?: string; value?: string };
-        evidence: readonly {
-          relativeLocator?: string;
-          digest?: { algorithm?: string; value?: string };
+        policy?: { id: string; version: string };
+        corroborationGroups?: readonly {
+          root: string;
+          evidence: readonly PackageGraphProofEvidence[];
         }[];
+        counterEvidence?: readonly PackageGraphProofEvidence[];
+        missingRequirements?: readonly string[];
+        evaluatedAt?: string;
+        explanationCode?: string;
+        inputDigest?: { algorithm?: string; canonicalization?: string; value?: string };
+        evidence: readonly PackageGraphProofEvidence[];
       };
     }[];
     unresolved: readonly unknown[];
+    disputes?: readonly { id: string; factIds: readonly string[] }[];
     diagnostics: readonly { code: string }[];
   };
   quality: {
@@ -111,6 +144,9 @@ export interface PackageGraphShadowInput {
       enumeratedEntryCount?: number;
       policyDigest?: string;
     }[];
+    staleZones?: readonly { scope: string; reason: string }[];
+    conflicts?: readonly { id: string; factIds: readonly string[] }[];
+    providerFailures?: readonly { providerId: string; code: string }[];
   };
   /** Complete portable proof locators when the host still owns provider batches. */
   evidenceLocators?: readonly string[];

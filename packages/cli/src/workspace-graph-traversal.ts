@@ -1,3 +1,4 @@
+import { executeWorkspaceAlgorithm } from './graph-package-workspace-algorithms.js';
 import type {
   WorkspaceDependencyGraph,
   WorkspaceGraphEdge,
@@ -94,19 +95,6 @@ export function buildGraphTraversalIndex(graph: {
   return { forward, reverse, kindsByPair, nodeIds };
 }
 
-function representativeKind(
-  index: GraphTraversalIndex,
-  predecessor: string,
-  node: string,
-  direction: TraversalDirection
-): WorkspaceGraphEdgeKind | null {
-  // For dependents traversal we walked an edge `node → predecessor` (predecessor
-  // depends on node); for dependencies we walked `predecessor → node`.
-  const key = direction === 'dependents' ? pairKey(node, predecessor) : pairKey(predecessor, node);
-  const kinds = index.kindsByPair.get(key);
-  return kinds && kinds.length > 0 ? kinds[0] : null;
-}
-
 /**
  * Deterministic breadth-first traversal from `originIds`. Returns every reached
  * node (origins included, at distance 0) with shortest distance, shortest path,
@@ -128,43 +116,16 @@ export function traverseWithIndex(
 ): Map<string, ReachedNode> {
   const direction = options.direction ?? 'dependents';
   const maxDepth = options.maxDepth ?? Number.POSITIVE_INFINITY;
-  const adjacency = direction === 'dependents' ? index.reverse : index.forward;
-
-  const reached = new Map<string, ReachedNode>();
-  // Deterministic, de-duplicated origin order.
-  const origins = [...new Set(originIds)].sort((a, b) => a.localeCompare(b));
-  const queue: string[] = [];
-
-  for (const origin of origins) {
-    if (!reached.has(origin)) {
-      reached.set(origin, { id: origin, distance: 0, path: [origin], via: null });
-      queue.push(origin);
-    }
-  }
-
-  let head = 0;
-  while (head < queue.length) {
-    const current = queue[head++];
-    const currentNode = reached.get(current);
-    if (!currentNode || currentNode.distance >= maxDepth) {
-      continue;
-    }
-    const neighbors = adjacency.get(current) ?? [];
-    for (const neighbor of neighbors) {
-      if (reached.has(neighbor)) {
-        continue;
-      }
-      reached.set(neighbor, {
-        id: neighbor,
-        distance: currentNode.distance + 1,
-        path: [...currentNode.path, neighbor],
-        via: representativeKind(index, current, neighbor, direction),
-      });
-      queue.push(neighbor);
-    }
-  }
-
-  return reached;
+  const rows = executeWorkspaceAlgorithm({
+    operation: 'workspace-traversal',
+    origins: [...new Set(originIds)].sort((a, b) => a.localeCompare(b)),
+    adjacency: Object.fromEntries(direction === 'dependents' ? index.reverse : index.forward),
+    kinds: Object.fromEntries(index.kindsByPair),
+    direction,
+    maxDepth:
+      maxDepth === Number.NEGATIVE_INFINITY ? -1 : Number.isFinite(maxDepth) ? maxDepth : null,
+  }) as ReachedNode[];
+  return new Map(rows.map((row) => [row.id, row]));
 }
 
 /** Transitive dependents of the origins (the blast radius of a change). */
@@ -220,38 +181,15 @@ export function closureFromAdjacency(
   options: { maxDepth?: number } = {}
 ): AdjacencyClosure {
   const maxDepth = options.maxDepth ?? Number.POSITIVE_INFINITY;
-  const reached = new Set<string>();
-  const depth = new Map<string, number>();
-  const queue: string[] = [];
-
-  for (const origin of origins) {
-    if (!reached.has(origin)) {
-      reached.add(origin);
-      depth.set(origin, 0);
-      queue.push(origin);
-    }
-  }
-  const originCount = reached.size;
-
-  let head = 0;
-  while (head < queue.length) {
-    const current = queue[head++];
-    const currentDepth = depth.get(current) ?? 0;
-    if (currentDepth >= maxDepth) {
-      continue;
-    }
-    const next = adjacency.get(current);
-    if (!next) {
-      continue;
-    }
-    for (const candidate of next) {
-      if (!reached.has(candidate)) {
-        reached.add(candidate);
-        depth.set(candidate, currentDepth + 1);
-        queue.push(candidate);
-      }
-    }
-  }
-
-  return { reached, added: reached.size - originCount };
+  const uniqueOrigins = [...new Set(origins)];
+  const rows = executeWorkspaceAlgorithm({
+    operation: 'workspace-traversal',
+    origins: uniqueOrigins,
+    closureOnly: true,
+    adjacency: Object.fromEntries([...adjacency].map(([id, neighbors]) => [id, [...neighbors]])),
+    maxDepth:
+      maxDepth === Number.NEGATIVE_INFINITY ? -1 : Number.isFinite(maxDepth) ? maxDepth : null,
+  }) as ReachedNode[];
+  const reached = new Set(rows.map((row) => row.id));
+  return { reached, added: reached.size - uniqueOrigins.length };
 }

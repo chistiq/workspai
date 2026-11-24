@@ -18,7 +18,7 @@ describe('native composition measurement harness', () => {
         encoding: 'utf8',
       }
     );
-    expect(JSON.parse(output)).toMatchObject({ check: 'pass', orders: 2 });
+    expect(JSON.parse(output)).toMatchObject({ check: 'pass', orders: 3 });
   });
 
   it('keeps a fresh-process campaign unadmitted', () => {

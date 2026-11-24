@@ -79,7 +79,9 @@ export {
   isGraphFactAdmitted,
   markAdmittedGraphSnapshot,
   markGraphFactAdmitted,
+  ownProductNestedValue,
   rememberAdmittedFactCanonical,
+  sealProductOwnedGraphFact,
 } from './admitted-graph-facts.js';
 export { graphInputMediaType } from './input-media-type.js';
 export {

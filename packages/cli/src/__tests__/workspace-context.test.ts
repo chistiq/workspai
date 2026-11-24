@@ -26,6 +26,60 @@ describe('workspace agent context', () => {
     }
   });
 
+  it('requires an unambiguous selector for duplicate names and scopes commands by project path', async () => {
+    const workspacePath = await makeTempDir('workspai-context-duplicate-');
+    await fsExtra.outputJson(path.join(workspacePath, '.workspai/workspace.json'), {
+      name: 'duplicate',
+    });
+    for (const name of ['a', 'b'])
+      await fsExtra.outputJson(path.join(workspacePath, name, '.workspai/project.json'), {
+        name,
+        runtime: 'node',
+        framework: 'node',
+      });
+    const model = await buildWorkspaceModel({ workspacePath, cache: false });
+    expect(model.projects).toHaveLength(2);
+    for (const project of model.projects) {
+      project.name = 'shared';
+      project.commands.fleetStages = ['test'];
+    }
+    await expect(
+      buildWorkspaceAgentContext({ workspacePath, model, scope: 'project:shared' })
+    ).rejects.toThrow('GRAPH_PROJECT_NAME_AMBIGUOUS');
+    const context = await buildWorkspaceAgentContext({ workspacePath, model, scope: 'project:b' });
+    expect(context.projects.map((project) => project.path)).toEqual(['b']);
+    expect(
+      context.safeCommands.some((command) =>
+        command.execute.endsWith('workspace run test --scope project:b')
+      )
+    ).toBe(true);
+  });
+
+  it('does not publish counts from a rejected previous graph into the agent context', async () => {
+    const workspacePath = await makeTempDir('rk-context-rejected-graph-');
+    await fsExtra.outputJson(path.join(workspacePath, '.workspai/workspace.json'), {
+      name: 'context',
+    });
+    await fsExtra.outputJson(
+      path.join(workspacePath, '.workspai/reports/workspace-knowledge-graph.json'),
+      {
+        schemaVersion: 'workspace-knowledge-graph.v1',
+        source: {
+          kind: 'workspace-model',
+          artifact: '.workspai/reports/workspace-model.json',
+          hashAlgorithm: 'sha256',
+          hash: '0'.repeat(64),
+        },
+        quality: { entityCount: 999, relationCount: 998, proofCount: 997 },
+      }
+    );
+    const context = await buildWorkspaceAgentContext({ workspacePath, agent: 'codex' });
+    expect(context.knowledgeGraph.available).toBe(false);
+    expect(context.knowledgeGraph).not.toHaveProperty('entityCount');
+    expect(context.knowledgeGraph).not.toHaveProperty('relationCount');
+    expect(context.knowledgeGraph).not.toHaveProperty('proofCount');
+  });
+
   it('builds a vendor-neutral context pack from the workspace model', async () => {
     const workspacePath = await makeTempDir('rk-context-');
     await fsExtra.outputJson(path.join(workspacePath, '.rapidkit', 'workspace.json'), {

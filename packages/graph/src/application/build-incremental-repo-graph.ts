@@ -56,6 +56,7 @@ import {
   providersRequiredForAddedInputs,
 } from './providers-required-for-added-inputs.js';
 import { applyQueryCacheInvalidations } from './query-cache.js';
+import type { GraphCompositionSource } from './composition-types.js';
 import type { GraphRepoBuildResult } from './repo-build-types.js';
 import { overlayExecutedIncrementalAccounting } from './summarize-incremental-accounting.js';
 
@@ -140,6 +141,16 @@ function manifestCarriesCurrentStamps(
   manifest: GraphContentStateManifest,
   stamps: GraphIncrementalSemanticStamps
 ): boolean {
+  const recordedProviders = new Set(
+    manifest.shardDependencies.flatMap((shard) => [...shard.providerStages])
+  );
+  const currentProviders = Object.keys(stamps.providers);
+  if (
+    (currentProviders.length > 0 && manifest.shardDependencies.length === 0) ||
+    currentProviders.some((providerId) => !recordedProviders.has(providerId))
+  ) {
+    return false;
+  }
   for (const shard of manifest.shardDependencies) {
     const expected = semanticDependenciesForShard(stamps, shard.providerStages);
     const have = new Set(
@@ -171,6 +182,10 @@ function providersToExecute(
     }
   }
   return Object.freeze([...toRecompute].sort());
+}
+
+function hasUnreplayableStreamOutput(source: GraphCompositionSource): boolean {
+  return (source.streamedFactCount ?? 0) > 0;
 }
 
 function failedInventory(cancelled: boolean): GraphFileInventoryResult {
@@ -362,11 +377,23 @@ export async function buildIncrementalRepoGraph(
           semanticStamps: stamps,
           ...(unchangedLeaves ? { trustIdenticalManifest: true } : {}),
         });
+        const receiptBoundUnchangedReuse =
+          unchangedLeaves &&
+          planned.status === 'complete' &&
+          planned.comparison.changedInputs.length === 0 &&
+          request.providersToRecompute.length === 0 &&
+          Boolean(request.baseGraph && request.baseCompositionReceipt && request.baseQuality) &&
+          request.baseProviderSummaries?.length === request.providers.length &&
+          request.baseProviderSummaries.every(
+            (summary) =>
+              !['failed', 'cancelled', 'invalid'].includes(summary.collection) &&
+              !['blocked', 'unknown', 'failed', 'invalid'].includes(summary.detection)
+          );
         if (
           unchangedLeaves &&
           planned.status === 'complete' &&
           planned.comparison.changedInputs.length === 0 &&
-          planned.providersToRecompute.length === 0
+          (planned.providersToRecompute.length === 0 || receiptBoundUnchangedReuse)
         ) {
           reuseUnchangedManifest = true;
           unchangedPlan = planned;
@@ -382,61 +409,88 @@ export async function buildIncrementalRepoGraph(
         const inventoryMembershipChanged = planned.comparison.changedInputs.some((change) =>
           ['added', 'deleted', 'rename-candidate'].includes(change.kind)
         );
-        toRecompute = inventoryMembershipChanged
-          ? Object.freeze([...registered].sort((left, right) => left.localeCompare(right)))
-          : providersToExecute(
-              registered,
-              [
-                ...planned.providersToRecompute,
-                ...addedRequired,
-                ...(planned.status === 'partial' ? registered : []),
-              ],
-              request.providersToRecompute,
-              reusable
-            );
+        toRecompute = receiptBoundUnchangedReuse
+          ? Object.freeze([])
+          : inventoryMembershipChanged
+            ? Object.freeze([...registered].sort((left, right) => left.localeCompare(right)))
+            : providersToExecute(
+                registered,
+                [
+                  ...planned.providersToRecompute,
+                  ...addedRequired,
+                  ...(planned.status === 'partial' ? registered : []),
+                ],
+                request.providersToRecompute,
+                reusable
+              );
         const reusedSources = Object.freeze(
           request.baseSources.filter((source) => !toRecompute.includes(source.manifest.id))
         );
 
+        const canReuseVerifiedCanonicalGraph =
+          reuseUnchangedManifest &&
+          unchangedPlan?.status === 'complete' &&
+          unchangedPlan.comparison.changedInputs.length === 0 &&
+          toRecompute.length === 0 &&
+          Boolean(request.baseGraph && request.baseCompositionReceipt && request.baseQuality);
+        const reusedStreamCannotBeReplayed = reusedSources.some(hasUnreplayableStreamOutput);
+
         const planningFailed = planned.status === 'failed';
-        build = planningFailed
-          ? failedBuild('failed', [
-              ...inventoryReread.diagnostics,
-              ...inventory.diagnostics,
-              ...planned.diagnostics,
-            ])
-          : await buildRepoGraph({
-              ...request,
-              admittedInputs,
-              compositionReuse: Object.freeze({
-                reusedSources,
-                providersToRecompute: toRecompute,
-              }),
-              ...(reusedSources.length === request.baseSources.length &&
-              request.baseGraph &&
-              request.baseCompositionReceipt
-                ? {
-                    reuseCanonicalBuild: {
-                      graph: request.baseGraph,
-                      receipt: request.baseCompositionReceipt,
-                      ...(request.baseQuality ? { quality: request.baseQuality } : {}),
-                    },
-                  }
-                : {}),
-            });
+        if (reusedStreamCannotBeReplayed && !canReuseVerifiedCanonicalGraph) {
+          // A bounded stream's WGF bytes are intentionally released after
+          // admission. Reusing only its receipt placeholder would silently
+          // publish a partial graph. Re-run the full native build until a
+          // replayable compact snapshot format is available.
+          executeAsFull = true;
+        } else {
+          build = planningFailed
+            ? failedBuild('failed', [
+                ...inventoryReread.diagnostics,
+                ...inventory.diagnostics,
+                ...planned.diagnostics,
+              ])
+            : await buildRepoGraph({
+                ...request,
+                admittedInputs,
+                ...(canReuseVerifiedCanonicalGraph
+                  ? {
+                      verifiedIncrementalCanonicalReuse: true,
+                      ...(request.baseProviderSummaries
+                        ? { verifiedIncrementalProviderSummaries: request.baseProviderSummaries }
+                        : {}),
+                    }
+                  : {}),
+                compositionReuse: Object.freeze({
+                  reusedSources,
+                  providersToRecompute: toRecompute,
+                }),
+                ...(reusedSources.length === request.baseSources.length &&
+                request.baseGraph &&
+                request.baseCompositionReceipt
+                  ? {
+                      reuseCanonicalBuild: {
+                        graph: request.baseGraph,
+                        receipt: request.baseCompositionReceipt,
+                        ...(request.baseQuality ? { quality: request.baseQuality } : {}),
+                      },
+                    }
+                  : {}),
+              });
+        }
       }
     }
 
     if (executeAsFull && !build) {
       reuseUnchangedManifest = false;
-      build = await buildRepoGraph({
-        root: request.root,
-        scope: request.scope,
-        ontology: request.ontology,
-        providers: request.providers,
-        policy: request.policy,
-        ports: request.ports,
-      });
+      const {
+        admittedInputs: _priorInputs,
+        compositionReuse: _compositionReuse,
+        reuseCanonicalBuild: _reuseCanonicalBuild,
+        verifiedIncrementalCanonicalReuse: _verifiedIncrementalCanonicalReuse,
+        verifiedIncrementalProviderSummaries: _verifiedIncrementalProviderSummaries,
+        ...fullBuildRequest
+      } = request;
+      build = await buildRepoGraph(fullBuildRequest);
       admittedInputs = build.admittedInputs ?? [];
       inventory = {
         status:

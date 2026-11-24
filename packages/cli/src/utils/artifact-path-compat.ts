@@ -6,6 +6,7 @@ import fsExtra from 'fs-extra';
 import { assertWorkspaceArtifactContract } from '../contracts/artifact-contract-registry.js';
 import { WORKSPACE_SUPPLEMENTAL_ARTIFACTS } from '../contracts/workspace-intelligence-runtime-registry.js';
 import { replaceExistingPathWithTemporary } from './atomic-file-replace.js';
+import { writeJsonFrames } from './write-json-frames.js';
 import { toLegacyRapidkitArtifactPath, toWorkspaiArtifactPath } from './workspace-paths.js';
 
 function assertWorkspaceContainedPath(workspacePath: string, relativePath: string): string {
@@ -507,7 +508,7 @@ export async function writeWorkspaceArtifactJson(
   const primaryPath = resolveWorkspaceArtifactPath(workspacePath, relativePath);
 
   await replaceArtifactAtomically(workspacePath, primaryPath, (temporaryPath) =>
-    fsExtra.writeJson(temporaryPath, payload, { spaces: 2 })
+    writeJsonFrames(temporaryPath, payload)
   );
 
   emitActivityArtifact({ workspacePath, relativePath });
@@ -597,7 +598,7 @@ export async function writeWorkspaceArtifactJsonSetAcrossRoots(
       for (let index = 0; index < normalized.length; index += 1) {
         const artifact = normalized[index];
         await replaceArtifactAtomically(artifact.rootPath, artifact.path, (temporaryPath) =>
-          fsExtra.writeJson(temporaryPath, artifact.payload, { spaces: 2 })
+          writeJsonFrames(temporaryPath, artifact.payload)
         );
         const failAfter = Number(process.env.WORKSPAI_TEST_FAIL_ARTIFACT_SET_AFTER ?? 0);
         if (Number.isInteger(failAfter) && failAfter === index + 1) {

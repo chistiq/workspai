@@ -5,6 +5,23 @@ import { fileURLToPath } from 'node:url';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = path.resolve(packageRoot, '../..');
+
+// Local replacement is a separate explicit decision, never a fabricated remote admission.
+const localRegistry = JSON.parse(
+  fs.readFileSync(path.join(repositoryRoot, 'independent-packages.json'), 'utf8')
+);
+if (
+  localRegistry.packages.some(
+    (entry) =>
+      entry.name === '@workspai/graph' && entry.cliRuntimeIntegration === 'package-primary-local'
+  )
+) {
+  const { auditLocalCutover } = await import('./check-g8-local-cutover.mjs');
+  const report = auditLocalCutover();
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  process.exit(report.failures.length ? 1 : 0);
+}
+
 const failures = [];
 const commitPattern = /^[a-f0-9]{40}$/u;
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;

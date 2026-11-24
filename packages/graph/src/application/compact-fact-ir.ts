@@ -11,8 +11,17 @@ import {
  * Digest ordering stays in TypeScript because it is `localeCompare`.
  */
 export const COMPACT_FACT_MAGIC = 'WGF1';
-export const COMPACT_FACT_VERSION = 1;
+/** v2 keeps the v1 semantic layout but encodes counts and string ids as ULEB128. */
+export const COMPACT_FACT_VERSION = 2;
 export const COMPACT_FACT_BATCH_LIMIT = 8_192;
+const COMPACT_FACT_WIRE_V1_VERSION = 1;
+const COMPACT_FACT_MAX_INPUT_BYTES = 24 * 1024 * 1024;
+
+/** Fixed-u32 batch header and records (legacy wire). */
+export const COMPACT_FACT_WIRE_V1 = 1 as const;
+/** ULEB128 counts and string ids (production encoder default). */
+export const COMPACT_FACT_WIRE_V2 = 2 as const;
+export type CompactFactWireVersion = typeof COMPACT_FACT_WIRE_V1 | typeof COMPACT_FACT_WIRE_V2;
 
 const FLAG_EXTENSIONS = 1;
 const FLAG_LITERAL_OBJECT = 2;
@@ -21,6 +30,49 @@ const FLAG_FRESHNESS_RENEWAL = 4;
 export interface CompactFactBatch {
   readonly bytes: Uint8Array;
   readonly count: number;
+}
+
+/**
+ * Read the fact count from a WGF1/WGF2 header without full decode.
+ * Returns undefined when the header is truncated or not a compact batch.
+ */
+export function readCompactFactBatchCount(bytes: Uint8Array): number | undefined {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 12) return undefined;
+  if (bytes.byteLength > COMPACT_FACT_MAX_INPUT_BYTES) return undefined;
+  if (
+    bytes[0] !== 0x57 /* W */ ||
+    bytes[1] !== 0x47 /* G */ ||
+    bytes[2] !== 0x46 /* F */ ||
+    bytes[3] !== 0x31 /* 1 */
+  ) {
+    return undefined;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const version = view.getUint32(4, true);
+  let offset = 8;
+  const readCount = (): number | undefined => {
+    if (version === COMPACT_FACT_WIRE_V1_VERSION) {
+      if (offset + 4 > bytes.byteLength) return undefined;
+      const value = view.getUint32(offset, true);
+      offset += 4;
+      return value;
+    }
+    if (version === COMPACT_FACT_VERSION) {
+      let value = 0;
+      for (let shift = 0; shift <= 28; shift += 7) {
+        if (offset >= bytes.byteLength) return undefined;
+        const byte = bytes[offset++]!;
+        if (shift === 28 && (byte & 0xf0) !== 0) return undefined;
+        value |= (byte & 0x7f) << shift;
+        if ((byte & 0x80) === 0) return value >>> 0;
+      }
+      return undefined;
+    }
+    return undefined;
+  };
+  const count = readCount();
+  if (count === undefined || count === 0 || count > COMPACT_FACT_BATCH_LIMIT) return undefined;
+  return count;
 }
 
 class ByteWriter {
@@ -40,6 +92,19 @@ class ByteWriter {
     this.ensure(4);
     this.view.setUint32(this.offset, value, true);
     this.offset += 4;
+  }
+
+  varUint(value: number): void {
+    if (!Number.isSafeInteger(value) || value < 0 || value > 0xffff_ffff) {
+      throw new Error('compact-fact-varuint');
+    }
+    this.ensure(5);
+    let remaining = value >>> 0;
+    while (remaining >= 0x80) {
+      this.buffer[this.offset++] = (remaining & 0x7f) | 0x80;
+      remaining >>>= 7;
+    }
+    this.buffer[this.offset++] = remaining;
   }
 
   bytes(value: Uint8Array): void {
@@ -156,6 +221,20 @@ function supportedLiteral(value: GraphLiteralValue): boolean {
 export function encodeCompactFactBatch(
   facts: readonly GraphWorkspaceFact[]
 ): CompactFactBatch | undefined {
+  return encodeCompactFactBatchWire(facts, COMPACT_FACT_WIRE_V2);
+}
+
+/**
+ * Encodes a supported batch using the requested on-wire integer width.
+ * Semantic layout is identical; only header counts and field words differ.
+ */
+export function encodeCompactFactBatchWire(
+  facts: readonly GraphWorkspaceFact[],
+  wireVersion: CompactFactWireVersion
+): CompactFactBatch | undefined {
+  if (wireVersion !== COMPACT_FACT_WIRE_V1 && wireVersion !== COMPACT_FACT_WIRE_V2) {
+    return undefined;
+  }
   if (facts.length === 0 || facts.length > COMPACT_FACT_BATCH_LIMIT) return undefined;
   if (!facts.every(compactFactSupported)) return undefined;
   const table = new StringTable();
@@ -240,18 +319,22 @@ export function encodeCompactFactBatch(
   }
 
   const writer = new ByteWriter();
+  const useVarint = wireVersion === COMPACT_FACT_WIRE_V2;
+  const writeCount = useVarint
+    ? (value: number) => writer.varUint(value)
+    : (value: number) => writer.u32(value);
   writer.bytes(encoder.encode(COMPACT_FACT_MAGIC));
-  writer.u32(COMPACT_FACT_VERSION);
-  writer.u32(facts.length);
-  writer.u32(table.values.length);
+  writer.u32(wireVersion);
+  writeCount(facts.length);
+  writeCount(table.values.length);
   for (const value of table.values) {
     const encoded = encoder.encode(value);
-    writer.u32(encoded.byteLength);
+    writeCount(encoded.byteLength);
     writer.bytes(encoded);
   }
   for (const fact of planned) {
-    writer.u32(fact.flags);
-    for (const word of fact.words) writer.u32(word);
+    writeCount(fact.flags);
+    for (const word of fact.words) writeCount(word);
   }
   return { bytes: writer.finish(), count: facts.length };
 }

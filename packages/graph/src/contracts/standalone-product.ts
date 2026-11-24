@@ -428,7 +428,8 @@ export const GRAPH_RELEASE_INVENTORY_CONTRACT = defineWisContract({
 });
 
 export const GRAPH_PACKED_ARTIFACT_SECURITY_BOUNDARY = Object.freeze({
-  maxCompressedBytes: 294_912,
+  // Rust/WASM and the resident kernel ship offline in the artifact.
+  maxCompressedBytes: 8_388_608,
   sourceMaps: 'excluded',
   governance: 'excluded',
   machineLocalPaths: 'rejected',

@@ -41,7 +41,7 @@ export const GRAPH_PRODUCT_SCAN_PROFILE_ID = 'workspai.graph.node-product-scan-p
 export const GRAPH_LANGUAGE_RUNTIME_DETECTION_VERSION =
   'workspai.graph.language-runtime-detection.v1' as const;
 export const GRAPH_CALL_RESOLUTION_ENVIRONMENT_VERSION =
-  'workspai.graph.call-resolution-environment.v2' as const;
+  'workspai.graph.call-resolution-environment.v3' as const;
 export const GRAPH_NATIVE_ENGINE_ABI_VERSION = 1 as const;
 export const GRAPH_ECMASCRIPT_SYNTAX_VERSION = 'workspai.graph.ecmascript-syntax.v1' as const;
 export const GRAPH_MATRIX_SOURCE_MASK_VERSION = 'workspai.graph.matrix-source-mask.v1' as const;

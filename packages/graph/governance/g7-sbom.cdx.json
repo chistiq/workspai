@@ -1,7 +1,7 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:4f1481ff-c890-876c-ab67-9a0fbd7fc59c",
+  "serialNumber": "urn:uuid:7b48b78f-1c20-8174-aea6-51a0a3e2cb1e",
   "version": 1,
   "metadata": {
     "component": {
@@ -62,7 +62,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "5270be4a97a78abe6ed52272d7bb5651cc1de994e9d85eb8a1bf489d21b1d8a3"
+          "content": "297fb8ee0edb32ea3667352859aa17da6cfbd59014124a2a0a1de6bd6730255c"
         }
       ],
       "properties": [
@@ -88,7 +88,7 @@
         },
         {
           "name": "workspai:maxMemoryBytes",
-          "value": "268435456"
+          "value": "805306368"
         },
         {
           "name": "workspai:semanticAuthority",

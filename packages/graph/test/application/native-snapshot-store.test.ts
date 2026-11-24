@@ -9,6 +9,7 @@ import {
   nativeSnapshotPackedPath,
   nativeSnapshotRoot,
   openNativeSnapshot,
+  openNativeSnapshotManifest,
   publishNativeSnapshot,
 } from '../../src/application/native-snapshot-store.js';
 
@@ -56,6 +57,32 @@ describe('native snapshot store', () => {
     expect(
       readFileSync(`${nativeSnapshotPackedPath(published.packedDigest)}.manifest.json`, 'utf8')
     ).not.toContain(root);
+  });
+
+  it('validates manifest metadata without loading the packed snapshot into Node', () => {
+    const source = sourceFile();
+    const published = publishNativeSnapshot(source, manifest);
+    const opened = openNativeSnapshotManifest(published.packedDigest);
+    expect(opened.manifest).toMatchObject({
+      packedDigest: published.packedDigest,
+      packedBytes: published.packedBytes,
+      factDigest: manifest.factDigest,
+      contentDigest: manifest.contentDigest,
+    });
+    expect(() => closeNativeSnapshot(published.packedDigest)).toThrow('snapshot-busy');
+    opened.release();
+    closeNativeSnapshot(published.packedDigest);
+  });
+
+  it('rejects invalid metadata and releases its reader lease', () => {
+    const source = sourceFile();
+    const published = publishNativeSnapshot(source, manifest);
+    const path = `${nativeSnapshotPackedPath(published.packedDigest)}.manifest.json`;
+    const body = JSON.parse(readFileSync(path, 'utf8')) as { nodeCount: number };
+    body.nodeCount = -1;
+    writeFileSync(path, JSON.stringify(body));
+    expect(() => openNativeSnapshotManifest(published.packedDigest)).toThrow('snapshot-corrupt');
+    expect(() => closeNativeSnapshot(published.packedDigest)).not.toThrow();
   });
 
   it('rejects a truncated or rewritten snapshot', () => {

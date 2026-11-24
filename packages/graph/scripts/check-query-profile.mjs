@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { queryGraph } from '../dist/index.js';
+import { createNodeRustWasmGraphNativePort } from '../dist/adapters/node/index.js';
 import {
   GRAPH_CANONICAL_GRAPH_CONTRACT,
   GRAPH_IDENTITY_SCHEME,
@@ -13,6 +14,7 @@ const digest = {
   algorithm: 'sha256',
   digest: async (input) => createHash('sha256').update(input).digest('hex'),
 };
+const native = await createNodeRustWasmGraphNativePort();
 
 function graph(edgeCount) {
   const nodes = Array.from({ length: edgeCount + 1 }, (_, index) => ({
@@ -99,7 +101,10 @@ for (const profile of profiles) {
   let baseline;
   for (let index = 0; index < profile.iterations; index += 1) {
     const started = performance.now();
-    const result = await queryGraph(fixture, query, digest);
+    const result = await queryGraph(fixture, query, digest, {
+      native,
+      requireNativeTraversal: true,
+    });
     timings.push(performance.now() - started);
     if (!result.accepted) throw new Error(`${profile.name} query was rejected`);
     const replay = JSON.stringify({

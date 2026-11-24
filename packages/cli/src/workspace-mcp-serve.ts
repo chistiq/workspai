@@ -26,14 +26,13 @@ import {
 import { assertJsonSchemaContract } from './utils/json-schema-contract.js';
 import { toWorkspaiArtifactPath } from './utils/workspace-paths.js';
 import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
-import type { WorkspaceModel } from './workspace-model.js';
-import { assertWorkspaceKnowledgeGraphSourceBinding } from './workspace-knowledge-graph.js';
+import { readWorkspaceKnowledgeGraphSnapshot } from './workspace-knowledge-graph-snapshot.js';
 import {
   queryKnowledgeEntities,
   queryKnowledgeEvidence,
   queryKnowledgePath,
   searchKnowledgeGraph,
-} from './workspace-knowledge-graph-query.js';
+} from './graph-package-query-adapter.js';
 import {
   inspectProofCarryingChange,
   listProofCarryingChanges,
@@ -304,26 +303,26 @@ async function readJsonArtifact(
   if (!isSafeRelativePath(relativePath)) {
     throw new Error(`Unsafe artifact path: ${relativePath}`);
   }
+  const canonicalRelativePath = toWorkspaiArtifactPath(relativePath);
+  if (canonicalRelativePath === WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph) {
+    if (!(await firstExistingWorkspaceArtifactPath(workspacePath, relativePath))) return null;
+    // One authoritative read: avoid a second full graph/model parse and
+    // duplicate schema/source-binding checks before the shared snapshot reader.
+    const snapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath);
+    if (snapshot.status === 'hit') return snapshot.graph;
+    if (snapshot.reason === 'missing-graph') return null;
+    if (snapshot.reason === 'missing-model')
+      throw new Error('Workspace knowledge graph cannot be consumed without its source model.');
+    throw new Error(`Workspace knowledge graph requires refresh (${snapshot.reason}).`);
+  }
   const absolutePath =
     (await firstExistingWorkspaceArtifactPath(workspacePath, relativePath)) ??
     path.join(workspacePath, relativePath);
-  if (!(await fsExtra.pathExists(absolutePath))) {
-    return null;
-  }
+  if (!(await fsExtra.pathExists(absolutePath))) return null;
   const payload = await fsExtra.readJson(absolutePath);
-  const canonicalRelativePath = toWorkspaiArtifactPath(relativePath);
   const schemaContract = ARTIFACT_SCHEMA_CONTRACT_BY_PATH.get(canonicalRelativePath);
-  if (schemaContract) {
+  if (schemaContract)
     assertJsonSchemaContract(payload, schemaContract, `MCP artifact ${canonicalRelativePath}`);
-  }
-  if (canonicalRelativePath === WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph) {
-    const modelPath = path.join(workspacePath, WORKSPACE_MODEL_REPORT_PATH);
-    if (!(await fsExtra.pathExists(modelPath))) {
-      throw new Error('Workspace knowledge graph cannot be consumed without its source model.');
-    }
-    const model = (await fsExtra.readJson(modelPath)) as WorkspaceModel;
-    assertWorkspaceKnowledgeGraphSourceBinding(payload as WorkspaceKnowledgeGraph, model);
-  }
   return payload;
 }
 

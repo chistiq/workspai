@@ -404,7 +404,7 @@ try {
         };
         if (!conformance.validateGraphProviderDetectionResult(detection, manifest).accepted) process.exit(23);
         const standardProviders = providers.createStandardRepositoryProviders();
-        if (standardProviders.length !== 24 || !Object.isFrozen(standardProviders)) process.exit(30);
+        if (standardProviders.length !== 25 || !Object.isFrozen(standardProviders)) process.exit(30);
         const canonical = conformance.canonicalizeGraphValue({ z: 1, a: 2 });
         if (!canonical.accepted || canonical.value !== '{"a":2,"z":1}') process.exit(21);
         const digest = conformance.digestCanonicalGraphValue({ z: 1, a: 2 });
@@ -456,7 +456,8 @@ try {
         const liveQuery = await graph.queryGraph(
           preview.graph,
           { contract: contracts.GRAPH_QUERY_CONTRACT, kind: 'entry-points' },
-          digestPort
+          digestPort,
+          { native }
         );
         if (!liveQuery.accepted || 'cache' in liveQuery.value) process.exit(41);
         const aliased = {
@@ -552,7 +553,7 @@ try {
         !text.includes('architectureConformance') ||
         !text.includes('entryPoints') ||
         !text.includes(GRAPH_CLI_RESULT_SCHEMA_VERSION) ||
-        !text.includes('CLI authority remains prohibited during G8 shadow comparison')
+        !text.includes('Results report unsupported inputs and resource limits explicitly')
       ) {
         throw new Error(
           'packed Graph CLI help omitted published presets or the fail-closed banner'
@@ -598,7 +599,7 @@ try {
       }
     },
     'providers-list': (envelope) => {
-      if (!Array.isArray(envelope.data) || envelope.data.length !== 24) {
+      if (!Array.isArray(envelope.data) || envelope.data.length !== 25) {
         throw new Error('packed Graph CLI provider inventory is incomplete');
       }
     },
@@ -1087,6 +1088,10 @@ try {
   const packedTesting = await import(
     pathToFileURL(path.join(installedRoot, 'dist/testing/index.js')).href
   );
+  const packedNode = await import(
+    pathToFileURL(path.join(installedRoot, 'dist/adapters/node/index.js')).href
+  );
+  const retrievalNative = await packedNode.createNodeRustWasmGraphNativePort();
   const packedCorpus = packedJson(installedRoot, 'fixtures/g7/retrieval-corpus.v1.json');
   if (packedCorpus.groundTruthClass !== 'synthetic' || packedCorpus.accuracyClaim !== 'none') {
     throw new Error('packed retrieval corpus claimed non-synthetic accuracy');
@@ -1100,7 +1105,8 @@ try {
     const result = await packedRuntime.queryGraph(
       packedCorpus.graph,
       fixture.query,
-      retrievalDigest
+      retrievalDigest,
+      { native: retrievalNative }
     );
     if (!result.accepted) {
       retrievalObservations.push({

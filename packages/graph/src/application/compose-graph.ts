@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import type { WisDigestReference, WisEvidenceReference } from '@workspai/shared/contracts';
 
 import {
   GRAPH_CANONICAL_GRAPH_CONTRACT,
   GRAPH_QUALITY_CONTRACT,
   type GraphDerivationLineage,
+  type GraphCanonicalGraph,
   type GraphDiagnostic,
   type GraphEdge,
   type GraphEntityAlias,
@@ -14,6 +16,7 @@ import {
   type GraphOntologyProfile,
   type GraphOntologyRelationDefinition,
   type GraphProofState,
+  type GraphProviderManifest,
   type GraphQualityReport,
   type GraphQualityVerdict,
   type GraphValidationIssue,
@@ -36,17 +39,26 @@ import {
   isGraphFactAdmitted,
   markAdmittedGraphSnapshot,
   markGraphFactAdmitted,
+  ownProductNestedValue,
   rememberAdmittedFactCanonical,
 } from '../domain/admitted-graph-facts.js';
 import { structurizeUnknownZone } from '../domain/unknown-cause.js';
 import { canonicalFactKeysFromNative } from './compact-fact-ir.js';
-import { digestOwnedFactSet } from './owned-fact-set.js';
 import {
-  composeThroughResidentSession,
-  discardStreamedPartitionSpill,
-  rehydrateStreamedPartitionSpill,
-} from './native-partition-session.js';
-import { composeOwnedGraph, type OwnedCompositionComplete } from './owned-composition.js';
+  GRAPH_NATIVE_INPUT_DISABLED,
+  readNativeInputConfigurationFromEnv,
+  resolveNativeInputConfiguration,
+  type GraphNativeInputConfiguration,
+} from './native-input-configuration.js';
+import { digestOwnedFactSet } from './owned-fact-set.js';
+import { composeThroughResidentSession } from './native-partition-session.js';
+import { bindNativeQuerySnapshot } from './native-query-graph-binding.js';
+import { attachProductCompositionScope } from './native-compose-diagnostic.js';
+import {
+  composeOwnedGraph,
+  ownedFallbackCode,
+  type OwnedCompositionComplete,
+} from './owned-composition.js';
 import type { GraphExecutionPorts, GraphWorkerTaskResult } from '../ports/index.js';
 import { snapshotGraphBuildMemory } from './build-memory.js';
 import { recordGraphDataMovement } from './data-movement.js';
@@ -65,6 +77,8 @@ import {
 import type {
   GraphCompositionDecision,
   GraphCompositionIdentityFreeze,
+  GraphCompositionNativeAttempt,
+  GraphCompositionNativeRejection,
   GraphCompositionOutput,
   GraphCompositionRequest,
   GraphCompositionResult,
@@ -76,6 +90,7 @@ import {
   GRAPH_COMPOSITION_ORDERING_RULES,
   GRAPH_COMPOSITION_RECEIPT_SCHEMA,
   compositionSemanticReceiptsEqual,
+  graphNativeUnaccountedCompositionMs,
 } from './composition-types.js';
 import {
   mergeShardedCompositionOutputs,
@@ -113,24 +128,66 @@ function issue(code: string, path: string, message: string): GraphValidationIssu
 
 const utf8 = new TextEncoder();
 const COMPACT_GRAPH_VALUE_LIMIT = 64;
-let lastFactCanonicalKeyChars = 0;
-let lastFactCodeUnitInversions = 0;
-let lastFactNonAsciiKeys = 0;
-let lastOwnedFactDigestMode: 'off' | 'complete' | 'fallback' = 'off';
-let lastOwnedCanonicalBytes = 0;
-let lastOwnedRustRssBytes = 0;
-let lastOwnedBoundaryBytes = 0;
-let lastOwnedFallbackReason = '';
-let suppressOwnedFactDigest = false;
-let lastOwnedPublicationBytes = 0;
-let lastOwnedNodeCount = 0;
-let lastOwnedEdgeCount = 0;
-let lastOwnedRustFacts = 0;
-let lastOwnedTypescriptFacts = 0;
-let lastOwnedRssKnown = false;
-let lastOwnedRetainedCanonicalBytes = 0;
-let lastOwnedSimultaneousRssBytes = 0;
 const CANONICAL_DIGEST = 'workspai.graph.canonical-json.v1' as const;
+
+/** Per-compose owned measurement; concurrent invocations must not share counters. */
+interface OwnedComposeMeasurement {
+  factDigestMode: 'off' | 'complete' | 'fallback';
+  canonicalBytes: number;
+  rustRssBytes: number;
+  boundaryBytes: number;
+  fallbackReason: string;
+  suppressOwnedFactDigest: boolean;
+  publicationBytes: number;
+  nodeCount: number;
+  edgeCount: number;
+  rustFacts: number;
+  typescriptFacts: number;
+  rssKnown: boolean;
+  retainedCanonicalBytes: number;
+  simultaneousRssBytes: number;
+  nativeWallMs: number;
+  factCanonicalKeyChars: number;
+  factCodeUnitInversions: number;
+  factNonAsciiKeys: number;
+}
+
+function createOwnedComposeMeasurement(): OwnedComposeMeasurement {
+  return {
+    factDigestMode: 'off',
+    canonicalBytes: 0,
+    rustRssBytes: 0,
+    boundaryBytes: 0,
+    fallbackReason: '',
+    suppressOwnedFactDigest: false,
+    publicationBytes: 0,
+    nodeCount: 0,
+    edgeCount: 0,
+    rustFacts: 0,
+    typescriptFacts: 0,
+    rssKnown: false,
+    retainedCanonicalBytes: 0,
+    simultaneousRssBytes: 0,
+    nativeWallMs: 0,
+    factCanonicalKeyChars: 0,
+    factCodeUnitInversions: 0,
+    factNonAsciiKeys: 0,
+  };
+}
+
+const ownedComposeMeasurement = new AsyncLocalStorage<OwnedComposeMeasurement>();
+
+function ownedCompose(): OwnedComposeMeasurement {
+  const store = ownedComposeMeasurement.getStore();
+  if (!store) {
+    throw new Error('owned-compose-measurement-missing');
+  }
+  return store;
+}
+
+function runWithOwnedComposeMeasurement<T>(fn: () => T): T {
+  return ownedComposeMeasurement.run(createOwnedComposeMeasurement(), fn);
+}
 
 interface ComposeCanonicalIntern {
   readonly admitted: Set<object>;
@@ -142,7 +199,144 @@ interface ComposeCanonicalIntern {
 
 const composeCanonicalIntern = new AsyncLocalStorage<ComposeCanonicalIntern>();
 const admittedCompositionSnapshots = new WeakSet<GraphCompositionSource>();
+/** SHA-256 of sealed nativeCompactBatch bytes bound at snapshot admission. */
+const sealedCompositionCompactDigests = new WeakMap<GraphCompositionSource, string>();
 const snapshotFactCanonicalKeys = new WeakMap<GraphCompositionSource, readonly string[]>();
+
+type MutableNativeCompact = {
+  bytes: Uint8Array;
+  readonly factCount: number;
+  readonly factIds: readonly string[];
+  readonly admissionReceipt?: Readonly<{
+    readonly contentDigestHex: string;
+    readonly factCount: number;
+    readonly factIds: readonly string[];
+  }>;
+};
+
+function compositionCompactPayloads(source: GraphCompositionSource): MutableNativeCompact[] {
+  const payloads: MutableNativeCompact[] = [];
+  const seen = new WeakSet<object>();
+  for (const candidate of [source.nativeCompactBatch, source.batch.nativeCompactBatch]) {
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    payloads.push(candidate as MutableNativeCompact);
+  }
+  return payloads;
+}
+
+function digestCompactBytes(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/**
+ * Detach TypedArray payloads before freeze. deepFreeze cannot seal ArrayBuffer
+ * views; private copies break aliasing with the caller's buffer.
+ */
+function detachCompositionCompactBytes(source: GraphCompositionSource): void {
+  for (const compact of compositionCompactPayloads(source)) {
+    if (Object.isFrozen(compact)) continue;
+    const detached = new Uint8Array(compact.bytes.byteLength);
+    detached.set(compact.bytes);
+    compact.bytes = detached;
+  }
+}
+
+function rememberSealedCompositionCompactDigest(source: GraphCompositionSource): void {
+  const payloads = compositionCompactPayloads(source);
+  if (payloads.length === 0) {
+    sealedCompositionCompactDigests.delete(source);
+    return;
+  }
+  let digestHex: string | undefined;
+  for (const compact of payloads) {
+    const hex = digestCompactBytes(compact.bytes);
+    if (compact.admissionReceipt && compact.admissionReceipt.contentDigestHex !== hex) {
+      throw new Error('compact-snapshot-digest-mismatch');
+    }
+    if (digestHex === undefined) digestHex = hex;
+    else if (digestHex !== hex) throw new Error('compact-snapshot-digest-mismatch');
+  }
+  if (digestHex !== undefined) {
+    sealedCompositionCompactDigests.set(source, digestHex);
+  }
+}
+
+function trustedCompositionSnapshotIntact(source: GraphCompositionSource): boolean {
+  const sealed = sealedCompositionCompactDigests.get(source);
+  const payloads = compositionCompactPayloads(source);
+  if (sealed === undefined) return payloads.length === 0;
+  if (payloads.length === 0) return false;
+  for (const compact of payloads) {
+    const hex = digestCompactBytes(compact.bytes);
+    if (hex !== sealed) return false;
+    if (compact.admissionReceipt && compact.admissionReceipt.contentDigestHex !== sealed) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function revokeTrustedCompositionSnapshot(source: GraphCompositionSource): void {
+  admittedCompositionSnapshots.delete(source);
+  sealedCompositionCompactDigests.delete(source);
+}
+
+function compactPayloadEqual(left: MutableNativeCompact, right: MutableNativeCompact): boolean {
+  if (left === right) return true;
+  if (left.factCount !== right.factCount || left.factIds.length !== right.factIds.length) {
+    return false;
+  }
+  for (let index = 0; index < left.factIds.length; index += 1) {
+    if (left.factIds[index] !== right.factIds[index]) return false;
+  }
+  return digestCompactBytes(left.bytes) === digestCompactBytes(right.bytes);
+}
+
+function compositionSourceWithoutTopLevelCompact(
+  source: GraphCompositionSource,
+  batch: GraphCompositionSource['batch'] = source.batch
+): GraphCompositionSource {
+  return {
+    manifest: source.manifest,
+    batch,
+    ...(source.partitionOwnership ? { partitionOwnership: source.partitionOwnership } : {}),
+    ...(source.streaming ? { streaming: source.streaming } : {}),
+    ...(source.semanticSubpartition !== undefined
+      ? { semanticSubpartition: source.semanticSubpartition }
+      : {}),
+  };
+}
+
+/**
+ * Collapse `source.nativeCompactBatch` into `batch.nativeCompactBatch` so
+ * semantic admission and ingest share one owned payload. Reject conflicts.
+ */
+function canonicalizeCompositionCompactSource(
+  source: GraphCompositionSource
+): { accepted: true; source: GraphCompositionSource } | { accepted: false; reason: string } {
+  const top = source.nativeCompactBatch as MutableNativeCompact | undefined;
+  const nested = source.batch.nativeCompactBatch as MutableNativeCompact | undefined;
+  if (!top) {
+    return { accepted: true, source };
+  }
+  if (nested) {
+    if (!compactPayloadEqual(top, nested)) {
+      return {
+        accepted: false,
+        reason: 'source.nativeCompactBatch conflicts with batch.nativeCompactBatch.',
+      };
+    }
+    return { accepted: true, source: compositionSourceWithoutTopLevelCompact(source) };
+  }
+  return {
+    accepted: true,
+    source: compositionSourceWithoutTopLevelCompact(source, {
+      ...source.batch,
+      nativeCompactBatch: top,
+    }),
+  };
+}
 
 function createComposeCanonicalIntern(): ComposeCanonicalIntern {
   return {
@@ -186,27 +380,122 @@ function seedAdmittedFacts(
 }
 
 function markAdmittedCompositionSource(source: GraphCompositionSource): void {
+  rememberSealedCompositionCompactDigest(source);
   admittedCompositionSnapshots.add(source);
-  markAdmittedGraphSnapshot(source);
+  // `deepFreeze` marks every visited object while it owns the traversal. Keep
+  // the standalone walker only for an already-frozen external source that did
+  // not pass through that boundary.
+  if (!isGraphFactAdmitted(source)) markAdmittedGraphSnapshot(source);
+}
+
+function snapshotCompositionManifest(manifest: GraphProviderManifest): GraphProviderManifest {
+  // A fresh shell is not proof of nested ownership. Reuse only sealed product
+  // tables and detach borrowed permissions/extensions before freezing.
+  return Object.fromEntries(
+    Object.entries(manifest).map(([key, value]) => [key, ownProductNestedValue(value)])
+  ) as unknown as GraphProviderManifest;
 }
 
 export function snapshotAdmittedGraphCompositionSource(
-  source: GraphCompositionSource
+  source: GraphCompositionSource,
+  setIsolatePhase?: (phase: 'clone' | 'freeze') => void
 ): GraphCompositionSource {
-  recordGraphDataMovement('cloned');
-  const detached = structuredClone({
-    manifest: source.manifest,
-    batch: { ...source.batch, facts: [] as GraphWorkspaceFact[] },
-    ...(source.partitionOwnership ? { partitionOwnership: source.partitionOwnership } : {}),
-  });
-  detached.batch.facts = source.batch.facts.map((fact) => {
-    if (isGraphFactAdmitted(fact)) return fact;
+  const canonical = canonicalizeCompositionCompactSource(source);
+  if (!canonical.accepted) {
+    throw new Error('compact-snapshot-location-conflict');
+  }
+  const owned = canonical.source;
+  // Compact-only batches have empty `facts`. `[].every(...)` is vacuously true,
+  // which previously forced structuredClone of the entire WGF TypedArray after
+  // admission already returned an owned detached envelope. Keep shallow metadata
+  // ownership and only re-detach the compact payload.
+  if (owned.batch.facts.length === 0 && owned.batch.nativeCompactBatch) {
+    setIsolatePhase?.('clone');
     recordGraphDataMovement('cloned');
-    const cloned = deepFreeze(structuredClone(fact));
+    const { nativeCompactBatch: compact, ...metadata } = owned.batch;
+    // Readonly/frozen outer shells do not transfer nested ownership. Reuse
+    // product-sealed control values; detach every other borrowed metadata tree.
+    // The opaque WGF bytes are excluded from structuredClone entirely.
+    const detachedMetadata = Object.fromEntries(
+      Object.entries(metadata).map(([key, value]) => [key, ownProductNestedValue(value)])
+    ) as typeof metadata;
+    const envelope: GraphCompositionSource = {
+      // Admission returns a fresh shallow manifest shell per batch. Its
+      // product-sealed capability tables can be reused individually; cloning
+      // the shell as one tree would clone those immutable tables every yield.
+      manifest: snapshotCompositionManifest(owned.manifest),
+      batch: {
+        ...detachedMetadata,
+        facts: [],
+        nativeCompactBatch: {
+          ...compact,
+          bytes: new Uint8Array(compact.bytes),
+          factIds: [...compact.factIds],
+          ...(compact.admissionReceipt
+            ? { admissionReceipt: ownProductNestedValue(compact.admissionReceipt) }
+            : {}),
+        },
+      },
+      ...(owned.partitionOwnership
+        ? { partitionOwnership: ownProductNestedValue(owned.partitionOwnership) }
+        : {}),
+      ...(owned.streaming ? { streaming: owned.streaming } : {}),
+      ...(owned.semanticSubpartition !== undefined
+        ? { semanticSubpartition: owned.semanticSubpartition }
+        : {}),
+    };
+    setIsolatePhase?.('freeze');
+    const snapshot = deepFreeze(envelope);
     recordGraphDataMovement('frozen');
-    markGraphFactAdmitted(cloned);
-    return cloned;
+    markAdmittedCompositionSource(snapshot);
+    return snapshot;
+  }
+  const allFactsNeedIsolation = owned.batch.facts.every((fact) => !isGraphFactAdmitted(fact));
+  if (allFactsNeedIsolation) {
+    // A cold provider batch is one ownership boundary. Clone it once instead
+    // of invoking structuredClone separately for the envelope and every fact;
+    // the latter amplified allocation and GC on streamed repositories.
+    setIsolatePhase?.('clone');
+    recordGraphDataMovement('cloned');
+    const cloned = structuredClone({
+      batch: owned.batch,
+      ...(owned.partitionOwnership ? { partitionOwnership: owned.partitionOwnership } : {}),
+    });
+    const detached = {
+      ...cloned,
+      manifest: snapshotCompositionManifest(owned.manifest),
+    };
+    detachCompositionCompactBytes(detached);
+    setIsolatePhase?.('freeze');
+    const snapshot = deepFreeze(detached);
+    recordGraphDataMovement('frozen');
+    markAdmittedCompositionSource(snapshot);
+    return snapshot;
+  }
+  setIsolatePhase?.('clone');
+  recordGraphDataMovement('cloned');
+  const detached = {
+    manifest: snapshotCompositionManifest(owned.manifest),
+    ...structuredClone({
+      batch: { ...owned.batch, facts: [] as GraphWorkspaceFact[] },
+      ...(owned.partitionOwnership ? { partitionOwnership: owned.partitionOwnership } : {}),
+    }),
+  };
+  detached.batch.facts = owned.batch.facts.map((fact) => {
+    if (isGraphFactAdmitted(fact)) return fact;
+    // Restore clone attribution before each unadmitted fact; do not leave the
+    // phase stuck on freeze from a prior fact (mixed-ownership profiles).
+    setIsolatePhase?.('clone');
+    recordGraphDataMovement('cloned');
+    const cloned = structuredClone(fact);
+    setIsolatePhase?.('freeze');
+    const frozen = deepFreeze(cloned);
+    recordGraphDataMovement('frozen');
+    markGraphFactAdmitted(frozen);
+    return frozen;
   });
+  detachCompositionCompactBytes(detached);
+  setIsolatePhase?.('freeze');
   const snapshot = deepFreeze(detached);
   recordGraphDataMovement('frozen');
   markAdmittedCompositionSource(snapshot);
@@ -216,8 +505,17 @@ export function snapshotAdmittedGraphCompositionSource(
 export function adoptFrozenGraphCompositionSource(
   source: GraphCompositionSource
 ): GraphCompositionSource {
-  if (admittedCompositionSnapshots.has(source)) return source;
-  const frozen = deepFreeze(source);
+  const canonical = canonicalizeCompositionCompactSource(source);
+  if (!canonical.accepted) {
+    throw new Error('compact-snapshot-location-conflict');
+  }
+  const owned = canonical.source;
+  if (admittedCompositionSnapshots.has(owned)) {
+    if (trustedCompositionSnapshotIntact(owned)) return owned;
+    revokeTrustedCompositionSnapshot(owned);
+  }
+  detachCompositionCompactBytes(owned);
+  const frozen = deepFreeze(owned);
   recordGraphDataMovement('frozen');
   markAdmittedCompositionSource(frozen);
   return frozen;
@@ -226,14 +524,23 @@ export function adoptFrozenGraphCompositionSource(
 export function retainOrIsolateGraphCompositionSource(
   source: GraphCompositionSource
 ): GraphCompositionSource {
-  if (admittedCompositionSnapshots.has(source)) return source;
-  if (
-    source.batch.facts.length > 0 &&
-    source.batch.facts.every((fact) => isGraphFactAdmitted(fact))
-  ) {
-    return adoptFrozenGraphCompositionSource(source);
+  const canonical = canonicalizeCompositionCompactSource(source);
+  if (!canonical.accepted) {
+    throw new Error('compact-snapshot-location-conflict');
   }
-  return snapshotAdmittedGraphCompositionSource(source);
+  const owned = canonical.source;
+  if (admittedCompositionSnapshots.has(owned)) {
+    if (trustedCompositionSnapshotIntact(owned)) return owned;
+    revokeTrustedCompositionSnapshot(owned);
+  }
+  if (
+    !owned.batch.nativeCompactBatch &&
+    owned.batch.facts.length > 0 &&
+    owned.batch.facts.every((fact) => isGraphFactAdmitted(fact))
+  ) {
+    return adoptFrozenGraphCompositionSource(owned);
+  }
+  return snapshotAdmittedGraphCompositionSource(owned);
 }
 
 function canonical(input: unknown): string {
@@ -491,7 +798,8 @@ function mergeSortedFactDigestEntries(
 
 async function digestFactSet(
   sources: readonly GraphCompositionSource[],
-  ports: GraphExecutionPorts
+  ports: GraphExecutionPorts,
+  nativeInput: GraphNativeInputConfiguration = GRAPH_NATIVE_INPUT_DISABLED
 ): Promise<WisDigestReference> {
   const facts = sources.flatMap((source) => source.batch.facts);
   const previous = lastSessionFactDigestAnchor();
@@ -502,15 +810,18 @@ async function digestFactSet(
   ) {
     return previous.digest;
   }
-  if (process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL === '1' && !suppressOwnedFactDigest) {
+  if (
+    resolveNativeInputConfiguration(nativeInput).kernelRequested &&
+    !ownedCompose().suppressOwnedFactDigest
+  ) {
     const owned = await digestOwnedFactSet(facts, semanticFactCanonical);
     if (owned.status === 'complete') {
-      lastOwnedFactDigestMode = 'complete';
-      lastOwnedCanonicalBytes = owned.canonicalBytes;
-      lastOwnedRustRssBytes = owned.rustRssBytes;
-      lastOwnedBoundaryBytes = owned.boundaryBytes;
-      lastOwnedFallbackReason = '';
-      lastFactCanonicalKeyChars = owned.canonicalBytes;
+      ownedCompose().factDigestMode = 'complete';
+      ownedCompose().canonicalBytes = owned.canonicalBytes;
+      ownedCompose().rustRssBytes = owned.rustRssBytes;
+      ownedCompose().boundaryBytes = owned.boundaryBytes;
+      ownedCompose().fallbackReason = '';
+      ownedCompose().factCanonicalKeyChars = owned.canonicalBytes;
       recordGraphDataMovement('nativeBoundary');
       recordGraphDataMovement('hashed');
       rememberSessionFactDigestAnchor({
@@ -520,9 +831,9 @@ async function digestFactSet(
       });
       return owned.digest;
     }
-    lastOwnedFactDigestMode = 'fallback';
-    lastOwnedFallbackReason = owned.reason;
-    lastOwnedBoundaryBytes = owned.boundaryBytes;
+    ownedCompose().factDigestMode = 'fallback';
+    ownedCompose().fallbackReason = owned.reason;
+    ownedCompose().boundaryBytes = owned.boundaryBytes;
   }
   const keys = factCanonicalKeys(sources, nativeFactCanonicalizer(ports));
   const uniqueKeys = new Set(keys).size === keys.length;
@@ -563,9 +874,9 @@ async function digestFactSet(
       }
     }
   }
-  lastFactCanonicalKeyChars = canonicalKeyChars;
-  lastFactCodeUnitInversions = codeUnitInversions;
-  lastFactNonAsciiKeys = nonAsciiKeys;
+  ownedCompose().factCanonicalKeyChars = canonicalKeyChars;
+  ownedCompose().factCodeUnitInversions = codeUnitInversions;
+  ownedCompose().factNonAsciiKeys = nonAsciiKeys;
   rememberSessionFactDigestAnchor({
     facts: Object.freeze([...facts]),
     sortedEntries: Object.freeze(sortedEntries),
@@ -582,11 +893,15 @@ function deepFreeze<T>(input: T): Readonly<T> {
     const value = pending.pop();
     if (!value || visited.has(value)) continue;
     visited.add(value);
+    // TypedArrays/DataViews cannot be Object.freeze'd (throws). Treat opaque
+    // transport payloads (e.g. nativeCompactBatch.bytes) as leaf bytes.
+    if (ArrayBuffer.isView(value)) continue;
     if (Object.isFrozen(value) && isGraphFactAdmitted(value)) continue;
     for (const child of Object.values(value)) {
       if (typeof child === 'object' && child !== null) pending.push(child);
     }
     Object.freeze(value);
+    markGraphFactAdmitted(value);
   }
   return input;
 }
@@ -659,24 +974,58 @@ function factCanonicalKeys(
 }
 
 function admitCompositionSources(
-  sources: readonly GraphCompositionSource[]
+  sources: readonly GraphCompositionSource[],
+  ports?: GraphExecutionPorts
 ): GraphValidationResult<readonly GraphCompositionSource[]> {
   const admittedSources: GraphCompositionSource[] = [];
   const admissionIssues: GraphValidationIssue[] = [];
+  const admitOptions = ports?.native?.admitCompactBatch
+    ? {
+        admitCompactBatch: (packed: Uint8Array) => ports.native!.admitCompactBatch!(packed),
+      }
+    : undefined;
   for (const [index, source] of sources.entries()) {
-    if (admittedCompositionSnapshots.has(source)) {
-      admittedSources.push(source);
+    const canonical = canonicalizeCompositionCompactSource(source);
+    if (!canonical.accepted) {
+      admissionIssues.push(
+        issue(
+          'GRAPH_COMPOSITION_NATIVE_COMPACT_CONFLICT',
+          `/sources/${index}/nativeCompactBatch`,
+          canonical.reason
+        )
+      );
       continue;
+    }
+    const owned = canonical.source;
+    if (admittedCompositionSnapshots.has(owned)) {
+      if (trustedCompositionSnapshotIntact(owned)) {
+        admittedSources.push(owned);
+        continue;
+      }
+      // TypedArray payloads remain mutable after deepFreeze; revoke stale trust.
+      revokeTrustedCompositionSnapshot(owned);
     }
     if (
-      source.batch.facts.length > 0 &&
-      source.batch.facts.every((fact) => isGraphFactAdmitted(fact))
+      !owned.batch.nativeCompactBatch &&
+      owned.batch.facts.length > 0 &&
+      owned.batch.facts.every((fact) => isGraphFactAdmitted(fact))
     ) {
-      admittedSources.push(adoptFrozenGraphCompositionSource(source));
+      try {
+        admittedSources.push(adoptFrozenGraphCompositionSource(owned));
+      } catch {
+        admissionIssues.push(
+          issue(
+            'GRAPH_COMPOSITION_SOURCE_NOT_SNAPSHOTTABLE',
+            `/sources/${index}`,
+            'Admitted provider output could not be detached into an immutable snapshot.'
+          )
+        );
+      }
       continue;
     }
-    recordGraphDataMovement('schemaWalked', source.batch.facts.length);
-    const admission = admitGraphProviderOutput(source.manifest, source.batch);
+    recordGraphDataMovement('schemaWalked', owned.batch.facts.length);
+    // Admit the batch-owned compact payload only — never a top-level bypass.
+    const admission = admitGraphProviderOutput(owned.manifest, owned.batch, admitOptions);
     if (!admission.accepted) {
       admissionIssues.push(
         ...admission.issues.map((item) => ({ ...item, path: `/sources/${index}${item.path}` }))
@@ -710,7 +1059,8 @@ async function computeSemanticDigestBundle(
   ontology: GraphOntologyProfile,
   policy: GraphCompositionRequest['policy'],
   ports: GraphExecutionPorts,
-  factSetOverride?: WisDigestReference
+  factSetOverride?: WisDigestReference,
+  nativeInput: GraphNativeInputConfiguration = GRAPH_NATIVE_INPUT_DISABLED
 ) {
   return {
     ontology: await digest(ontology, ports),
@@ -722,7 +1072,7 @@ async function computeSemanticDigestBundle(
       sources.flatMap((source) => source.batch.inputs),
       ports
     ),
-    facts: factSetOverride ?? (await digestFactSet(sources, ports)),
+    facts: factSetOverride ?? (await digestFactSet(sources, ports, nativeInput)),
     providers: await digestSortedValues(
       sources.map((source) => source.manifest),
       ports
@@ -813,8 +1163,10 @@ export async function computeGraphCompositionSemanticReceipt(
   request: Pick<GraphCompositionRequest, 'ontology' | 'sources' | 'policy'>,
   ports: GraphExecutionPorts
 ): Promise<GraphValidationResult<GraphCompositionSemanticReceipt>> {
-  return runWithComposeCanonicalIntern(() =>
-    computeGraphCompositionSemanticReceiptWithIntern(request, ports)
+  return runWithOwnedComposeMeasurement(() =>
+    runWithComposeCanonicalIntern(() =>
+      computeGraphCompositionSemanticReceiptWithIntern(request, ports)
+    )
   );
 }
 
@@ -831,25 +1183,27 @@ export async function sessionOwnedCompositionReceiptStillBinds(
   ports: GraphExecutionPorts
 ): Promise<boolean> {
   if (!compositionSourcesAreIdenticalFacts(request.sources, previousSources)) return false;
-  return runWithComposeCanonicalIntern(async () => {
-    ports.cancellation.throwIfAborted();
-    const ontology = validateGraphOntologyProfile(request.ontology);
-    if (!ontology.accepted) return false;
-    const admitted = admitCompositionSources(request.sources);
-    if (!admitted.accepted) return false;
-    seedAdmittedFacts(admitted.value);
-    const bundle = await computeSemanticDigestBundle(
-      admitted.value,
-      request.ontology,
-      request.policy,
-      ports,
-      previous.factSetDigest
-    );
-    return compositionSemanticReceiptsEqual(
-      semanticReceiptFromBundle(request.policy.architectureEpoch, bundle),
-      previous
-    );
-  });
+  return runWithOwnedComposeMeasurement(() =>
+    runWithComposeCanonicalIntern(async () => {
+      ports.cancellation.throwIfAborted();
+      const ontology = validateGraphOntologyProfile(request.ontology);
+      if (!ontology.accepted) return false;
+      const admitted = admitCompositionSources(request.sources, ports);
+      if (!admitted.accepted) return false;
+      seedAdmittedFacts(admitted.value);
+      const bundle = await computeSemanticDigestBundle(
+        admitted.value,
+        request.ontology,
+        request.policy,
+        ports,
+        previous.factSetDigest
+      );
+      return compositionSemanticReceiptsEqual(
+        semanticReceiptFromBundle(request.policy.architectureEpoch, bundle),
+        previous
+      );
+    })
+  );
 }
 
 async function computeGraphCompositionSemanticReceiptWithIntern(
@@ -859,7 +1213,7 @@ async function computeGraphCompositionSemanticReceiptWithIntern(
   ports.cancellation.throwIfAborted();
   const ontology = validateGraphOntologyProfile(request.ontology);
   if (!ontology.accepted) return { accepted: false, issues: ontology.issues };
-  const admitted = admitCompositionSources(request.sources);
+  const admitted = admitCompositionSources(request.sources, ports);
   if (!admitted.accepted) return admitted;
   seedAdmittedFacts(admitted.value);
   const bundle = await computeSemanticDigestBundle(
@@ -900,6 +1254,59 @@ function aggregateCoverage(
         dimension,
         observed: aggregate.observed,
         ...(!aggregate.hasUnknownExpected ? { expected: aggregate.expected } : {}),
+      }))
+  );
+}
+
+/**
+ * Merge wire partition coverage (observed facts) with receipt source coverage
+ * (expected units). Stream receipts often publish observed=0 placeholders that
+ * must not dominate quality once partitions have been admitted on the wire.
+ */
+function mergePartitionAndReceiptCoverage(
+  partitionCoverage: ReturnType<typeof aggregateCoverage>,
+  receiptCoverage: ReturnType<typeof aggregateCoverage>
+): ReturnType<typeof aggregateCoverage> {
+  const byDimension = new Map<
+    string,
+    { observed: number; expected?: number; hasExpected: boolean }
+  >();
+  for (const entry of receiptCoverage) {
+    byDimension.set(entry.dimension, {
+      observed: entry.observed,
+      expected: entry.expected,
+      hasExpected: entry.expected !== undefined,
+    });
+  }
+  for (const entry of partitionCoverage) {
+    const current = byDimension.get(entry.dimension);
+    if (!current) {
+      byDimension.set(entry.dimension, {
+        observed: entry.observed,
+        expected: entry.expected,
+        hasExpected: entry.expected !== undefined,
+      });
+      continue;
+    }
+    // Prefer non-placeholder observed from wire partitions.
+    if (entry.observed > 0 || current.observed === 0) {
+      current.observed = entry.observed;
+    }
+    if (
+      entry.expected !== undefined &&
+      (!current.hasExpected || (current.expected === 0 && entry.expected > 0))
+    ) {
+      current.expected = entry.expected;
+      current.hasExpected = true;
+    }
+  }
+  return Object.freeze(
+    [...byDimension.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([dimension, aggregate]) => ({
+        dimension,
+        observed: aggregate.observed,
+        ...(aggregate.hasExpected ? { expected: aggregate.expected } : {}),
       }))
   );
 }
@@ -1929,9 +2336,10 @@ function evaluateProof(
 
 function failure(
   code: 'invalid-input' | 'cancelled' | 'resource-limit' | 'composition-failed',
-  issues: readonly GraphValidationIssue[]
+  issues: readonly GraphValidationIssue[],
+  nativeAttempt?: GraphCompositionNativeAttempt
 ): GraphCompositionResult {
-  return { accepted: false, code, issues };
+  return { accepted: false, code, issues, ...(nativeAttempt ? { nativeAttempt } : {}) };
 }
 
 function validateLineages(request: GraphCompositionRequest): readonly GraphValidationIssue[] {
@@ -2364,61 +2772,118 @@ function admittedPartitionClaims(
   readonly providerFailures: readonly { readonly providerId: string; readonly code: string }[];
 } {
   const records = owned.partitionMetadata;
-  if (records && records.length === normalizedSources.length) {
-    const parsed = records.map((record) => {
-      const metadata = JSON.parse(record.metadata) as {
-        readonly providerId?: string;
-        readonly batchStatus?: string;
-        readonly unknownZones?: GraphCompositionSource['batch']['unknownZones'];
-        readonly unsupportedZones?: GraphCompositionSource['batch']['unsupportedZones'];
-        readonly coverage?: GraphCompositionSource['batch']['coverage'];
-        readonly staleZones?: readonly { readonly scope: string; readonly reason: string }[];
+  if (records && records.length > 0) {
+    const parsed: Array<{
+      readonly providerId: string;
+      readonly metadata: {
+        readonly batchStatus: string;
+        readonly unknownZones: GraphCompositionSource['batch']['unknownZones'];
+        readonly unsupportedZones: GraphCompositionSource['batch']['unsupportedZones'];
+        readonly coverage: GraphCompositionSource['batch']['coverage'];
+        readonly staleZones: readonly { readonly scope: string; readonly reason: string }[];
       };
-      if (
-        !Array.isArray(metadata.unknownZones) ||
-        !Array.isArray(metadata.unsupportedZones) ||
-        !Array.isArray(metadata.coverage) ||
-        !Array.isArray(metadata.staleZones) ||
-        typeof metadata.batchStatus !== 'string'
-      ) {
-        throw new Error('session-meta');
+    }> = [];
+    let metadataUsable = true;
+    for (const record of records) {
+      try {
+        const metadata = JSON.parse(record.metadata) as {
+          readonly providerId?: string;
+          readonly batchStatus?: string;
+          readonly unknownZones?: GraphCompositionSource['batch']['unknownZones'];
+          readonly unsupportedZones?: GraphCompositionSource['batch']['unsupportedZones'];
+          readonly coverage?: GraphCompositionSource['batch']['coverage'];
+          readonly staleZones?: readonly { readonly scope: string; readonly reason: string }[];
+        };
+        if (
+          !Array.isArray(metadata.unknownZones) ||
+          !Array.isArray(metadata.unsupportedZones) ||
+          !Array.isArray(metadata.coverage) ||
+          !Array.isArray(metadata.staleZones) ||
+          typeof metadata.batchStatus !== 'string'
+        ) {
+          metadataUsable = false;
+          break;
+        }
+        parsed.push({
+          providerId: record.providerId,
+          metadata: {
+            batchStatus: metadata.batchStatus,
+            unknownZones: metadata.unknownZones,
+            unsupportedZones: metadata.unsupportedZones,
+            coverage: metadata.coverage,
+            staleZones: metadata.staleZones,
+          },
+        });
+      } catch {
+        metadataUsable = false;
+        break;
       }
-      return { providerId: record.providerId, metadata };
-    });
-    return {
-      hasUnknown: parsed.some((entry) => (entry.metadata.unknownZones?.length ?? 0) > 0),
-      coverage: aggregateCoverage(
+    }
+    if (metadataUsable && parsed.length > 0) {
+      const partitionCoverage = aggregateCoverage(
         parsed.map((entry) => ({
-          batch: { coverage: entry.metadata.coverage ?? [] },
+          batch: { coverage: entry.metadata.coverage },
         })) as unknown as readonly GraphCompositionSource[]
-      ),
-      unknownZones: parsed.flatMap((entry) =>
-        (entry.metadata.unknownZones ?? []).map((zone) =>
-          structurizeUnknownZone(zone, {
-            provider: entry.providerId,
-            stage: 'provider-collect',
-          })
-        )
-      ),
-      unsupportedZones: parsed.flatMap((entry) =>
-        (entry.metadata.unsupportedZones ?? []).map((zone) =>
-          structurizeUnknownZone(zone, {
-            provider: entry.providerId,
-            stage: 'provider-collect',
-          })
-        )
-      ),
-      staleZones: parsed.flatMap((entry) => entry.metadata.staleZones ?? []),
-      providerFailures: parsed
-        .filter(
-          (entry) =>
-            entry.metadata.batchStatus === 'failed' || entry.metadata.batchStatus === 'partial'
-        )
-        .map((entry) => ({
-          providerId: entry.providerId,
-          code: 'GRAPH_PROVIDER_BATCH_FAILED',
-        })),
-    };
+      );
+      const receiptCoverage = aggregateCoverage(normalizedSources);
+      return {
+        hasUnknown:
+          parsed.some((entry) => entry.metadata.unknownZones.length > 0) ||
+          normalizedSources.some((source) => source.batch.unknownZones.length > 0),
+        coverage: mergePartitionAndReceiptCoverage(partitionCoverage, receiptCoverage),
+        unknownZones: [
+          ...normalizedSources.flatMap((source) =>
+            source.batch.unknownZones.map((zone) =>
+              structurizeUnknownZone(zone, {
+                provider: source.manifest.id,
+                stage: 'provider-collect',
+              })
+            )
+          ),
+          ...parsed.flatMap((entry) =>
+            entry.metadata.unknownZones.map((zone) =>
+              structurizeUnknownZone(zone, {
+                provider: entry.providerId,
+                stage: 'provider-collect',
+              })
+            )
+          ),
+        ],
+        unsupportedZones: [
+          ...normalizedSources.flatMap((source) =>
+            source.batch.unsupportedZones.map((zone) =>
+              structurizeUnknownZone(zone, {
+                provider: source.manifest.id,
+                stage: 'provider-collect',
+              })
+            )
+          ),
+          ...parsed.flatMap((entry) =>
+            entry.metadata.unsupportedZones.map((zone) =>
+              structurizeUnknownZone(zone, {
+                provider: entry.providerId,
+                stage: 'provider-collect',
+              })
+            )
+          ),
+        ],
+        staleZones: parsed.flatMap((entry) => [...entry.metadata.staleZones]),
+        providerFailures: [
+          ...normalizedSources
+            .filter((source) => source.batch.status === 'failed')
+            .map((source) => ({
+              providerId: source.manifest.id,
+              code: 'GRAPH_PROVIDER_BATCH_FAILED',
+            })),
+          ...parsed
+            .filter((entry) => entry.metadata.batchStatus === 'failed')
+            .map((entry) => ({
+              providerId: entry.providerId,
+              code: 'GRAPH_PROVIDER_BATCH_FAILED',
+            })),
+        ],
+      };
+    }
   }
   return {
     hasUnknown: normalizedSources.some((source) => source.batch.unknownZones.length > 0),
@@ -2445,12 +2910,47 @@ function admittedPartitionClaims(
         .map((fact) => ({ scope: fact.factId, reason: 'fact freshness is stale' }))
     ),
     providerFailures: normalizedSources
-      .filter((source) => source.batch.status === 'failed' || source.batch.status === 'partial')
+      .filter((source) => source.batch.status === 'failed')
       .map((source) => ({
         providerId: source.manifest.id,
         code: 'GRAPH_PROVIDER_BATCH_FAILED',
       })),
   };
+}
+
+function ownedNativeMeasurementTimingFields(
+  owned: Pick<
+    OwnedCompositionComplete,
+    'ingestMs' | 'digestMs' | 'edgeMs' | 'publishMs' | 'transport' | 'hostIo' | 'composeDiagnostic'
+  >,
+  nativeWallMs: number,
+  productCompositionWallMs: number = nativeWallMs
+): {
+  readonly ownedTransport?: OwnedCompositionComplete['transport'];
+  readonly ownedNativeUnaccountedCompositionMs?: number;
+  readonly ownedComposeDiagnostic?: OwnedCompositionComplete['composeDiagnostic'];
+} {
+  const unaccounted = graphNativeUnaccountedCompositionMs(
+    nativeWallMs,
+    owned.ingestMs,
+    owned.digestMs,
+    owned.edgeMs,
+    owned.publishMs,
+    owned.hostIo?.providerStreamPullMs ?? 0,
+    owned.hostIo?.providerStreamHandleMs ?? 0
+  );
+  return Object.freeze({
+    ...(owned.transport ? { ownedTransport: Object.freeze({ ...owned.transport }) } : {}),
+    ...(owned.hostIo ? { ownedHostIo: Object.freeze({ ...owned.hostIo }) } : {}),
+    ...(owned.composeDiagnostic
+      ? {
+          ownedComposeDiagnostic: Object.freeze(
+            attachProductCompositionScope(owned.composeDiagnostic, productCompositionWallMs)
+          ),
+        }
+      : {}),
+    ...(Number.isFinite(unaccounted) ? { ownedNativeUnaccountedCompositionMs: unaccounted } : {}),
+  });
 }
 
 async function publishOwnedComposition(
@@ -2459,8 +2959,40 @@ async function publishOwnedComposition(
   owned: OwnedCompositionComplete,
   ports: GraphExecutionPorts,
   admitMs: number,
-  _wallMs: number
+  nativeWallMs: number,
+  finalizedMetadata?: () => readonly GraphCompositionSource[]
 ): Promise<GraphCompositionResult | undefined> {
+  const finalized = finalizedMetadata?.();
+  if (finalized) {
+    const binding = (source: GraphCompositionSource) => {
+      const result = canonicalizeGraphValue({
+        manifest: source.manifest,
+        inputs: source.batch.inputs,
+        scope: source.batch.scope,
+        batchId: source.batch.batchId,
+        subpartition: source.semanticSubpartition ?? 0,
+      });
+      if (!result.accepted) throw new Error('graph-finalized-stream-metadata-binding');
+      return result.value;
+    };
+    const originals = new Map<string, number>();
+    for (const source of normalizedSources) {
+      const key = binding(source);
+      originals.set(key, (originals.get(key) ?? 0) + 1);
+    }
+    if (
+      finalized.length !== normalizedSources.length ||
+      finalized.some((source) => {
+        const key = binding(source),
+          remaining = originals.get(key) ?? 0;
+        if (!remaining) return true;
+        originals.set(key, remaining - 1);
+        return false;
+      })
+    )
+      throw new Error('graph-finalized-stream-metadata-binding');
+    normalizedSources = finalized;
+  }
   const generationBase = {
     graphSchema: GRAPH_CANONICAL_GRAPH_CONTRACT,
     architectureEpoch: request.policy.architectureEpoch,
@@ -2518,12 +3050,12 @@ async function publishOwnedComposition(
       releaseClaims: Object.freeze([]),
     };
     if (owned.orphans.length !== owned.orphanCount) {
-      lastOwnedFallbackReason = 'quality:orphans-not-listed';
+      ownedCompose().fallbackReason = 'quality:orphans-not-listed';
       return undefined;
     }
     const nativeQualityValidation = validateGraphQualityReport(nativeQuality);
     if (!nativeQualityValidation.accepted) {
-      lastOwnedFallbackReason = `quality:${nativeQualityValidation.issues[0]?.code ?? 'invalid'}`;
+      ownedCompose().fallbackReason = `quality:${nativeQualityValidation.issues[0]?.code ?? 'invalid'}`;
       return undefined;
     }
     const nativeQualityDigest = await digest(
@@ -2540,20 +3072,22 @@ async function publishOwnedComposition(
       },
       ports
     );
-    lastOwnedFactDigestMode = 'complete';
-    lastOwnedCanonicalBytes = owned.canonicalBytes;
-    lastOwnedRustRssBytes = owned.rssKnown ? owned.rustRssBytes : 0;
-    lastOwnedBoundaryBytes = owned.boundaryBytes;
-    lastOwnedFallbackReason = '';
-    lastOwnedPublicationBytes = owned.packedBytes;
-    lastOwnedNodeCount = owned.snapshot.nodeCount;
-    lastOwnedEdgeCount = owned.snapshot.edgeCount;
-    lastOwnedRustFacts = owned.rustFacts;
-    lastOwnedTypescriptFacts = 0;
-    lastOwnedRssKnown = owned.rssKnown;
-    lastOwnedRetainedCanonicalBytes = owned.retainedCanonicalBytes;
-    lastOwnedSimultaneousRssBytes = owned.simultaneousRssKnown ? owned.simultaneousRssBytes : 0;
-    lastFactCanonicalKeyChars = owned.spillBytes;
+    ownedCompose().factDigestMode = 'complete';
+    ownedCompose().canonicalBytes = owned.canonicalBytes;
+    ownedCompose().rustRssBytes = owned.rssKnown ? owned.rustRssBytes : 0;
+    ownedCompose().boundaryBytes = owned.boundaryBytes;
+    ownedCompose().fallbackReason = '';
+    ownedCompose().publicationBytes = owned.packedBytes;
+    ownedCompose().nodeCount = owned.snapshot.nodeCount;
+    ownedCompose().edgeCount = owned.snapshot.edgeCount;
+    ownedCompose().rustFacts = owned.rustFacts;
+    ownedCompose().typescriptFacts = 0;
+    ownedCompose().rssKnown = owned.rssKnown;
+    ownedCompose().retainedCanonicalBytes = owned.retainedCanonicalBytes;
+    ownedCompose().simultaneousRssBytes = owned.simultaneousRssKnown
+      ? owned.simultaneousRssBytes
+      : 0;
+    ownedCompose().factCanonicalKeyChars = owned.spillBytes;
     return {
       accepted: true,
       value: Object.freeze({
@@ -2610,14 +3144,27 @@ async function publishOwnedComposition(
         ownedRustRssBytes: owned.rssKnown ? owned.rustRssBytes : 0,
         ownedBoundaryBytes: owned.boundaryBytes,
         ownedFallbackReason: '',
+        ownedNativeRejection: Object.freeze({ phase: 'none' as const }),
+        ownedIngestMs: owned.ingestMs,
+        ownedDigestMs: owned.digestMs,
+        ownedEdgeMs: owned.edgeMs,
+        ownedPublishMs: owned.publishMs,
+        ownedPartitionCount: owned.partitionCount,
+        ownedIncrementalStatsKnown: owned.incrementalStatsKnown,
+        ownedEncodedPartitions: owned.encodedPartitions,
+        ownedTouchedPartitions: owned.touchedPartitions,
+        ownedAffectedFacts: owned.affectedFacts,
+        ownedParsedFacts: owned.parsedFacts,
         ownedPublicationBytes: owned.packedBytes,
         ownedNodeCount: owned.snapshot.nodeCount,
         ownedEdgeCount: owned.snapshot.edgeCount,
         ownedRustFacts: owned.rustFacts,
         ownedTypescriptFacts: 0,
         ownedRssKnown: owned.rssKnown,
+        ownedSimultaneousRssKnown: owned.simultaneousRssKnown,
         ownedRetainedCanonicalBytes: owned.retainedCanonicalBytes,
         ownedSimultaneousRssBytes: owned.simultaneousRssKnown ? owned.simultaneousRssBytes : 0,
+        ...ownedNativeMeasurementTimingFields(owned, nativeWallMs),
         probes: [snapshotGraphBuildMemory('after-owned-composition')],
       }),
     };
@@ -2636,7 +3183,7 @@ async function publishOwnedComposition(
   };
   const graphValidation = validateCanonicalGraph(graphDraft, request.ontology);
   if (!graphValidation.accepted) {
-    lastOwnedFallbackReason = `validation:${graphValidation.issues[0]?.code ?? 'invalid'}`;
+    ownedCompose().fallbackReason = `validation:${graphValidation.issues[0]?.code ?? 'invalid'}`;
     return undefined;
   }
   const proofStates: Record<GraphProofState, number> = {
@@ -2726,7 +3273,7 @@ async function publishOwnedComposition(
   };
   const qualityValidation = validateGraphQualityReport(qualityDraft);
   if (!qualityValidation.accepted) {
-    lastOwnedFallbackReason = `quality:${qualityValidation.issues[0]?.code ?? 'invalid'}`;
+    ownedCompose().fallbackReason = `quality:${qualityValidation.issues[0]?.code ?? 'invalid'}`;
     return undefined;
   }
   const qualityDigest = await digest(
@@ -2764,21 +3311,23 @@ async function publishOwnedComposition(
     contentDigest: owned.contentDigest,
     qualityDigest,
   });
+  const publishedGraph = deepFreeze(graphDraft) as GraphCanonicalGraph;
+  if (owned.snapshot) bindNativeQuerySnapshot(publishedGraph, owned.snapshot);
   const probes = [snapshotGraphBuildMemory('after-owned-composition')];
-  lastOwnedFactDigestMode = 'complete';
-  lastOwnedCanonicalBytes = owned.canonicalBytes;
-  lastOwnedRustRssBytes = owned.rssKnown ? owned.rustRssBytes : 0;
-  lastOwnedBoundaryBytes = owned.boundaryBytes;
-  lastOwnedFallbackReason = '';
-  lastOwnedPublicationBytes = owned.packedBytes;
-  lastOwnedNodeCount = owned.snapshot?.nodeCount ?? owned.nodes.length;
-  lastOwnedEdgeCount = owned.snapshot?.edgeCount ?? owned.edges.length;
-  lastOwnedRustFacts = owned.rustFacts;
-  lastOwnedTypescriptFacts = 0;
-  lastOwnedRssKnown = owned.rssKnown;
-  lastOwnedRetainedCanonicalBytes = owned.retainedCanonicalBytes;
-  lastOwnedSimultaneousRssBytes = owned.simultaneousRssKnown ? owned.simultaneousRssBytes : 0;
-  lastFactCanonicalKeyChars = owned.spillBytes;
+  ownedCompose().factDigestMode = 'complete';
+  ownedCompose().canonicalBytes = owned.canonicalBytes;
+  ownedCompose().rustRssBytes = owned.rssKnown ? owned.rustRssBytes : 0;
+  ownedCompose().boundaryBytes = owned.boundaryBytes;
+  ownedCompose().fallbackReason = '';
+  ownedCompose().publicationBytes = owned.packedBytes;
+  ownedCompose().nodeCount = owned.snapshot?.nodeCount ?? owned.nodes.length;
+  ownedCompose().edgeCount = owned.snapshot?.edgeCount ?? owned.edges.length;
+  ownedCompose().rustFacts = owned.rustFacts;
+  ownedCompose().typescriptFacts = 0;
+  ownedCompose().rssKnown = owned.rssKnown;
+  ownedCompose().retainedCanonicalBytes = owned.retainedCanonicalBytes;
+  ownedCompose().simultaneousRssBytes = owned.simultaneousRssKnown ? owned.simultaneousRssBytes : 0;
+  ownedCompose().factCanonicalKeyChars = owned.spillBytes;
   stageSessionCompositionPreparation({
     prepared: {
       nodes: owned.nodes,
@@ -2804,9 +3353,10 @@ async function publishOwnedComposition(
     accepted: true,
     value: Object.freeze({
       representation: 'materialized' as const,
-      graph: graphDraft,
+      graph: publishedGraph,
       quality: qualityDraft,
       decisions: owned.decisions,
+      ...(owned.snapshot ? { snapshot: owned.snapshot } : {}),
       semanticDigests: {
         ontology: owned.semantic.ontology,
         proofPolicies: owned.semantic.proofPolicies,
@@ -2837,24 +3387,68 @@ async function publishOwnedComposition(
       ownedRustRssBytes: owned.rssKnown ? owned.rustRssBytes : 0,
       ownedBoundaryBytes: owned.boundaryBytes,
       ownedFallbackReason: '',
+      ownedNativeRejection: Object.freeze({ phase: 'none' as const }),
+      ownedIngestMs: owned.ingestMs,
+      ownedDigestMs: owned.digestMs,
+      ownedEdgeMs: owned.edgeMs,
+      ownedPublishMs: owned.publishMs,
+      ownedPartitionCount: owned.partitionCount,
+      ownedIncrementalStatsKnown: owned.incrementalStatsKnown,
+      ownedEncodedPartitions: owned.encodedPartitions,
+      ownedTouchedPartitions: owned.touchedPartitions,
+      ownedAffectedFacts: owned.affectedFacts,
+      ownedParsedFacts: owned.parsedFacts,
       ownedPublicationBytes: owned.packedBytes,
       ownedNodeCount: owned.nodes.length,
       ownedEdgeCount: owned.edges.length,
       ownedRustFacts: owned.rustFacts,
       ownedTypescriptFacts: 0,
       ownedRssKnown: owned.rssKnown,
+      ownedSimultaneousRssKnown: owned.simultaneousRssKnown,
       ownedRetainedCanonicalBytes: owned.retainedCanonicalBytes,
       ownedSimultaneousRssBytes: owned.simultaneousRssKnown ? owned.simultaneousRssBytes : 0,
+      ...ownedNativeMeasurementTimingFields(owned, nativeWallMs),
       probes: Object.freeze(probes.map((probe) => Object.freeze(probe))),
     }),
   };
+}
+
+function resolvedNativeInput(
+  request: Pick<GraphCompositionRequest, 'nativeInput'>
+): import('./native-input-configuration.js').GraphNativeInputConfiguration {
+  // Composition API boundary: resolve once from the request, else env. Mid-path
+  // helpers must receive this value and must not re-read process.env.
+  return resolveNativeInputConfiguration(
+    request.nativeInput ?? readNativeInputConfigurationFromEnv()
+  );
+}
+
+const finalizedRepositoryStreamMetadata = new WeakMap<
+  GraphCompositionRequest,
+  () => readonly GraphCompositionSource[]
+>();
+
+/** Internal repository-build boundary; not part of the public compose request. */
+export async function composeGraphWithFinalizedStreamMetadata(
+  request: GraphCompositionRequest,
+  ports: GraphExecutionPorts,
+  finalized: () => readonly GraphCompositionSource[]
+): Promise<GraphCompositionResult> {
+  finalizedRepositoryStreamMetadata.set(request, finalized);
+  try {
+    return await composeGraph(request, ports);
+  } finally {
+    finalizedRepositoryStreamMetadata.delete(request);
+  }
 }
 
 export async function composeGraph(
   request: GraphCompositionRequest,
   ports: GraphExecutionPorts
 ): Promise<GraphCompositionResult> {
-  return runWithComposeCanonicalIntern(() => composeGraphWithIntern(request, ports));
+  return runWithOwnedComposeMeasurement(() =>
+    runWithComposeCanonicalIntern(() => composeGraphWithIntern(request, ports))
+  );
 }
 
 async function composeGraphWithIntern(
@@ -2863,23 +3457,42 @@ async function composeGraphWithIntern(
 ): Promise<GraphCompositionResult> {
   try {
     discardStagedCompositionPreparation();
-    lastFactCanonicalKeyChars = 0;
-    lastFactCodeUnitInversions = 0;
-    lastFactNonAsciiKeys = 0;
-    lastOwnedFactDigestMode = 'off';
-    lastOwnedCanonicalBytes = 0;
-    lastOwnedRustRssBytes = 0;
-    lastOwnedBoundaryBytes = 0;
-    lastOwnedFallbackReason = '';
-    suppressOwnedFactDigest = false;
-    lastOwnedPublicationBytes = 0;
-    lastOwnedNodeCount = 0;
-    lastOwnedEdgeCount = 0;
-    lastOwnedRustFacts = 0;
-    lastOwnedTypescriptFacts = 0;
-    lastOwnedRssKnown = false;
-    lastOwnedRetainedCanonicalBytes = 0;
-    lastOwnedSimultaneousRssBytes = 0;
+    ownedCompose().factCanonicalKeyChars = 0;
+    ownedCompose().factCodeUnitInversions = 0;
+    ownedCompose().factNonAsciiKeys = 0;
+    ownedCompose().factDigestMode = 'off';
+    ownedCompose().canonicalBytes = 0;
+    ownedCompose().rustRssBytes = 0;
+    ownedCompose().boundaryBytes = 0;
+    ownedCompose().fallbackReason = '';
+    ownedCompose().suppressOwnedFactDigest = false;
+    ownedCompose().publicationBytes = 0;
+    ownedCompose().nodeCount = 0;
+    ownedCompose().edgeCount = 0;
+    ownedCompose().rustFacts = 0;
+    ownedCompose().typescriptFacts = 0;
+    ownedCompose().rssKnown = false;
+    ownedCompose().retainedCanonicalBytes = 0;
+    ownedCompose().simultaneousRssBytes = 0;
+    ownedCompose().nativeWallMs = 0;
+    const nativeRejection: { current: GraphCompositionNativeRejection } = {
+      current: { phase: 'none' },
+    };
+    const nativeStage = {
+      ingestMs: 0,
+      digestMs: 0,
+      edgeMs: 0,
+      publishMs: 0,
+      partitionCount: 0,
+      incrementalStatsKnown: false,
+      encodedPartitions: 0,
+      touchedPartitions: 0,
+      affectedFacts: 0,
+      parsedFacts: 0,
+      simultaneousRssKnown: false,
+      simultaneousRssBytes: 0,
+      transport: undefined as OwnedCompositionComplete['transport'],
+    };
     ports.cancellation.throwIfAborted();
     const ontology = validateGraphOntologyProfile(request.ontology);
     if (!ontology.accepted) return failure('invalid-input', ontology.issues);
@@ -2933,7 +3546,7 @@ async function composeGraphWithIntern(
       ]);
     }
     const admitStartedAt = performance.now();
-    const admitted = admitCompositionSources(request.sources);
+    const admitted = admitCompositionSources(request.sources, ports);
     const admitMs = Math.max(0, Math.round(performance.now() - admitStartedAt));
     if (!admitted.accepted) return failure('invalid-input', admitted.issues);
     seedAdmittedFacts(admitted.value);
@@ -2972,10 +3585,11 @@ async function composeGraphWithIntern(
       ]);
     }
 
-    const normalizedRequest = { ...request, sources: normalizedSources };
+    const nativeInput = resolvedNativeInput(request);
+    const normalizedRequest = { ...request, sources: normalizedSources, nativeInput };
     const lineageIssues = validateLineages(normalizedRequest);
     if (lineageIssues.length > 0) return failure('invalid-input', lineageIssues);
-    if (process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL === '1') {
+    if (nativeInput.kernelRequested) {
       const ownedStartedAt = performance.now();
       const useResidentSession =
         !process.env.WORKSPAI_GRAPH_COMPOSE_FAULT &&
@@ -2988,7 +3602,11 @@ async function composeGraphWithIntern(
             ports.clock.now().toISOString(),
             ports.cancellation,
             ports.signal,
-            { materialize: process.env.WORKSPAI_GRAPH_COMPOSE_COMPAT === '1' }
+            {
+              materialize:
+                request.materializeNativeSnapshot === true ||
+                process.env.WORKSPAI_GRAPH_COMPOSE_COMPAT === '1',
+            }
           )
         : await composeOwnedGraph(
             normalizedRequest,
@@ -2996,53 +3614,148 @@ async function composeGraphWithIntern(
             ports.clock.now().toISOString(),
             ports.cancellation,
             ports.signal,
-            { materialize: process.env.WORKSPAI_GRAPH_COMPOSE_COMPAT === '1' }
+            {
+              materialize:
+                request.materializeNativeSnapshot === true ||
+                process.env.WORKSPAI_GRAPH_COMPOSE_COMPAT === '1',
+            }
           );
       if (owned.status === 'complete') {
+        nativeStage.ingestMs = owned.ingestMs;
+        nativeStage.digestMs = owned.digestMs;
+        nativeStage.edgeMs = owned.edgeMs;
+        nativeStage.publishMs = owned.publishMs;
+        nativeStage.partitionCount = owned.partitionCount;
+        nativeStage.incrementalStatsKnown = owned.incrementalStatsKnown;
+        nativeStage.encodedPartitions = owned.encodedPartitions;
+        nativeStage.touchedPartitions = owned.touchedPartitions;
+        nativeStage.affectedFacts = owned.affectedFacts;
+        nativeStage.parsedFacts = owned.parsedFacts;
+        nativeStage.simultaneousRssKnown = owned.simultaneousRssKnown;
+        nativeStage.simultaneousRssBytes = owned.simultaneousRssBytes;
+        nativeStage.transport = owned.transport;
+      }
+      if (owned.status === 'complete') {
+        ownedCompose().nativeWallMs = Math.max(0, Math.round(performance.now() - ownedStartedAt));
         const published = await publishOwnedComposition(
           normalizedRequest,
           normalizedSources,
           owned,
           ports,
           admitMs,
-          Math.max(0, Math.round(performance.now() - ownedStartedAt))
+          ownedCompose().nativeWallMs,
+          finalizedRepositoryStreamMetadata.get(request)
         );
         if (published) {
-          discardStreamedPartitionSpill(normalizedRequest);
           return published;
         }
-        const rehydrated = rehydrateStreamedPartitionSpill(normalizedSources, normalizedRequest);
-        normalizedSources.splice(0, normalizedSources.length, ...rehydrated);
-        lastOwnedFactDigestMode = 'fallback';
-        if (!lastOwnedFallbackReason) lastOwnedFallbackReason = 'validation';
-        lastOwnedTypescriptFacts = normalizedSources.reduce(
-          (total, source) => total + source.batch.facts.length,
-          0
+        return failure(
+          'composition-failed',
+          [
+            issue(
+              'GRAPH_NATIVE_PUBLICATION_FAILED',
+              '/composition',
+              'Native snapshot publication failed before the kernel result could be published.'
+            ),
+          ],
+          {
+            rejection: {
+              phase: 'validation',
+              code: ownedCompose().fallbackReason || 'validation',
+            },
+            boundaryBytes: owned.boundaryBytes,
+            rustFacts: owned.rustFacts,
+            typescriptFacts: 0,
+            ...(owned.transport ? { transport: owned.transport } : {}),
+          }
         );
-      } else if (owned.reason === 'cancelled') {
-        return failure('cancelled', [
-          issue(
-            'GRAPH_COMPOSITION_CANCELLED',
-            '',
-            'Native composition was cancelled before publication.'
-          ),
-        ]);
-      } else if (owned.reason === 'stream-incomplete') {
-        return failure('invalid-input', [
-          issue(
-            'GRAPH_COMPOSITION_STREAM_INCOMPLETE',
-            '/sources',
-            'Partition streaming stopped before a complete generation was available for fallback.'
-          ),
-        ]);
+      } else if (owned.kind === 'provider-admission') {
+        const rejection: GraphCompositionNativeRejection = {
+          phase: 'provider-admission',
+          issues: Object.freeze([...owned.issues]),
+        };
+        nativeRejection.current = rejection;
+        return failure('invalid-input', [...owned.issues], {
+          rejection,
+          boundaryBytes: owned.boundaryBytes,
+          rustFacts: owned.rustFacts,
+          typescriptFacts: owned.typescriptFacts,
+        });
+      } else if (owned.code === 'cancelled') {
+        return failure(
+          'cancelled',
+          [
+            issue(
+              'GRAPH_COMPOSITION_CANCELLED',
+              '',
+              'Native composition was cancelled before publication.'
+            ),
+          ],
+          {
+            rejection: { phase: 'infrastructure', code: owned.code },
+            boundaryBytes: owned.boundaryBytes,
+            rustFacts: owned.rustFacts,
+            typescriptFacts: owned.typescriptFacts,
+          }
+        );
+      } else if (owned.code === 'stream-incomplete') {
+        return failure(
+          'invalid-input',
+          [
+            issue(
+              'GRAPH_COMPOSITION_STREAM_INCOMPLETE',
+              '/sources',
+              'Partition streaming stopped before a complete generation was available for fallback.'
+            ),
+          ],
+          {
+            rejection: { phase: 'infrastructure', code: owned.code },
+            ...(owned.kind === 'infrastructure' && owned.causeCode !== undefined
+              ? { causeCode: owned.causeCode }
+              : {}),
+            boundaryBytes: owned.boundaryBytes,
+            rustFacts: owned.rustFacts,
+            typescriptFacts: owned.typescriptFacts,
+            ...(owned.kind === 'infrastructure' && owned.transport
+              ? { transport: owned.transport }
+              : {}),
+          }
+        );
       } else {
-        lastOwnedFactDigestMode = 'fallback';
-        lastOwnedFallbackReason = owned.reason;
-        lastOwnedBoundaryBytes = owned.boundaryBytes;
-        lastOwnedRustFacts = owned.rustFacts;
-        lastOwnedTypescriptFacts = owned.typescriptFacts;
+        const code = ownedFallbackCode(owned);
+        const attempt: GraphCompositionNativeAttempt = {
+          rejection: { phase: 'infrastructure', code },
+          boundaryBytes: owned.boundaryBytes,
+          rustFacts: owned.rustFacts,
+          typescriptFacts: owned.typescriptFacts,
+          ...(owned.kind === 'infrastructure' && owned.transport
+            ? { transport: owned.transport }
+            : {}),
+        };
+        if (normalizedRequest.streamSources) {
+          return failure(
+            'composition-failed',
+            [
+              issue(
+                'GRAPH_NATIVE_STREAM_COMPOSITION_FAILED',
+                '/composition',
+                `Native kernel composition failed (${code}); streamed builds do not fall back to a partial graph.`
+              ),
+            ],
+            attempt
+          );
+        }
+        ownedCompose().factDigestMode = 'fallback';
+        ownedCompose().fallbackReason = code;
+        nativeRejection.current = {
+          phase: 'infrastructure',
+          code,
+        };
+        ownedCompose().boundaryBytes = owned.boundaryBytes;
+        ownedCompose().rustFacts = owned.rustFacts;
+        ownedCompose().typescriptFacts = owned.typescriptFacts;
       }
-      suppressOwnedFactDigest = true;
+      ownedCompose().suppressOwnedFactDigest = true;
     }
     const shardPlan =
       ports.workers.serializesTasks === false
@@ -3248,7 +3961,9 @@ async function composeGraphWithIntern(
       normalizedSources,
       request.ontology,
       request.policy,
-      ports
+      ports,
+      undefined,
+      resolvedNativeInput(request)
     );
     const semanticDigests = {
       ontology: semanticBundle.ontology,
@@ -3273,7 +3988,7 @@ async function composeGraphWithIntern(
         : undefined;
     const previousFactsById = boundAnchor ? indexAnchorFacts(boundAnchor.sources) : undefined;
     const previousEdgesByKey = new Map<string, GraphEdge>();
-    if (boundAnchor && previousFactsById) {
+    if (boundAnchor?.graph && previousFactsById) {
       for (const edge of boundAnchor.graph.edges) {
         if (edge.state !== 'accepted') continue;
         previousEdgesByKey.set(`${edge.from}|${edge.relation}|${edge.to}`, edge);
@@ -3661,22 +4376,46 @@ async function composeGraphWithIntern(
         graphValidationMs,
         qualityDigestMs,
         freezeMs,
-        canonicalKeyChars: lastFactCanonicalKeyChars,
-        canonicalCodeUnitInversions: lastFactCodeUnitInversions,
-        canonicalNonAsciiKeys: lastFactNonAsciiKeys,
-        ownedFactDigest: lastOwnedFactDigestMode,
-        ownedCanonicalBytes: lastOwnedCanonicalBytes,
-        ownedRustRssBytes: lastOwnedRustRssBytes,
-        ownedBoundaryBytes: lastOwnedBoundaryBytes,
-        ownedFallbackReason: lastOwnedFallbackReason,
-        ownedPublicationBytes: lastOwnedPublicationBytes,
-        ownedNodeCount: lastOwnedNodeCount,
-        ownedEdgeCount: lastOwnedEdgeCount,
-        ownedRustFacts: lastOwnedRustFacts,
-        ownedTypescriptFacts: lastOwnedTypescriptFacts,
-        ownedRssKnown: lastOwnedRssKnown,
-        ownedRetainedCanonicalBytes: lastOwnedRetainedCanonicalBytes,
-        ownedSimultaneousRssBytes: lastOwnedSimultaneousRssBytes,
+        canonicalKeyChars: ownedCompose().factCanonicalKeyChars,
+        canonicalCodeUnitInversions: ownedCompose().factCodeUnitInversions,
+        canonicalNonAsciiKeys: ownedCompose().factNonAsciiKeys,
+        ownedFactDigest: ownedCompose().factDigestMode,
+        ownedCanonicalBytes: ownedCompose().canonicalBytes,
+        ownedRustRssBytes: ownedCompose().rustRssBytes,
+        ownedBoundaryBytes: ownedCompose().boundaryBytes,
+        ownedFallbackReason: ownedCompose().fallbackReason,
+        ownedNativeRejection: nativeRejection.current,
+        ownedIngestMs: nativeStage.ingestMs,
+        ownedDigestMs: nativeStage.digestMs,
+        ownedEdgeMs: nativeStage.edgeMs,
+        ownedPublishMs: nativeStage.publishMs,
+        ownedPartitionCount: nativeStage.partitionCount,
+        ownedIncrementalStatsKnown: nativeStage.incrementalStatsKnown,
+        ownedEncodedPartitions: nativeStage.encodedPartitions,
+        ownedTouchedPartitions: nativeStage.touchedPartitions,
+        ownedAffectedFacts: nativeStage.affectedFacts,
+        ownedParsedFacts: nativeStage.parsedFacts,
+        ownedPublicationBytes: ownedCompose().publicationBytes,
+        ownedNodeCount: ownedCompose().nodeCount,
+        ownedEdgeCount: ownedCompose().edgeCount,
+        ownedRustFacts: ownedCompose().rustFacts,
+        ownedTypescriptFacts: ownedCompose().typescriptFacts,
+        ownedRssKnown: ownedCompose().rssKnown,
+        ownedSimultaneousRssKnown: nativeStage.simultaneousRssKnown,
+        ownedRetainedCanonicalBytes: ownedCompose().retainedCanonicalBytes,
+        ownedSimultaneousRssBytes: nativeStage.simultaneousRssKnown
+          ? nativeStage.simultaneousRssBytes
+          : ownedCompose().simultaneousRssBytes,
+        ...ownedNativeMeasurementTimingFields(
+          {
+            ingestMs: nativeStage.ingestMs,
+            digestMs: nativeStage.digestMs,
+            edgeMs: nativeStage.edgeMs,
+            publishMs: nativeStage.publishMs,
+            transport: nativeStage.transport,
+          },
+          ownedCompose().nativeWallMs
+        ),
         probes: Object.freeze(probes.map((probe) => Object.freeze(probe))),
       }),
     };

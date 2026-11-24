@@ -46,7 +46,6 @@ export { planQueryCacheInvalidation } from './plan-query-cache-invalidation.js';
 export type { GraphQueryCacheInvalidationRequest } from './plan-query-cache-invalidation.js';
 export { GRAPH_STANDARD_REPO_BUILD_POLICY, buildRepoGraph } from './build-repo-graph.js';
 export {
-  referenceGraphNativeTraversal,
   routeGraphNativeTraversal,
   type GraphNativeTraversalRoute,
 } from './route-native-traversal.js';

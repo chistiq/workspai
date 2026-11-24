@@ -6,7 +6,10 @@ import type {
   GraphShadowComparisonPolicy,
   GraphShadowParityReport,
 } from './contracts/graph-shadow-parity-contract.js';
-import { buildPreparedProjectPackageGraph } from './graph-package-project-build.js';
+import {
+  buildPreparedProjectPackageGraph,
+  type PreparedNativeSourcePipelineMetrics,
+} from './graph-package-project-build.js';
 import {
   GRAPH_SHADOW_DEFAULT_LIMITS,
   createGraphShadowProjectScopeDigest,
@@ -30,6 +33,8 @@ export interface PreparedProjectGraphShadowRequest {
   readonly legacy: () => Promise<LegacyGraphShadowInput>;
   readonly package?: () => Promise<PackageGraphShadowInput | undefined>;
   readonly session?: GraphProductBuildSession;
+  /** Select the exact Rust compact-kernel path used by package-primary builds. */
+  readonly primary?: boolean;
   readonly signal?: AbortSignal;
   readonly limits?: typeof GRAPH_SHADOW_DEFAULT_LIMITS;
 }
@@ -42,6 +47,7 @@ export interface PreparedProjectGraphShadowResult {
     readonly omittedFiles: number;
     readonly omittedBytes: number;
     readonly providerFacts: number;
+    readonly nativeSourcePipeline?: PreparedNativeSourcePipelineMetrics;
     readonly workspaceId: string;
     readonly semanticBinding?: {
       readonly sourceFixtureDigest: string;
@@ -110,6 +116,7 @@ export async function runPreparedProjectGraphShadow(
       context: request.context,
       signal: request.signal,
       workerUrl: bundledReferenceWorkerUrl(),
+      ...(request.primary ? { primary: true } : {}),
       ...(request.session ? { session: request.session } : {}),
     });
     packageExecution = {
@@ -118,6 +125,7 @@ export async function runPreparedProjectGraphShadow(
       omittedFiles: built.omittedFiles,
       omittedBytes: built.omittedBytes,
       providerFacts: built.providerFacts,
+      ...(built.nativeSourcePipeline ? { nativeSourcePipeline: built.nativeSourcePipeline } : {}),
       workspaceId: request.context.workspaceId,
       ...(built.semanticBinding ? { semanticBinding: built.semanticBinding } : {}),
     };

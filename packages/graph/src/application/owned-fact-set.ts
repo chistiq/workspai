@@ -129,6 +129,7 @@ function openSession(timeoutMs: number): {
     fail(new Error('timeout'));
   }, timeoutMs);
   child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
+  child.stdin.on('error', () => undefined);
   child.on('error', (error) => fail(error));
   child.on('close', (code) => {
     if (settled) return;
@@ -165,11 +166,12 @@ function openSession(timeoutMs: number): {
     payload.copy(frame, 5);
     boundaryBytes += frame.byteLength;
     const stdin = child.stdin;
+    if (stdin.destroyed || !stdin.writable) return Promise.resolve();
     if (stdin.write(frame)) return Promise.resolve();
-    return new Promise((resolve, reject) => {
-      const onError = (error: Error): void => {
+    return new Promise((resolve) => {
+      const onError = (): void => {
         stdin.off('drain', onDrain);
-        reject(error);
+        resolve();
       };
       const onDrain = (): void => {
         stdin.off('error', onError);

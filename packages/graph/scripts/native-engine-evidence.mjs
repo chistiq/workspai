@@ -30,7 +30,17 @@ const SOURCE_INPUTS = Object.freeze([
     file,
   ]),
   ['wasm-build-policy', path.join(packageRoot, 'scripts/build-rust-wasm.mjs')],
+  ['native-binary-build-policy', path.join(packageRoot, 'scripts/build-rust-native-binaries.mjs')],
+  ['packaged-native-binaries', path.join(packageRoot, 'scripts/packaged-native-binaries.mjs')],
+  ['cargo-target-resolution', path.join(packageRoot, 'scripts/cargo-target-root.mjs')],
+  ['native-binary-artifact', path.join(packageRoot, 'scripts/native-binary-artifact.mjs')],
+  ['native-engine-evidence', path.join(packageRoot, 'scripts/native-engine-evidence.mjs')],
+  ['native-build-orchestrator', path.join(packageRoot, 'scripts/build-rust-native.mjs')],
 ]);
+
+export function nativeEngineSourceInputFiles() {
+  return SOURCE_INPUTS.map(([, file]) => file);
+}
 
 /**
  * Returns a machine-independent digest for the exact source and build-policy

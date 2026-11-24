@@ -37,6 +37,9 @@ export {
 } from './shared-adoption.js';
 export {
   admitGraphProviderOutput,
+  GraphProviderAdmissionError,
+  type GraphProviderAdmissionContext,
+  type GraphProviderAdmitOptions,
   validateGraphFactBatch,
   validateGraphProviderDetectionRequest,
   validateGraphProviderDetectionResult,
@@ -50,7 +53,15 @@ export {
   measureCanonicalGraphValueBytes,
   streamCanonicalGraphValue,
 } from './canonical-json.js';
-export { normalizeGraphEntityIdentity, resolveGraphEntityIdentity } from './identity.js';
+export {
+  normalizeGraphEntityIdentity,
+  resolveGraphEntityIdentity,
+  resolveGraphEntityIdentitySync,
+  createMemoizedIdentityResolver,
+  createMemoizedSyncIdentityResolver,
+  createProductOwnedMemoizedIdentityResolver,
+  createProductOwnedMemoizedSyncIdentityResolver,
+} from './identity.js';
 export { GRAPH_LOCATOR_IDENTITY } from './locator-identity-api.js';
 export {
   GRAPH_COMPARABLE_SURFACE,

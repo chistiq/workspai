@@ -10967,12 +10967,25 @@ See the command reference for action-specific required inputs and output artifac
       ]);
       const forceGraphRefresh =
         actionOptions.refreshGraph === true || hasRawFlag('--refresh-graph');
+      const snapshotReadStarted = performance.now();
       const snapshot =
         persistedReadModes.has(mode) && !forceGraphRefresh
           ? await (
               await import('./workspace-knowledge-graph-snapshot.js')
             ).readWorkspaceKnowledgeGraphSnapshot(workspacePath)
           : null;
+      if (snapshot && process.env.WORKSPAI_GRAPH_READ_DIAGNOSTICS === '1') {
+        console.error(
+          `WORKSPAI_GRAPH_SNAPSHOT_READ ${JSON.stringify({
+            status: snapshot.status,
+            ...(snapshot.status === 'hit'
+              ? { integrityAuthority: snapshot.integrityAuthority }
+              : {}),
+            ...(snapshot.status === 'miss' ? { reason: snapshot.reason } : {}),
+            durationMs: performance.now() - snapshotReadStarted,
+          })}`
+        );
+      }
       const persistedKnowledgeGraph = snapshot?.status === 'hit' ? snapshot.graph : null;
       const model =
         snapshot?.status === 'hit'
@@ -11013,7 +11026,8 @@ See the command reference for action-specific required inputs and output artifac
 
       const buildKnowledgeGraph = async () => {
         if (persistedKnowledgeGraph) return persistedKnowledgeGraph;
-        const { buildWorkspaceKnowledgeGraph } = await import('./workspace-knowledge-graph.js');
+        const { resolveWorkspaceKnowledgeGraphForConsumer } =
+          await import('./graph-package-consumer-adapter.js');
         const { hashWorkspaceModel } = await import('./workspace-model-hash.js');
         const { readWorkspaceContract } = await import('./utils/workspace-contract.js');
         let contract = null;
@@ -11022,7 +11036,7 @@ See the command reference for action-specific required inputs and output artifac
         } catch {
           // Observed workspaces can still produce a knowledge graph without an authored contract.
         }
-        return buildWorkspaceKnowledgeGraph({
+        return resolveWorkspaceKnowledgeGraphForConsumer({
           ...workspaceGraphBudgets(),
           workspacePath,
           workspace: {
@@ -11197,7 +11211,7 @@ See the command reference for action-specific required inputs and output artifac
 
       if (mode === 'entities') {
         const knowledgeGraph = await buildKnowledgeGraph();
-        const { queryKnowledgeEntities } = await import('./workspace-knowledge-graph-query.js');
+        const { queryKnowledgeEntities } = await import('./graph-package-query-adapter.js');
         const requestedKind = (key || actionOptions.kind || '').trim() || undefined;
         if (requestedKind) {
           const { WORKSPACE_KNOWLEDGE_ENTITY_KINDS } =
@@ -11380,7 +11394,7 @@ See the command reference for action-specific required inputs and output artifac
           }
           return;
         }
-        const { searchKnowledgeGraph } = await import('./workspace-knowledge-graph-query.js');
+        const { searchKnowledgeGraph } = await import('./graph-package-query-adapter.js');
         const projectId = actionOptions.scope?.startsWith('project:')
           ? actionOptions.scope.slice('project:'.length).trim()
           : undefined;
@@ -11424,7 +11438,7 @@ See the command reference for action-specific required inputs and output artifac
           process.exit(1);
         }
         const knowledgeGraph = await buildKnowledgeGraph();
-        const { queryKnowledgeEvidence } = await import('./workspace-knowledge-graph-query.js');
+        const { queryKnowledgeEvidence } = await import('./graph-package-query-adapter.js');
         const projectId = actionOptions.scope?.startsWith('project:')
           ? actionOptions.scope.slice('project:'.length).trim()
           : undefined;
@@ -11465,7 +11479,7 @@ See the command reference for action-specific required inputs and output artifac
           process.exit(1);
         }
         const knowledgeGraph = await buildKnowledgeGraph();
-        const { queryKnowledgePath } = await import('./workspace-knowledge-graph-query.js');
+        const { queryKnowledgePath } = await import('./graph-package-query-adapter.js');
         const projectId = actionOptions.scope?.startsWith('project:')
           ? actionOptions.scope.slice('project:'.length).trim()
           : undefined;
@@ -11572,13 +11586,11 @@ See the command reference for action-specific required inputs and output artifac
       }
 
       const emit = buildGraphEmit(graph);
-      const { writeWorkspaceModel } = await import('./workspace-model.js');
-      await writeWorkspaceModel(model, workspacePath, {
+      const { writeWorkspaceModelWithGraph } = await import('./workspace-model.js');
+      const written = await writeWorkspaceModelWithGraph(model, workspacePath, {
         refreshKnowledgeGraph: forceGraphRefresh,
       });
-      const knowledgeGraph = (await fsExtra.readJson(
-        path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph)
-      )) as Awaited<ReturnType<typeof buildKnowledgeGraph>>;
+      const knowledgeGraph = written.knowledgeGraph;
       const payload = { ...emit, knowledgeGraph };
       const output = workspaceOutputPath();
       if (output) {
@@ -11710,8 +11722,8 @@ See the command reference for action-specific required inputs and output artifac
               if (!projectTopology) {
                 return;
               }
-              const { buildWorkspaceKnowledgeGraph } =
-                await import('./workspace-knowledge-graph.js');
+              const { resolveWorkspaceKnowledgeGraphForConsumer } =
+                await import('./graph-package-consumer-adapter.js');
               const { readWorkspaceContract } = await import('./utils/workspace-contract.js');
               let contract = null;
               try {
@@ -11719,7 +11731,7 @@ See the command reference for action-specific required inputs and output artifac
               } catch {
                 // Observed workspaces remain valid graph-stream sources.
               }
-              const graph = await buildWorkspaceKnowledgeGraph({
+              const graph = await resolveWorkspaceKnowledgeGraphForConsumer({
                 ...workspaceGraphBudgets(),
                 workspacePath,
                 workspace: {
@@ -13613,7 +13625,7 @@ export async function bootstrapCli(): Promise<void> {
   }
 
   if (shouldKeepNpmOwnedCommandLocal && preFirst === NPM_ONLY_CREATE_HANDLER_COMMAND) {
-    (async () => {
+    await (async () => {
       await exitAfterOutputFlush(await handleCreateOrFallback(preArgs));
     })().catch((error) => {
       process.stderr.write(
@@ -13622,7 +13634,7 @@ export async function bootstrapCli(): Promise<void> {
       process.exit(1);
     });
   } else if (shouldKeepNpmOwnedCommandLocal && isNpmOnlyManualHandlerCommand(preFirst)) {
-    (async () => {
+    await (async () => {
       await exitAfterOutputFlush(await runNpmOnlyManualHandler(preFirst, preArgs));
     })().catch((error) => {
       process.stderr.write(
@@ -13631,7 +13643,7 @@ export async function bootstrapCli(): Promise<void> {
       process.exit(1);
     });
   } else if (shouldParseNpmOnlyDirectly || shouldKeepNpmOwnedCommandLocal) {
-    program
+    await program
       .parseAsync()
       .then(() => {
         const requestedExitCode = Number(process.exitCode ?? 0);
@@ -13647,7 +13659,7 @@ export async function bootstrapCli(): Promise<void> {
       });
   } else if (shouldHandleWorkspaceInitDirectly) {
     // Keep workspace-root init on npm wrapper path before any delegation attempt.
-    handleInitCommand(preArgs)
+    await handleInitCommand(preArgs)
       .then((code) => exitAfterOutputFlush(code))
       .catch((error) => {
         process.stderr.write(
@@ -13656,7 +13668,7 @@ export async function bootstrapCli(): Promise<void> {
         process.exit(1);
       });
   } else {
-    delegateToLocalCLI().then(async (delegated) => {
+    await delegateToLocalCLI().then(async (delegated) => {
       if (!delegated) {
         const args = process.argv.slice(2);
 
@@ -14035,5 +14047,12 @@ export async function bootstrapCli(): Promise<void> {
 }
 
 if (shouldBootstrapCli) {
-  await bootstrapCli();
+  try {
+    await bootstrapCli();
+  } finally {
+    // The installed CLI owns resident children until its command completes.
+    // Library/API callers retain their own session lifecycle.
+    const { disposeResidentSessions } = await import('./graph-package-runtime.js');
+    await disposeResidentSessions();
+  }
 }

@@ -457,20 +457,23 @@ describe('session extraction-environment reuse vs independent oracle', () => {
     parent.dispose();
   });
 
-  it('reuses a stable honest-partial generation and still matches an independent oracle', async () => {
+  it('reuses a stable generation when templated Kubernetes stays outside the portable surface', async () => {
     const root = await writeRepo({
       ...FILES,
       'k8s/broken.yaml': '{{ .Values.image }}\nkind: Deployment\n',
     });
     const session = createGraphProductBuildSession();
     const first = await buildNodeRepoGraph({ root, session });
-    expect(first.status).toBe('partial');
+    expect(
+      first.quality.unsupportedZones.some(
+        (zone) => zone.code === 'graph.kubernetes-templated-unsupported'
+      )
+    ).toBe(true);
     expect(
       first.quality.unknownZones.some((zone) => zone.code === 'graph.kubernetes-unreadable')
-    ).toBe(true);
+    ).toBe(false);
     const reused = await buildNodeRepoGraph({ root, session });
     const oracle = await independentOracle({ root });
-    expect(reused.status).toBe('partial');
     expect(reused.status).toBe(oracle.status);
     expect(digestOf(reused)).toBe(digestOf(oracle));
     expect(digestOf(reused)).toBe(digestOf(first));

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
+import { loadNodeBundledGraphNativePort } from '../../src/adapters/node/index.js';
 
 import {
   GRAPH_FACT_BATCH_CONTRACT,
@@ -60,6 +61,7 @@ const ontology: GraphOntologyProfile = {
 
 function ports(): GraphProductHostPorts {
   return {
+    loadNative: loadNodeBundledGraphNativePort,
     clock: { now: () => new Date('2026-09-09T12:00:00.000Z') },
     digest: {
       algorithm: 'sha256',

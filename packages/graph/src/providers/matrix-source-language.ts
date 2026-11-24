@@ -161,6 +161,26 @@ export function extractMatrixLocalImportLocators(
   return resolved;
 }
 
+export function extractMatrixLocalImportLocatorsLineAnchored(
+  locator: string,
+  source: string,
+  language: GraphStructuralLanguage | null,
+  available: ReadonlySet<string>
+): string[] {
+  const resolved: string[] = [];
+  for (const clause of parseEcmascriptImportClausesLineAnchored(source)) {
+    const match = resolveLocalSpecifier(locator, clause.specifier, language, available);
+    if (match && !resolved.includes(match)) resolved.push(match);
+  }
+  if (language === 'python') {
+    for (const clause of parsePythonImportClauses(source)) {
+      const match = resolveLocalSpecifier(locator, clause.specifier, language, available);
+      if (match && !resolved.includes(match)) resolved.push(match);
+    }
+  }
+  return resolved;
+}
+
 export interface MatrixImportBinding {
   readonly locator: string;
   readonly localName: string;
@@ -219,10 +239,139 @@ export function extractMatrixImportBindings(
   return bindings;
 }
 
+/** Line-anchored import scan for native structural IR (no code view). Ignores multiline imports. */
+export function extractMatrixImportBindingsLineAnchored(
+  locator: string,
+  source: string,
+  language: GraphStructuralLanguage | null,
+  available: ReadonlySet<string>
+): MatrixImportBinding[] {
+  const bindings: MatrixImportBinding[] = [];
+  if (language === 'node' || language === null) {
+    for (const clause of parseEcmascriptImportClausesLineAnchored(source)) {
+      const resolved = resolveLocalSpecifier(locator, clause.specifier, language, available);
+      if (!resolved) continue;
+      for (const name of clause.names) {
+        bindings.push({
+          locator: resolved,
+          localName: name.localName,
+          exportedName: name.exportedName,
+        });
+      }
+    }
+  }
+  if (language === 'python') {
+    for (const clause of parsePythonImportClauses(source)) {
+      const resolved = resolveLocalSpecifier(locator, clause.specifier, language, available);
+      if (!resolved) continue;
+      if (clause.star) {
+        bindings.push({ locator: resolved, localName: '*', exportedName: '*' });
+        continue;
+      }
+      for (const name of clause.names) {
+        bindings.push({
+          locator: resolved,
+          localName: name.localName,
+          exportedName: name.exportedName,
+        });
+      }
+    }
+  }
+  return bindings;
+}
+
 export interface MatrixReexportBinding {
   readonly locator: string;
   readonly exportedName: string;
   readonly sourceExportedName: string;
+}
+
+export type MatrixEcmascriptReexportClauseOracle = Readonly<{
+  readonly specifier: string;
+  readonly names: readonly {
+    readonly exportedName: string;
+    readonly sourceExportedName: string;
+  }[];
+}>;
+
+export type MatrixEcmascriptImportClauseOracle = Readonly<{
+  readonly specifier: string;
+  readonly names: readonly { readonly localName: string; readonly exportedName: string }[];
+}>;
+
+/** TypeScript matrix authority for Rust SSA clause parity tests and diagnostics. */
+export function matrixEcmascriptReexportClausesOracle(
+  source: string,
+  language: GraphStructuralLanguage | null
+): readonly MatrixEcmascriptReexportClauseOracle[] {
+  if (language !== 'node' && language !== null) return [];
+  const codeView = maskMatrixSourceLiterals(source, language);
+  return Object.freeze(
+    parseEcmascriptReexportClauses(source, codeView).map((clause) =>
+      Object.freeze({
+        specifier: clause.specifier,
+        names: Object.freeze(clause.names.map((name) => Object.freeze({ ...name }))),
+      })
+    )
+  );
+}
+
+export function matrixEcmascriptImportClausesOracle(
+  source: string,
+  language: GraphStructuralLanguage | null
+): readonly MatrixEcmascriptImportClauseOracle[] {
+  if (language !== 'node' && language !== null) return [];
+  const codeView = maskMatrixSourceLiterals(source, language);
+  return Object.freeze(
+    parseEcmascriptImportClauses(source, codeView).map((clause) =>
+      Object.freeze({
+        specifier: clause.specifier,
+        names: Object.freeze(clause.names.map((name) => Object.freeze({ ...name }))),
+      })
+    )
+  );
+}
+
+export function matrixPythonImportClausesOracle(
+  source: string
+): readonly MatrixEcmascriptImportClauseOracle[] {
+  const codeView = maskMatrixSourceLiterals(source, 'python');
+  return Object.freeze(
+    parsePythonImportClauses(codeView).map((clause) =>
+      Object.freeze({
+        specifier: clause.specifier,
+        names: Object.freeze(
+          clause.star
+            ? [{ localName: '*', exportedName: '*' }]
+            : clause.names.map((name) => Object.freeze({ ...name }))
+        ),
+      })
+    )
+  );
+}
+
+export function resolveMatrixPythonImportBindingsFromClauses(
+  locator: string,
+  clauses: readonly MatrixEcmascriptImportClauseOracle[],
+  available: ReadonlySet<string>,
+  resolvedBySpecifier?: ReadonlyMap<string, string | null>
+): MatrixImportBinding[] {
+  const bindings: MatrixImportBinding[] = [];
+  for (const clause of clauses) {
+    const resolved =
+      resolvedBySpecifier?.has(clause.specifier) === true
+        ? (resolvedBySpecifier.get(clause.specifier) ?? null)
+        : resolveLocalSpecifier(locator, clause.specifier, 'python', available);
+    if (!resolved) continue;
+    for (const name of clause.names) {
+      bindings.push({
+        locator: resolved,
+        localName: name.localName,
+        exportedName: name.exportedName,
+      });
+    }
+  }
+  return bindings;
 }
 
 export function extractMatrixReexportBindings(
@@ -235,6 +384,91 @@ export function extractMatrixReexportBindings(
   if (language !== 'node' && language !== null) return [];
   const bindings: MatrixReexportBinding[] = [];
   for (const clause of parseEcmascriptReexportClauses(source, codeView)) {
+    const resolved = resolveLocalSpecifier(locator, clause.specifier, language, available);
+    if (!resolved) continue;
+    for (const name of clause.names) {
+      bindings.push({
+        locator: resolved,
+        exportedName: name.exportedName,
+        sourceExportedName: name.sourceExportedName,
+      });
+    }
+  }
+  return bindings;
+}
+
+export function resolveMatrixReexportBindingsFromClauses(
+  locator: string,
+  clauses: readonly {
+    readonly specifier: string;
+    readonly names: readonly {
+      readonly exportedName: string;
+      readonly sourceExportedName: string;
+    }[];
+  }[],
+  language: GraphStructuralLanguage | null,
+  available: ReadonlySet<string>,
+  resolvedBySpecifier?: ReadonlyMap<string, string | null>
+): MatrixReexportBinding[] {
+  if (language !== 'node' && language !== null) return [];
+  const bindings: MatrixReexportBinding[] = [];
+  for (const clause of clauses) {
+    const resolved =
+      resolvedBySpecifier?.has(clause.specifier) === true
+        ? (resolvedBySpecifier.get(clause.specifier) ?? null)
+        : resolveLocalSpecifier(locator, clause.specifier, language, available);
+    if (!resolved) continue;
+    for (const name of clause.names) {
+      bindings.push({
+        locator: resolved,
+        exportedName: name.exportedName,
+        sourceExportedName: name.sourceExportedName,
+      });
+    }
+  }
+  return bindings;
+}
+
+export function resolveMatrixImportBindingsFromClauses(
+  locator: string,
+  clauses: readonly {
+    readonly specifier: string;
+    readonly names: readonly { readonly localName: string; readonly exportedName: string }[];
+  }[],
+  language: GraphStructuralLanguage | null,
+  available: ReadonlySet<string>,
+  resolvedBySpecifier?: ReadonlyMap<string, string | null>
+): MatrixImportBinding[] {
+  const bindings: MatrixImportBinding[] = [];
+  if (language === 'node' || language === null) {
+    for (const clause of clauses) {
+      const resolved =
+        resolvedBySpecifier?.has(clause.specifier) === true
+          ? (resolvedBySpecifier.get(clause.specifier) ?? null)
+          : resolveLocalSpecifier(locator, clause.specifier, language, available);
+      if (!resolved) continue;
+      for (const name of clause.names) {
+        bindings.push({
+          locator: resolved,
+          localName: name.localName,
+          exportedName: name.exportedName,
+        });
+      }
+    }
+  }
+  return bindings;
+}
+
+/** Line-anchored re-export scan for native structural IR (no code view). */
+export function extractMatrixReexportBindingsLineAnchored(
+  locator: string,
+  source: string,
+  language: GraphStructuralLanguage | null,
+  available: ReadonlySet<string>
+): MatrixReexportBinding[] {
+  if (language !== 'node' && language !== null) return [];
+  const bindings: MatrixReexportBinding[] = [];
+  for (const clause of parseEcmascriptReexportClausesLineAnchored(source)) {
     const resolved = resolveLocalSpecifier(locator, clause.specifier, language, available);
     if (!resolved) continue;
     for (const name of clause.names) {
@@ -309,6 +543,14 @@ export interface MatrixCallSite {
   readonly name: string;
   readonly index: number;
   readonly line: number;
+  /** When set by Rust projection, host skips keyword lookbehind. */
+  readonly excludeKeyword?: boolean;
+  /** When set by Rust projection, host skips constructor lookbehind. */
+  readonly excludeCtor?: boolean;
+  /** When set by Rust projection, host skips member-dot lookbehind. */
+  readonly isMember?: boolean;
+  /** Receiver identifier when `isMember` is true. */
+  readonly receiver?: string;
 }
 
 const CALL_CONTROL_NAMES = new Set([
@@ -444,14 +686,24 @@ export function matchMatrixCallSites(
 export function decodeMatrixSource(bytes: Uint8Array): {
   readonly text: string;
   readonly encodingFallback: boolean;
+  readonly sourceUtf8ByteLength: number;
 } {
   try {
     return {
       text: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
       encodingFallback: false,
+      // TextDecoder removes only a leading UTF-8 BOM. Preserve the raw size
+      // separately; the structural wire carries the decoded text.
+      sourceUtf8ByteLength:
+        bytes.byteLength - (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0),
     };
   } catch {
-    return { text: new TextDecoder('latin1').decode(bytes), encodingFallback: true };
+    const text = new TextDecoder('latin1').decode(bytes);
+    return {
+      text,
+      encodingFallback: true,
+      sourceUtf8ByteLength: new TextEncoder().encode(text).byteLength,
+    };
   }
 }
 
@@ -504,7 +756,8 @@ function parseEcmascriptImportClauses(
     specifier: string;
     names: { localName: string; exportedName: string }[];
   }[] = [];
-  const pattern = /^[^\S\r\n]*import\s+(?!type\b)([\s\S]*?)\s+from\s+['"]([^'"\r\n]+)['"]/gmu;
+  const pattern =
+    /^[^\S\r\n]*import\s+(?!type\b)(?=[A-Za-z_$*{])([^;]*?)\s+from\s+['"]([^'"\r\n]+)['"]/gmu;
   for (const match of matchAllInMatrixCodeView(source, codeView, pattern)) {
     const clause = match[1]?.trim() ?? '';
     const specifier = match[2];
@@ -525,6 +778,80 @@ function parseEcmascriptImportClauses(
       names.push({ localName: defaultOnly[1], exportedName: 'default' });
     }
     if (names.length > 0) clauses.push({ specifier, names });
+  }
+  return clauses;
+}
+
+function parseEcmascriptImportClausesLineAnchored(source: string): {
+  specifier: string;
+  names: { localName: string; exportedName: string }[];
+}[] {
+  const clauses: {
+    specifier: string;
+    names: { localName: string; exportedName: string }[];
+  }[] = [];
+  const pattern =
+    /^[^\S\r\n]*import\s+(?!type\b)(?=[A-Za-z_$*{])([^;]*?)\s+from\s+['"]([^'"\r\n]+)['"]/u;
+  for (const line of source.split(/\r?\n/u)) {
+    const match = pattern.exec(line);
+    if (!match) continue;
+    const clause = match[1]?.trim() ?? '';
+    const specifier = match[2];
+    if (!specifier?.startsWith('.')) continue;
+    const names: { localName: string; exportedName: string }[] = [];
+    const namespace = /^\*\s+as\s+([A-Za-z_$][\w$]*)$/u.exec(clause);
+    const defaultAndNamed = /^([A-Za-z_$][\w$]*)\s*,\s*\{([^}]*)\}$/u.exec(clause);
+    const namedOnly = /^\{([^}]*)\}$/u.exec(clause);
+    const defaultOnly = /^([A-Za-z_$][\w$]*)$/u.exec(clause);
+    if (namespace?.[1]) {
+      names.push({ localName: namespace[1], exportedName: '*' });
+    } else if (defaultAndNamed?.[1]) {
+      names.push({ localName: defaultAndNamed[1], exportedName: 'default' });
+      names.push(...parseNamedImportList(defaultAndNamed[2] ?? ''));
+    } else if (namedOnly?.[1] !== undefined) {
+      names.push(...parseNamedImportList(namedOnly[1]));
+    } else if (defaultOnly?.[1]) {
+      names.push({ localName: defaultOnly[1], exportedName: 'default' });
+    }
+    if (names.length > 0) clauses.push({ specifier, names });
+  }
+  return clauses;
+}
+
+function parseEcmascriptReexportClausesLineAnchored(source: string): {
+  specifier: string;
+  names: { exportedName: string; sourceExportedName: string }[];
+}[] {
+  const clauses: {
+    specifier: string;
+    names: { exportedName: string; sourceExportedName: string }[];
+  }[] = [];
+  const starPattern = /^[^\S\r\n]*export\s+\*\s+from\s+['"]([^'"\r\n]+)['"]/u;
+  const namedPattern = /^[^\S\r\n]*export\s+\{([^}]*)\}\s+from\s+['"]([^'"\r\n]+)['"]/u;
+  for (const line of source.split(/\r?\n/u)) {
+    const star = starPattern.exec(line);
+    if (star?.[1]?.startsWith('.')) {
+      clauses.push({
+        specifier: star[1],
+        names: [{ exportedName: '*', sourceExportedName: '*' }],
+      });
+      continue;
+    }
+    const named = namedPattern.exec(line);
+    if (!named?.[2]?.startsWith('.')) continue;
+    const names: { exportedName: string; sourceExportedName: string }[] = [];
+    for (const part of (named[1] ?? '').split(',')) {
+      const item = part.trim();
+      if (!item || item.startsWith('type ')) continue;
+      const aliased = /^([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$/u.exec(item);
+      if (aliased?.[1] && aliased[2]) {
+        names.push({ sourceExportedName: aliased[1], exportedName: aliased[2] });
+        continue;
+      }
+      const name = /^([A-Za-z_$][\w$]*)$/u.exec(item)?.[1];
+      if (name) names.push({ sourceExportedName: name, exportedName: name });
+    }
+    if (names.length > 0) clauses.push({ specifier: named[2], names });
   }
   return clauses;
 }
@@ -776,4 +1103,22 @@ function joinLocator(base: string, relative: string): string {
 
 function resolveRelative(base: string, relative: string): string | null {
   return joinPortableLocatorPath(base, relative);
+}
+
+export function parseMatrixPythonAllNames(
+  source: string,
+  codeView: string
+): readonly string[] | undefined {
+  if (codeView.length !== source.length) return undefined;
+  const assigned = matchAllInMatrixCodeView(
+    source,
+    codeView,
+    /^[^\S\r\n]*__all__\s*=\s*(\[[^\]]*\]|\([^)]*\))/gmu
+  )[0];
+  if (!assigned?.[1]) return undefined;
+  const names: string[] = [];
+  for (const item of assigned[1].matchAll(/['"]([A-Za-z_][\w]*)['"]/gu)) {
+    if (item[1]) names.push(item[1]);
+  }
+  return names.length > 0 ? Object.freeze(names) : undefined;
 }

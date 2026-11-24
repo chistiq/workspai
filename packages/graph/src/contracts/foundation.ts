@@ -253,6 +253,30 @@ export interface GraphFactBatch {
   readonly redaction: GraphRedactionSummary;
   readonly status: 'complete' | 'partial' | 'failed' | 'cancelled';
   readonly processing: readonly GraphInputProcessingRecord[];
+  /**
+   * Bounded semantic slice of one source locator. Zero is the unsplit source.
+   * The value is transport ownership, not a semantic fact field.
+   */
+  readonly semanticSubpartition?: number;
+  /**
+   * Pre-encoded native compact fact batch (WGF2) for this yield. Transport only:
+   * when set, `facts` may be empty and composition must ingest these bytes
+   * without rebuilding GraphWorkspaceFact trees in TypeScript.
+   */
+  readonly nativeCompactBatch?: Readonly<{
+    readonly bytes: Uint8Array;
+    readonly factCount: number;
+    readonly factIds: readonly string[];
+    /**
+     * Bound by Rust semantic admission to these exact bytes. Present only after
+     * `admitGraphProviderOutput` with a compact admit port succeeds.
+     */
+    readonly admissionReceipt?: Readonly<{
+      readonly contentDigestHex: string;
+      readonly factCount: number;
+      readonly factIds: readonly string[];
+    }>;
+  }>;
 }
 
 export interface GraphValidationIssue {

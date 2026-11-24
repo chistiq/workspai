@@ -10,6 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[path = "resident_engine.rs"]
@@ -18,14 +19,23 @@ pub use resident::{ResidentEngine, ResidentFact, ResidentPartition};
 
 use crate::collate::compare_canonical_key;
 use crate::compose::{
-    compose_fact_canonical, ComposeError, COMPACT_FACT_MAGIC, COMPACT_FACT_VERSION,
+    push_field, push_json_string, read_compact_batch_prefix, required, required_confidence,
+    required_literal_value, required_object, ComposeError, Reader, FLAG_EXTENSIONS,
+    FLAG_FRESHNESS_RENEWAL, FLAG_JSON_EXTENSIONS, FLAG_LITERAL_OBJECT, KNOWN_EVIDENCE_DIGEST_FLAGS,
+    KNOWN_FACT_FLAGS, MAX_COMPACT_EVIDENCE, MAX_COMPACT_EXTENSIONS, MAX_COMPACT_INPUT_BYTES,
+    MAX_COMPACT_LIFECYCLE,
 };
 use crate::sha256::{hex32, Sha256};
 
 const CANONICAL_NAME: &str = "workspai.graph.canonical-json.v1";
 const MAX_FACTS: usize = 1_000_000;
-const SPILL_LIMIT: usize = 8 * 1024 * 1024;
+const SPILL_LIMIT: usize = 48 * 1024 * 1024;
 const NONE: u32 = u32::MAX;
+
+fn sort_canonical_entries(entries: &mut Vec<(u32, String)>) {
+    entries
+        .sort_by(|left, right| compare_canonical_key(&left.1, &right.1).then(left.0.cmp(&right.0)));
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ComposeFailure {
@@ -115,16 +125,17 @@ pub struct ComposeOutput {
 }
 
 struct Interner {
-    strings: Vec<String>,
-    index: HashMap<String, u32>,
+    strings: Vec<Arc<str>>,
+    index: HashMap<Arc<str>, u32>,
 }
 
 impl Interner {
     fn new() -> Self {
+        let empty: Arc<str> = Arc::from("");
         let mut index = HashMap::new();
-        index.insert(String::new(), 0);
+        index.insert(Arc::clone(&empty), 0);
         Self {
-            strings: vec![String::new()],
+            strings: vec![empty],
             index,
         }
     }
@@ -137,15 +148,17 @@ impl Interner {
             return Err(ComposeFailure::Limit);
         }
         let id = self.strings.len() as u32;
-        self.strings.push(value.to_owned());
-        self.index.insert(value.to_owned(), id);
+        // One heap allocation for the characters; map/vec share via Arc.
+        let owned: Arc<str> = Arc::from(value);
+        self.strings.push(Arc::clone(&owned));
+        self.index.insert(owned, id);
         Ok(id)
     }
 
     fn get(&self, id: u32) -> &str {
         self.strings
             .get(id as usize)
-            .map(String::as_str)
+            .map(|value| value.as_ref())
             .unwrap_or("")
     }
 
@@ -185,8 +198,8 @@ struct Fact {
     valid_until: u32,
     input_digest: u32,
     predicate: u32,
-    subject: Entity,
-    object: Option<Entity>,
+    subject: Arc<Entity>,
+    object: Option<Arc<Entity>>,
 }
 
 struct Store {
@@ -262,9 +275,7 @@ impl SpillSorter {
         if self.pending.is_empty() {
             return Ok(());
         }
-        self.pending.sort_by(|left, right| {
-            compare_canonical_key(&left.1, &right.1).then(left.0.cmp(&right.0))
-        });
+        sort_canonical_entries(&mut self.pending);
         let path = self.dir.join(format!("run-{}", self.runs.len()));
         let mut file = File::create(&path).map_err(|_| ComposeFailure::Io)?;
         let count = self.pending.len() as u32;
@@ -286,15 +297,54 @@ impl SpillSorter {
     }
 
     fn digest(mut self) -> Result<(String, u64), ComposeFailure> {
+        // Fast path: every key still in memory — one sort, no spill I/O.
+        if self.runs.is_empty() {
+            sort_canonical_entries(&mut self.pending);
+            let mut hasher = Sha256::new();
+            hasher.update(b"[");
+            for (ordinal, (_, key)) in self.pending.iter().enumerate() {
+                if ordinal > 0 {
+                    hasher.update(b",");
+                }
+                hasher.update(key.as_bytes());
+            }
+            hasher.update(b"]");
+            let digest = hex32(&hasher.finish());
+            let _ = fs::remove_dir(&self.dir);
+            return Ok((digest, 0));
+        }
+
         self.flush()?;
+
+        // Single sorted run: stream keys without a merge heap.
+        if self.runs.len() == 1 && self.pending.is_empty() {
+            let mut reader = RunCursor::open(&self.runs[0])?;
+            let mut hasher = Sha256::new();
+            hasher.update(b"[");
+            let mut first = true;
+            while let Some((_, key)) = reader.next_key()? {
+                if !first {
+                    hasher.update(b",");
+                }
+                first = false;
+                hasher.update(key.as_bytes());
+            }
+            hasher.update(b"]");
+            let digest = hex32(&hasher.finish());
+            let spilled = self.spilled_bytes;
+            for path in &self.runs {
+                let _ = fs::remove_file(path);
+            }
+            let _ = fs::remove_dir(&self.dir);
+            return Ok((digest, spilled));
+        }
+
         let mut readers: Vec<RunCursor> = Vec::new();
         for path in &self.runs {
             readers.push(RunCursor::open(path)?);
         }
         if !self.pending.is_empty() {
-            self.pending.sort_by(|left, right| {
-                compare_canonical_key(&left.1, &right.1).then(left.0.cmp(&right.0))
-            });
+            sort_canonical_entries(&mut self.pending);
         }
         let memory = std::mem::take(&mut self.pending);
         let mut memory_at = 0usize;
@@ -434,22 +484,13 @@ impl Composer {
     }
 
     pub fn ingest_compact(&mut self, base: u32, bytes: &[u8]) -> Result<u32, ComposeFailure> {
-        let rendered = compose_fact_canonical(bytes).map_err(map_compose)?;
-        let parsed = parse_compact_facts(bytes, &mut self.store.intern)?;
-        if rendered.len() != parsed.len() {
-            return Err(ComposeFailure::Parse);
-        }
-        let facts = u32::try_from(parsed.len()).map_err(|_| ComposeFailure::Limit)?;
-        for (offset, key) in rendered.into_iter().enumerate() {
+        let decoded = decode_compact_batch(bytes, &mut self.store.intern)?;
+        let facts = u32::try_from(decoded.len()).map_err(|_| ComposeFailure::Limit)?;
+        for (offset, (key, fact)) in decoded.into_iter().enumerate() {
             let index = base
                 .checked_add(offset as u32)
                 .ok_or(ComposeFailure::Index)?;
             self.sorter.push(index, key)?;
-        }
-        for (offset, fact) in parsed.into_iter().enumerate() {
-            let index = base
-                .checked_add(offset as u32)
-                .ok_or(ComposeFailure::Index)?;
             self.store.place(index, fact)?;
         }
         Ok(facts)
@@ -498,6 +539,7 @@ impl Composer {
                     previous: None,
                     touched_fact_ids: None,
                     identity: None,
+                    fact_counts: None,
                 },
             );
             let edge_ms = edge_started.elapsed().as_millis() as u64;
@@ -506,6 +548,14 @@ impl Composer {
             Ok::<_, ComposeFailure>((fact_digest, spill_bytes, digest_ms, built?, edge_ms))
         })?;
         let affected = store.slots.len() as u64;
+        let mut remembered = [
+            RememberedSegment::empty(),
+            RememberedSegment::empty(),
+            RememberedSegment::empty(),
+            RememberedSegment::empty(),
+            RememberedSegment::empty(),
+            RememberedSegment::empty(),
+        ];
         complete_output(
             &store,
             request,
@@ -517,6 +567,10 @@ impl Composer {
             edge_ms,
             affected,
             affected,
+            [true; 6],
+            None,
+            &mut remembered,
+            None,
         )
     }
 }
@@ -532,11 +586,31 @@ fn complete_output(
     edge_ms: u64,
     affected_facts: u64,
     parsed_facts: u64,
+    dirty_segments: [bool; 6],
+    previous_segments: Option<&[RememberedSegment; 6]>,
+    remembered_segments: &mut [RememberedSegment; 6],
+    stale_override: Option<u32>,
 ) -> Result<ComposeOutput, ComposeFailure> {
-    let quality = quality_counts(store, built);
-    let (orphan_truncated, orphan_records) = encode_orphans(store, built);
+    let mut quality = [0u32; 12];
+    let mut orphan_truncated = 0u32;
+    let mut orphan_records = Vec::new();
+    crate::compose_diagnostic::diag_time(
+        crate::compose_diagnostic::RustDiagBucket::SnapshotEncode,
+        || {
+            quality = quality_counts(store, built, stale_override);
+            (orphan_truncated, orphan_records) = encode_orphans(store, built);
+        },
+    );
     let publish_started = Instant::now();
-    let published = publish(store, request, &fact_digest, built)?;
+    let published = publish(
+        store,
+        request,
+        &fact_digest,
+        built,
+        dirty_segments,
+        previous_segments,
+        remembered_segments,
+    )?;
     let publish_ms = publish_started.elapsed().as_millis() as u64;
     Ok(ComposeOutput {
         fact_digest,
@@ -573,7 +647,7 @@ fn complete_output(
     })
 }
 
-fn quality_counts(store: &Store, built: &Built) -> [u32; 12] {
+fn quality_counts(store: &Store, built: &Built, stale_override: Option<u32>) -> [u32; 12] {
     let mut counts = [0u32; 12];
     for edge in &built.edges {
         let slot = match edge.proof_state {
@@ -610,14 +684,16 @@ fn quality_counts(store: &Store, built: &Built) -> [u32; 12] {
         .iter()
         .filter(|node| !endpoints.contains(&node.id))
         .count() as u32;
-    counts[11] = store
-        .slots
-        .iter()
-        .filter(|slot| {
-            slot.as_ref()
-                .is_some_and(|fact| store.intern.get(fact.freshness) == "stale")
-        })
-        .count() as u32;
+    counts[11] = stale_override.unwrap_or_else(|| {
+        store
+            .slots
+            .iter()
+            .filter(|slot| {
+                slot.as_ref()
+                    .is_some_and(|fact| store.intern.get(fact.freshness) == "stale")
+            })
+            .count() as u32
+    });
     counts
 }
 
@@ -669,6 +745,16 @@ fn encode_orphans(store: &Store, built: &Built) -> (u32, Vec<u8>) {
     (0, blob)
 }
 
+fn failure_to_compose(error: ComposeFailure) -> ComposeError {
+    match error {
+        ComposeFailure::Limit => ComposeError::Limit,
+        ComposeFailure::Index
+        | ComposeFailure::Parse
+        | ComposeFailure::Io
+        | ComposeFailure::Protocol => ComposeError::Invalid,
+    }
+}
+
 fn map_compose(error: ComposeError) -> ComposeFailure {
     match error {
         ComposeError::Limit => ComposeFailure::Limit,
@@ -698,195 +784,308 @@ fn validate_ranges(request: &ComposeRequest) -> Result<(), ComposeFailure> {
     }
 }
 
-struct Reader<'a> {
-    input: &'a [u8],
-    at: usize,
+fn intern_entity_fields(
+    intern: &mut Interner,
+    id: &str,
+    scheme: &str,
+    kind: &str,
+    scope: &str,
+) -> Result<Entity, ComposeFailure> {
+    Ok(Entity {
+        id: intern.intern(id)?,
+        scheme: intern.intern(scheme)?,
+        kind: intern.intern(kind)?,
+        scope: intern.intern(scope)?,
+        aliases: Vec::new(),
+    })
 }
 
-impl<'a> Reader<'a> {
-    fn rest(&self) -> usize {
-        self.input.len().saturating_sub(self.at)
-    }
-    fn u32(&mut self) -> Result<u32, ComposeFailure> {
-        if self.rest() < 4 {
-            return Err(ComposeFailure::Parse);
-        }
-        let mut bytes = [0u8; 4];
-        bytes.copy_from_slice(&self.input[self.at..self.at + 4]);
-        self.at += 4;
-        Ok(u32::from_le_bytes(bytes))
-    }
-    fn bytes(&mut self, length: usize) -> Result<&'a [u8], ComposeFailure> {
-        if self.rest() < length {
-            return Err(ComposeFailure::Parse);
-        }
-        let slice = &self.input[self.at..self.at + length];
-        self.at += length;
-        Ok(slice)
-    }
+fn wire_word(reader: &mut Reader<'_>) -> Result<u32, ComposeFailure> {
+    reader.word().map_err(map_compose)
 }
 
-fn parse_compact_facts(input: &[u8], intern: &mut Interner) -> Result<Vec<Fact>, ComposeFailure> {
-    let mut reader = Reader { input, at: 0 };
-    let magic = reader.bytes(4)?;
-    if magic != COMPACT_FACT_MAGIC {
+fn wire_decode_fact_record(
+    reader: &mut Reader<'_>,
+    strings: &[&str],
+    intern: &mut Interner,
+) -> Result<(String, Fact), ComposeFailure> {
+    let flags = reader.word().map_err(map_compose)?;
+    if flags & !KNOWN_FACT_FLAGS != 0
+        || (flags & FLAG_JSON_EXTENSIONS != 0 && flags & FLAG_EXTENSIONS == 0)
+    {
         return Err(ComposeFailure::Parse);
     }
-    if reader.u32()? != COMPACT_FACT_VERSION {
-        return Err(ComposeFailure::Parse);
+    let authority = required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let (confidence_text, confidence) =
+        required_confidence(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let derivation = required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+
+    let mut canonical = String::with_capacity(384);
+    canonical.push('{');
+    push_field(&mut canonical, "authority", true);
+    push_json_string(&mut canonical, authority);
+    push_field(&mut canonical, "confidence", false);
+    canonical.push_str(confidence_text);
+    push_field(&mut canonical, "derivation", false);
+    push_json_string(&mut canonical, derivation);
+
+    let evidence_count = reader.word().map_err(map_compose)? as usize;
+    if evidence_count > MAX_COMPACT_EVIDENCE {
+        return Err(map_compose(ComposeError::Limit));
     }
-    let fact_count = reader.u32()? as usize;
-    let string_count = reader.u32()? as usize;
-    if string_count == 0 {
-        return Err(ComposeFailure::Parse);
+    push_field(&mut canonical, "evidence", false);
+    canonical.push('[');
+    let mut evidence = Vec::with_capacity(evidence_count);
+    for index in 0..evidence_count {
+        if index > 0 {
+            canonical.push(',');
+        }
+        let digest_flags = reader.word().map_err(map_compose)?;
+        if digest_flags & !KNOWN_EVIDENCE_DIGEST_FLAGS != 0 {
+            return Err(ComposeFailure::Parse);
+        }
+        let algorithm =
+            required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        let canonicalization = if digest_flags & 1 != 0 {
+            Some(required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?)
+        } else {
+            None
+        };
+        let digest_value =
+            required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        let evidence_id =
+            required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        let locator =
+            required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        let source_kind =
+            required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        canonical.push_str("{\"digest\":{\"algorithm\":");
+        push_json_string(&mut canonical, algorithm);
+        if let Some(value) = canonicalization {
+            canonical.push_str(",\"canonicalization\":");
+            push_json_string(&mut canonical, value);
+        }
+        canonical.push_str(",\"value\":");
+        push_json_string(&mut canonical, digest_value);
+        canonical.push_str("},\"id\":");
+        push_json_string(&mut canonical, evidence_id);
+        canonical.push_str(",\"relativeLocator\":");
+        push_json_string(&mut canonical, locator);
+        canonical.push_str(",\"sourceKind\":");
+        push_json_string(&mut canonical, source_kind);
+        canonical.push('}');
+        evidence.push(Evidence {
+            algorithm: intern.intern(algorithm)?,
+            canonicalization: match canonicalization {
+                Some(value) => intern.intern(value)?,
+                None => NONE,
+            },
+            value: intern.intern(digest_value)?,
+            id: intern.intern(evidence_id)?,
+            locator: intern.intern(locator)?,
+            source_kind: intern.intern(source_kind)?,
+        });
     }
-    let mut strings = Vec::with_capacity(string_count);
-    for _ in 0..string_count {
-        let length = reader.u32()? as usize;
-        let bytes = reader.bytes(length)?;
-        strings.push(std::str::from_utf8(bytes).map_err(|_| ComposeFailure::Parse)?);
+    canonical.push(']');
+
+    if flags & FLAG_EXTENSIONS != 0 {
+        let count = reader.word().map_err(map_compose)? as usize;
+        if count == 0 || count > MAX_COMPACT_EXTENSIONS {
+            return Err(map_compose(ComposeError::Limit));
+        }
+        let mut pairs = Vec::with_capacity(count);
+        for _ in 0..count {
+            pairs.push((
+                required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?,
+                required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?,
+            ));
+        }
+        pairs.sort_by(|left, right| left.0.cmp(right.0));
+        if pairs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(ComposeFailure::Parse);
+        }
+        push_field(&mut canonical, "extensions", false);
+        canonical.push('{');
+        for (index, (key, value)) in pairs.iter().enumerate() {
+            if index > 0 {
+                canonical.push(',');
+            }
+            push_json_string(&mut canonical, key);
+            canonical.push(':');
+            if flags & FLAG_JSON_EXTENSIONS != 0 {
+                crate::json_strict::validate_extension_scalar(value).map_err(map_compose)?;
+                canonical.push_str(value);
+            } else {
+                push_json_string(&mut canonical, value);
+            }
+        }
+        canonical.push('}');
     }
-    if strings.first() != Some(&"") {
-        return Err(ComposeFailure::Parse);
+
+    let fact_id = required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let fact_type = required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let freshness_status =
+        required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let freshness_renewal = if flags & FLAG_FRESHNESS_RENEWAL != 0 {
+        Some(required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?)
+    } else {
+        None
+    };
+    let input_digest =
+        required_object(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+
+    push_field(&mut canonical, "factId", false);
+    push_json_string(&mut canonical, fact_id);
+    push_field(&mut canonical, "factType", false);
+    push_json_string(&mut canonical, fact_type);
+    push_field(&mut canonical, "freshness", false);
+    if let Some(renewal) = freshness_renewal {
+        canonical.push_str("{\"renewal\":");
+        push_json_string(&mut canonical, renewal);
+        canonical.push_str(",\"status\":");
+        push_json_string(&mut canonical, freshness_status);
+        canonical.push('}');
+    } else {
+        canonical.push_str("{\"status\":");
+        push_json_string(&mut canonical, freshness_status);
+        canonical.push('}');
     }
-    let mut facts = Vec::with_capacity(fact_count);
+    push_field(&mut canonical, "inputDigest", false);
+    canonical.push_str(input_digest);
+
+    push_field(&mut canonical, "object", false);
+    let object = if flags & FLAG_LITERAL_OBJECT != 0 {
+        let kind = required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        let value = required_literal_value(strings, kind, reader.word().map_err(map_compose)?)
+            .map_err(map_compose)?;
+        canonical.push_str("{\"kind\":");
+        push_json_string(&mut canonical, kind);
+        canonical.push_str(",\"value\":");
+        canonical.push_str(value);
+        canonical.push('}');
+        None
+    } else {
+        let object_id =
+            required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        let scheme =
+            required_object(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        let kind = required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        let scope =
+            required_object(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        canonical.push_str("{\"id\":");
+        push_json_string(&mut canonical, object_id);
+        canonical.push_str(",\"identityScheme\":");
+        canonical.push_str(scheme);
+        canonical.push_str(",\"kind\":");
+        push_json_string(&mut canonical, kind);
+        canonical.push_str(",\"scope\":");
+        canonical.push_str(scope);
+        canonical.push('}');
+        Some(Arc::new(intern_entity_fields(
+            intern, object_id, scheme, kind, scope,
+        )?))
+    };
+
+    let predicate = required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let provenance_id =
+        required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let provenance_version =
+        required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let fact_scope =
+        required_object(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+
+    push_field(&mut canonical, "predicate", false);
+    push_json_string(&mut canonical, predicate);
+    push_field(&mut canonical, "provenance", false);
+    canonical.push_str("{\"id\":");
+    push_json_string(&mut canonical, provenance_id);
+    canonical.push_str(",\"version\":");
+    push_json_string(&mut canonical, provenance_version);
+    canonical.push('}');
+    push_field(&mut canonical, "scope", false);
+    canonical.push_str(fact_scope);
+
+    let subject_id = required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let subject_scheme =
+        required_object(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let subject_kind =
+        required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    let subject_scope =
+        required_object(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+    push_field(&mut canonical, "subject", false);
+    canonical.push_str("{\"id\":");
+    push_json_string(&mut canonical, subject_id);
+    canonical.push_str(",\"identityScheme\":");
+    canonical.push_str(subject_scheme);
+    canonical.push_str(",\"kind\":");
+    push_json_string(&mut canonical, subject_kind);
+    canonical.push_str(",\"scope\":");
+    canonical.push_str(subject_scope);
+    canonical.push('}');
+    let subject = Arc::new(intern_entity_fields(
+        intern,
+        subject_id,
+        subject_scheme,
+        subject_kind,
+        subject_scope,
+    )?);
+
+    let lifecycle_count = reader.word().map_err(map_compose)? as usize;
+    if lifecycle_count > MAX_COMPACT_LIFECYCLE {
+        return Err(map_compose(ComposeError::Limit));
+    }
+    push_field(&mut canonical, "truthLifecycle", false);
+    canonical.push_str("{\"invalidatedBy\":[");
+    for index in 0..lifecycle_count {
+        if index > 0 {
+            canonical.push(',');
+        }
+        let cause = required(strings, reader.word().map_err(map_compose)?).map_err(map_compose)?;
+        push_json_string(&mut canonical, cause);
+    }
+    canonical.push_str("]}");
+    canonical.push_str(",\"unknownZones\":[]}");
+
+    let renewal = match freshness_renewal {
+        Some(value) => intern.intern(value)?,
+        None => NONE,
+    };
+    Ok((
+        canonical,
+        Fact {
+            authority: intern.intern(authority)?,
+            confidence,
+            derivation: intern.intern(derivation)?,
+            evidence,
+            fact_id: intern.intern(fact_id)?,
+            freshness: intern.intern(freshness_status)?,
+            renewal,
+            valid_until: NONE,
+            input_digest: intern.intern(input_digest)?,
+            predicate: intern.intern(predicate)?,
+            subject,
+            object,
+        },
+    ))
+}
+
+fn decode_compact_batch(
+    bytes: &[u8],
+    intern: &mut Interner,
+) -> Result<Vec<(String, Fact)>, ComposeFailure> {
+    if bytes.len() > MAX_COMPACT_INPUT_BYTES {
+        return Err(ComposeFailure::Limit);
+    }
+    let mut reader = Reader::new(bytes);
+    let (fact_count, strings) = read_compact_batch_prefix(&mut reader).map_err(map_compose)?;
+    let mut out = Vec::with_capacity(fact_count);
     for _ in 0..fact_count {
-        facts.push(parse_compact_fact(&mut reader, &strings, intern)?);
+        out.push(wire_decode_fact_record(&mut reader, &strings, intern)?);
     }
     if reader.rest() != 0 {
         return Err(ComposeFailure::Parse);
     }
-    Ok(facts)
-}
-
-fn required<'a>(strings: &[&'a str], id: u32) -> Result<&'a str, ComposeFailure> {
-    strings
-        .get(id as usize)
-        .copied()
-        .filter(|value| !value.is_empty())
-        .ok_or(ComposeFailure::Parse)
-}
-
-fn parse_compact_fact(
-    reader: &mut Reader<'_>,
-    strings: &[&str],
-    intern: &mut Interner,
-) -> Result<Fact, ComposeFailure> {
-    let flags = reader.u32()?;
-    let authority = intern.intern(required(strings, reader.u32()?)?)?;
-    let confidence = required(strings, reader.u32()?)?
-        .parse::<f64>()
-        .map_err(|_| ComposeFailure::Parse)?;
-    let derivation = intern.intern(required(strings, reader.u32()?)?)?;
-    let evidence = parse_compact_evidence(reader, strings, intern)?;
-    if flags & 1 != 0 {
-        skip_compact_extensions(reader)?;
-    }
-    let fact_id = intern.intern(required(strings, reader.u32()?)?)?;
-    let _fact_type = required(strings, reader.u32()?)?;
-    let freshness = intern.intern(required(strings, reader.u32()?)?)?;
-    let renewal = if flags & 4 != 0 {
-        intern.intern(required(strings, reader.u32()?)?)?
-    } else {
-        NONE
-    };
-    let input_digest = intern.intern(required(strings, reader.u32()?)?)?;
-    let object = if flags & 2 != 0 {
-        let _kind = required(strings, reader.u32()?)?;
-        let _token = required(strings, reader.u32()?)?;
-        None
-    } else {
-        Some(parse_compact_entity(reader, strings, intern)?)
-    };
-    let predicate = intern.intern(required(strings, reader.u32()?)?)?;
-    let _provider = required(strings, reader.u32()?)?;
-    let _version = required(strings, reader.u32()?)?;
-    let _scope = required(strings, reader.u32()?)?;
-    let subject = parse_compact_entity(reader, strings, intern)?;
-    let lifecycle = reader.u32()? as usize;
-    if lifecycle > 8 {
-        return Err(ComposeFailure::Limit);
-    }
-    for _ in 0..lifecycle {
-        let _id = required(strings, reader.u32()?)?;
-    }
-    Ok(Fact {
-        authority,
-        confidence,
-        derivation,
-        evidence,
-        fact_id,
-        freshness,
-        renewal,
-        valid_until: NONE,
-        input_digest,
-        predicate,
-        subject,
-        object,
-    })
-}
-
-fn parse_compact_evidence(
-    reader: &mut Reader<'_>,
-    strings: &[&str],
-    intern: &mut Interner,
-) -> Result<Vec<Evidence>, ComposeFailure> {
-    let count = reader.u32()? as usize;
-    if count > 64 {
-        return Err(ComposeFailure::Limit);
-    }
-    let mut items = Vec::with_capacity(count);
-    for _ in 0..count {
-        let digest_flags = reader.u32()?;
-        let algorithm = intern.intern(required(strings, reader.u32()?)?)?;
-        let canonicalization = if digest_flags & 1 != 0 {
-            intern.intern(required(strings, reader.u32()?)?)?
-        } else {
-            NONE
-        };
-        let value = intern.intern(required(strings, reader.u32()?)?)?;
-        let id = intern.intern(required(strings, reader.u32()?)?)?;
-        let locator = intern.intern(required(strings, reader.u32()?)?)?;
-        let source_kind = intern.intern(required(strings, reader.u32()?)?)?;
-        items.push(Evidence {
-            algorithm,
-            canonicalization,
-            value,
-            id,
-            locator,
-            source_kind,
-        });
-    }
-    Ok(items)
-}
-
-fn skip_compact_extensions(reader: &mut Reader<'_>) -> Result<(), ComposeFailure> {
-    let count = reader.u32()? as usize;
-    if count == 0 || count > 16 {
-        return Err(ComposeFailure::Limit);
-    }
-    for _ in 0..count * 2 {
-        let _id = reader.u32()?;
-    }
-    Ok(())
-}
-
-fn parse_compact_entity(
-    reader: &mut Reader<'_>,
-    strings: &[&str],
-    intern: &mut Interner,
-) -> Result<Entity, ComposeFailure> {
-    let id = intern.intern(required(strings, reader.u32()?)?)?;
-    let scheme = intern.intern(required(strings, reader.u32()?)?)?;
-    let kind = intern.intern(required(strings, reader.u32()?)?)?;
-    let scope = intern.intern(required(strings, reader.u32()?)?)?;
-    Ok(Entity {
-        id,
-        scheme,
-        kind,
-        scope,
-        aliases: Vec::new(),
-    })
+    Ok(out)
 }
 
 fn parse_canonical_fact(json: &str, intern: &mut Interner) -> Result<Fact, ComposeFailure> {
@@ -914,10 +1113,10 @@ fn parse_canonical_fact(json: &str, intern: &mut Interner) -> Result<Fact, Compo
     };
     let input_digest = intern.intern(field_raw(&fields, "inputDigest")?)?;
     let predicate = intern.intern(field_string(&fields, "predicate")?)?;
-    let subject = parse_entity_json(field_raw(&fields, "subject")?, intern)?;
+    let subject = Arc::new(parse_entity_json(field_raw(&fields, "subject")?, intern)?);
     let object_raw = field_raw(&fields, "object")?;
     let object = if object_raw.contains("\"identityScheme\"") {
-        Some(parse_entity_json(object_raw, intern)?)
+        Some(Arc::new(parse_entity_json(object_raw, intern)?))
     } else {
         None
     };
@@ -1275,13 +1474,20 @@ struct Built {
     edges: Vec<EdgeOut>,
     decisions: Vec<DecisionOut>,
     unresolved: Vec<UnresolvedOut>,
+    edges_by_fact: HashMap<u32, Vec<usize>>,
+    decisions_by_fact: HashMap<u32, Vec<usize>>,
+    edges_invalidated: u64,
+    edges_rebuilt: u64,
+    proofs_rebuilt: u64,
+    visited_slots: u64,
 }
 
 struct Selective<'a> {
     only_slots: Option<&'a HashSet<u32>>,
-    previous: Option<&'a Built>,
+    previous: Option<Built>,
     touched_fact_ids: Option<&'a HashSet<u32>>,
     identity: Option<Identity>,
+    fact_counts: Option<&'a HashMap<u32, u32>>,
 }
 
 fn build_graph(
@@ -1294,6 +1500,7 @@ fn build_graph(
         previous,
         touched_fact_ids,
         identity,
+        fact_counts: supplied_counts,
     } = selective;
     let families: HashMap<u32, u32> = request
         .entities
@@ -1336,14 +1543,36 @@ fn build_graph(
         Some(identity) => identity,
         None => merge_entities(store)?,
     };
-    let order = record_order(store, request);
-    let mut fact_counts: HashMap<u32, u32> = HashMap::new();
-    for index in &order {
-        let fact = store.slots[*index as usize]
-            .as_ref()
-            .ok_or(ComposeFailure::Index)?;
-        *fact_counts.entry(fact.fact_id).or_insert(0) += 1;
-    }
+    let order = if let Some(slots) = only_slots {
+        let mut indexes: Vec<u32> = slots.iter().copied().collect();
+        indexes.sort_by(|left, right| {
+            let left_id = store.slots[*left as usize]
+                .as_ref()
+                .map(|fact| store.intern.get(fact.fact_id))
+                .unwrap_or("");
+            let right_id = store.slots[*right as usize]
+                .as_ref()
+                .map(|fact| store.intern.get(fact.fact_id))
+                .unwrap_or("");
+            compare_canonical_key(left_id, right_id).then(left.cmp(right))
+        });
+        indexes
+    } else {
+        record_order(store, request)
+    };
+    let fact_counts: HashMap<u32, u32> = if let Some(counts) = supplied_counts {
+        counts.clone()
+    } else {
+        let mut fact_counts: HashMap<u32, u32> = HashMap::new();
+        for index in &record_order(store, request) {
+            let fact = store.slots[*index as usize]
+                .as_ref()
+                .ok_or(ComposeFailure::Index)?;
+            *fact_counts.entry(fact.fact_id).or_insert(0) += 1;
+        }
+        fact_counts
+    };
+    let visited_slots = order.len() as u64;
     let node_by_id: HashMap<u32, usize> = identity
         .nodes
         .iter()
@@ -1569,6 +1798,7 @@ fn build_graph(
         }
     });
     let mut edges = Vec::new();
+    let mut edges_rebuilt = 0u64;
     for item in assembled {
         let (decision, edge) = item.unwrap()?;
         decisions.push(decision);
@@ -1577,40 +1807,103 @@ fn build_graph(
                 return Err(ComposeFailure::Limit);
             }
             edges.push(edge);
+            edges_rebuilt += 1;
         }
     }
-    if let Some(previous) = previous {
+    let proofs_rebuilt = eligible.len() as u64;
+    let mut edges_invalidated = 0u64;
+    let mut edges_by_fact = HashMap::new();
+    let mut decisions_by_fact = HashMap::new();
+    if let Some(mut previous) = previous {
         let empty_touched = HashSet::new();
         let touched = touched_fact_ids.unwrap_or(&empty_touched);
-        let mut kept_edges = Vec::new();
-        for edge in &previous.edges {
-            if edge.fact_ids.iter().any(|id| touched.contains(id)) {
-                continue;
+        let mut doomed_edges = HashSet::new();
+        let mut doomed_decisions = HashSet::new();
+        for id in touched {
+            if let Some(indexes) = previous.edges_by_fact.get(id) {
+                doomed_edges.extend(indexes.iter().copied());
             }
-            kept_edges.push(edge.clone());
+            if let Some(indexes) = previous.decisions_by_fact.get(id) {
+                doomed_decisions.extend(indexes.iter().copied());
+            }
         }
-        kept_edges.append(&mut edges);
+        edges_invalidated = doomed_edges.len() as u64;
+        let fresh_edge_count = edges.len();
+        let fresh_decision_count = decisions.len();
+        let mut kept_edges = Vec::new();
+        if doomed_edges.is_empty() {
+            kept_edges = std::mem::take(&mut previous.edges);
+        } else {
+            for (index, edge) in previous.edges.into_iter().enumerate() {
+                if doomed_edges.contains(&index) {
+                    continue;
+                }
+                kept_edges.push(edge);
+            }
+        }
+        for edge in edges {
+            let position = kept_edges.partition_point(|item| {
+                compare_canonical_key(&item.id, &edge.id) == Ordering::Less
+            });
+            kept_edges.insert(position, edge);
+        }
         edges = kept_edges;
         let mut kept_decisions = Vec::new();
-        for decision in &previous.decisions {
-            if decision.fact_ids.iter().any(|id| touched.contains(id)) {
-                continue;
+        if doomed_decisions.is_empty() {
+            kept_decisions = std::mem::take(&mut previous.decisions);
+        } else {
+            for (index, decision) in previous.decisions.into_iter().enumerate() {
+                if doomed_decisions.contains(&index) {
+                    continue;
+                }
+                kept_decisions.push(decision);
             }
-            kept_decisions.push(decision.clone());
         }
-        kept_decisions.append(&mut decisions);
+        for decision in decisions {
+            let position = kept_decisions.partition_point(|item| {
+                compare_canonical_key(&item.edge_key, &decision.edge_key) == Ordering::Less
+            });
+            kept_decisions.insert(position, decision);
+        }
         decisions = kept_decisions;
         if edges.len() as u32 > request.max_edges {
             return Err(ComposeFailure::Limit);
         }
+        if doomed_edges.is_empty() && fresh_edge_count == 0 {
+            edges_by_fact = previous.edges_by_fact;
+        }
+        if doomed_decisions.is_empty() && fresh_decision_count == 0 {
+            decisions_by_fact = previous.decisions_by_fact;
+        }
+    } else {
+        edges.sort_by(|left, right| compare_canonical_key(&left.id, &right.id));
+        decisions.sort_by(|left, right| compare_canonical_key(&left.edge_key, &right.edge_key));
     }
-    edges.sort_by(|left, right| compare_canonical_key(&left.id, &right.id));
-    decisions.sort_by(|left, right| compare_canonical_key(&left.edge_key, &right.edge_key));
+    if edges_by_fact.is_empty() && !edges.is_empty() {
+        for (index, edge) in edges.iter().enumerate() {
+            for fact_id in &edge.fact_ids {
+                edges_by_fact.entry(*fact_id).or_default().push(index);
+            }
+        }
+    }
+    if decisions_by_fact.is_empty() && !decisions.is_empty() {
+        for (index, decision) in decisions.iter().enumerate() {
+            for fact_id in &decision.fact_ids {
+                decisions_by_fact.entry(*fact_id).or_default().push(index);
+            }
+        }
+    }
     Ok(Built {
         nodes: identity.nodes,
         edges,
         decisions,
         unresolved: identity.unresolved,
+        edges_by_fact,
+        decisions_by_fact,
+        edges_invalidated,
+        edges_rebuilt,
+        proofs_rebuilt,
+        visited_slots,
     })
 }
 
@@ -2113,59 +2406,57 @@ fn corroboration_groups(
 
 fn proof_input_digest(store: &Store, indexes: &[u32]) -> Result<String, ComposeFailure> {
     let mut hasher = Sha256::new();
-    hasher.update(b"[");
+    hasher.push(b'[');
     for (ordinal, index) in indexes.iter().enumerate() {
         if ordinal > 0 {
-            hasher.update(b",");
+            hasher.push(b',');
         }
         let fact = store.slots[*index as usize].as_ref().unwrap();
-        hasher.update(b"{\"evidence\":");
-        hasher.update(evidence_array_json(store, &fact.evidence).as_bytes());
-        hasher.update(b",\"factId\":");
-        hasher.update(json_string(store.intern.get(fact.fact_id)).as_bytes());
-        hasher.update(b",\"inputDigest\":");
-        hasher.update(store.intern.get(fact.input_digest).as_bytes());
-        hasher.update(b"}");
+        hasher.extend_from_slice(b"{\"evidence\":");
+        write_evidence_array(&mut hasher, store, &fact.evidence);
+        hasher.extend_from_slice(b",\"factId\":");
+        write_json_string(&mut hasher, store.intern.get(fact.fact_id));
+        hasher.extend_from_slice(b",\"inputDigest\":");
+        hasher.extend_from_slice(store.intern.get(fact.input_digest).as_bytes());
+        hasher.push(b'}');
     }
-    hasher.update(b"]");
+    hasher.push(b']');
     Ok(hex32(&hasher.finish()))
 }
 
 fn edge_id_digest(key: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(json_string(key).as_bytes());
+    write_json_string(&mut hasher, key);
     hex32(&hasher.finish())
 }
 
-fn evidence_array_json(store: &Store, items: &[Evidence]) -> String {
-    let mut out = String::from("[");
+fn write_evidence_array(out: &mut impl Out, store: &Store, items: &[Evidence]) {
+    out.push(b'[');
     for (index, item) in items.iter().enumerate() {
         if index > 0 {
-            out.push(',');
+            out.push(b',');
         }
-        out.push_str(&evidence_json(store, item));
+        write_evidence(out, store, item);
     }
-    out.push(']');
-    out
+    out.push(b']');
 }
 
-fn evidence_json(store: &Store, item: &Evidence) -> String {
-    let mut out = String::from("{\"digest\":{\"algorithm\":");
-    out.push_str(&json_string(store.intern.get(item.algorithm)));
+fn write_evidence(out: &mut impl Out, store: &Store, item: &Evidence) {
+    out.extend_from_slice(b"{\"digest\":{\"algorithm\":");
+    write_json_string(out, store.intern.get(item.algorithm));
     if item.canonicalization != NONE {
-        out.push_str(",\"canonicalization\":");
-        out.push_str(&json_string(store.intern.get(item.canonicalization)));
+        out.extend_from_slice(b",\"canonicalization\":");
+        write_json_string(out, store.intern.get(item.canonicalization));
     }
-    out.push_str(",\"value\":");
-    out.push_str(&json_string(store.intern.get(item.value)));
-    out.push_str("},\"id\":");
-    out.push_str(&json_string(store.intern.get(item.id)));
-    out.push_str(",\"relativeLocator\":");
-    out.push_str(&json_string(store.intern.get(item.locator)));
-    out.push_str(",\"sourceKind\":");
-    out.push_str(&json_string(store.intern.get(item.source_kind)));
-    out.push('}');
-    out
+    out.extend_from_slice(b",\"value\":");
+    write_json_string(out, store.intern.get(item.value));
+    out.extend_from_slice(b"},\"id\":");
+    write_json_string(out, store.intern.get(item.id));
+    out.extend_from_slice(b",\"relativeLocator\":");
+    write_json_string(out, store.intern.get(item.locator));
+    out.extend_from_slice(b",\"sourceKind\":");
+    write_json_string(out, store.intern.get(item.source_kind));
+    out.push(b'}');
 }
 
 trait Out {
@@ -2180,6 +2471,16 @@ impl Out for Vec<u8> {
 
     fn extend_from_slice(&mut self, bytes: &[u8]) {
         Vec::extend_from_slice(self, bytes);
+    }
+}
+
+impl Out for Sha256 {
+    fn push(&mut self, byte: u8) {
+        self.update(&[byte]);
+    }
+
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        self.update(bytes);
     }
 }
 
@@ -2250,33 +2551,74 @@ impl Out for BufSink {
 
 fn write_json_string(out: &mut impl Out, value: &str) {
     out.push(b'"');
-    for character in value.chars() {
-        match character {
-            '"' => out.extend_from_slice(b"\\\""),
-            '\\' => out.extend_from_slice(b"\\\\"),
-            '\u{0008}' => out.extend_from_slice(b"\\b"),
-            '\u{000c}' => out.extend_from_slice(b"\\f"),
-            '\n' => out.extend_from_slice(b"\\n"),
-            '\r' => out.extend_from_slice(b"\\r"),
-            '\t' => out.extend_from_slice(b"\\t"),
-            '\u{2028}' => out.extend_from_slice(b"\\u2028"),
-            '\u{2029}' => out.extend_from_slice(b"\\u2029"),
-            other if (other as u32) < 0x20 => {
-                out.extend_from_slice(format!("\\u{:04x}", other as u32).as_bytes());
+    let bytes = value.as_bytes();
+    if value.is_ascii() {
+        let mut start = 0usize;
+        for (index, &byte) in bytes.iter().enumerate() {
+            let escaped: &[u8] = match byte {
+                b'"' => b"\\\"",
+                b'\\' => b"\\\\",
+                0x08 => b"\\b",
+                0x0c => b"\\f",
+                b'\n' => b"\\n",
+                b'\r' => b"\\r",
+                b'\t' => b"\\t",
+                b if b < 0x20 => {
+                    if index > start {
+                        out.extend_from_slice(&bytes[start..index]);
+                    }
+                    out.extend_from_slice(format!("\\u{:04x}", byte).as_bytes());
+                    start = index + 1;
+                    continue;
+                }
+                _ => {
+                    continue;
+                }
+            };
+            if index > start {
+                out.extend_from_slice(&bytes[start..index]);
             }
-            other => {
-                let mut encoded = [0u8; 4];
-                out.extend_from_slice(other.encode_utf8(&mut encoded).as_bytes());
+            out.extend_from_slice(escaped);
+            start = index + 1;
+        }
+        if start < bytes.len() {
+            out.extend_from_slice(&bytes[start..]);
+        }
+    } else {
+        for character in value.chars() {
+            match character {
+                '"' => out.extend_from_slice(b"\\\""),
+                '\\' => out.extend_from_slice(b"\\\\"),
+                '\u{0008}' => out.extend_from_slice(b"\\b"),
+                '\u{000c}' => out.extend_from_slice(b"\\f"),
+                '\n' => out.extend_from_slice(b"\\n"),
+                '\r' => out.extend_from_slice(b"\\r"),
+                '\t' => out.extend_from_slice(b"\\t"),
+                '\u{2028}' => out.extend_from_slice(b"\\u2028"),
+                '\u{2029}' => out.extend_from_slice(b"\\u2029"),
+                other if (other as u32) < 0x20 => {
+                    out.extend_from_slice(format!("\\u{:04x}", other as u32).as_bytes());
+                }
+                other => {
+                    let mut encoded = [0u8; 4];
+                    out.extend_from_slice(other.encode_utf8(&mut encoded).as_bytes());
+                }
             }
         }
     }
     out.push(b'"');
 }
 
-fn json_string(value: &str) -> String {
-    let mut out = Vec::new();
-    write_json_string(&mut out, value);
-    String::from_utf8(out).unwrap_or_default()
+fn write_json_number(out: &mut impl Out, value: f64) {
+    if value == 0.0 {
+        out.push(b'0');
+        return;
+    }
+    if value == 1.0 {
+        out.push(b'1');
+        return;
+    }
+    out.extend_from_slice(json_number(value).as_bytes());
 }
 
 fn json_number(value: f64) -> String {
@@ -2310,15 +2652,15 @@ struct Identity {
 }
 
 fn merge_entities(store: &mut Store) -> Result<Identity, ComposeFailure> {
-    let mut by_id: HashMap<u32, Vec<Entity>> = HashMap::new();
+    let mut by_id: HashMap<u32, Vec<Arc<Entity>>> = HashMap::new();
     for slot in &store.slots {
         let fact = slot.as_ref().unwrap();
         by_id
             .entry(fact.subject.id)
             .or_default()
-            .push(fact.subject.clone());
+            .push(Arc::clone(&fact.subject));
         if let Some(object) = &fact.object {
-            by_id.entry(object.id).or_default().push(object.clone());
+            by_id.entry(object.id).or_default().push(Arc::clone(object));
         }
     }
     identity_from_groups(store, by_id)
@@ -2326,7 +2668,7 @@ fn merge_entities(store: &mut Store) -> Result<Identity, ComposeFailure> {
 
 fn identity_from_groups(
     store: &mut Store,
-    by_id: HashMap<u32, Vec<Entity>>,
+    by_id: HashMap<u32, Vec<Arc<Entity>>>,
 ) -> Result<Identity, ComposeFailure> {
     let mut ids: Vec<u32> = by_id.keys().copied().collect();
     ids.sort_by(|left, right| {
@@ -2595,6 +2937,9 @@ fn publish(
     request: &ComposeRequest,
     fact_digest: &str,
     built: &Built,
+    dirty: [bool; 6],
+    previous: Option<&[RememberedSegment; 6]>,
+    remembered: &mut [RememberedSegment; 6],
 ) -> Result<Published, ComposeFailure> {
     std::thread::scope(|scope| {
         let content_task = scope.spawn(|| {
@@ -2605,8 +2950,8 @@ fn publish(
             Ok::<_, ComposeFailure>((content_digest, canonical_bytes))
         });
         let packed_task = scope.spawn(|| {
-            let sections = snapshot_sections(store, request, built)?;
-            install_segmented_snapshot(&request.packed_path, &sections)
+            let sections = snapshot_sections(store, request, built, dirty)?;
+            install_planned_snapshot(&request.packed_path, &sections, previous, dirty, remembered)
         });
         let (content_digest, canonical_bytes) =
             content_task.join().map_err(|_| ComposeFailure::Io)??;
@@ -2731,7 +3076,7 @@ fn write_edge_projection(
     edge: &EdgeOut,
 ) {
     out.extend_from_slice(b"{\"confidence\":");
-    out.extend_from_slice(json_number(edge.confidence).as_bytes());
+    write_json_number(out, edge.confidence);
     out.extend_from_slice(b",\"derivations\":[");
     for (index, id) in edge.derivations.iter().enumerate() {
         if index > 0 {
@@ -2767,13 +3112,13 @@ fn write_edge_projection(
             out.push(b',');
         }
         out.extend_from_slice(b"{\"evidence\":");
-        out.extend_from_slice(evidence_array_json(store, evidence).as_bytes());
+        write_evidence_array(out, store, evidence);
         out.extend_from_slice(b",\"root\":");
         write_json_string(out, store.intern.get(*root));
         out.push(b'}');
     }
     out.extend_from_slice(b"],\"counterEvidence\":[],\"evidence\":");
-    out.extend_from_slice(evidence_array_json(store, &edge.evidence).as_bytes());
+    write_evidence_array(out, store, &edge.evidence);
     out.extend_from_slice(b",\"explanationCode\":");
     write_json_string(out, &edge.proof_code);
     out.extend_from_slice(b",\"inputDigest\":");
@@ -2805,101 +3150,384 @@ struct SnapshotSections {
     decisions: Vec<u8>,
 }
 
+#[derive(Clone)]
+struct RememberedSegment {
+    digest: [u8; 32],
+    len: u64,
+    inode: u64,
+    mtime: std::time::SystemTime,
+}
+
+impl RememberedSegment {
+    fn empty() -> Self {
+        Self {
+            digest: [0; 32],
+            len: 0,
+            inode: 0,
+            mtime: std::time::SystemTime::UNIX_EPOCH,
+        }
+    }
+}
+
+fn fnv32(bytes: &[u8]) -> u32 {
+    let mut hash = 2_166_136_261u32;
+    for byte in bytes {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    hash
+}
+
+fn seal_index(payload: Vec<u8>, offsets: &[u32], extra: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + extra.len() + offsets.len() * 4 + payload.len());
+    out.extend_from_slice(b"WIX1");
+    out.extend_from_slice(&(offsets.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(extra.len() as u32).to_le_bytes());
+    out.extend_from_slice(extra);
+    for offset in offsets {
+        out.extend_from_slice(&offset.to_le_bytes());
+    }
+    out.extend_from_slice(&payload);
+    out
+}
+
+fn counted_record_offsets(payload: &[u8], step: impl Fn(&mut usize, &[u8]) -> bool) -> Vec<u32> {
+    if payload.len() < 4 {
+        return Vec::new();
+    }
+    let count = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
+    let mut at = 4usize;
+    let mut offsets = Vec::with_capacity(count);
+    for _ in 0..count {
+        offsets.push(at as u32);
+        if !step(&mut at, payload) {
+            break;
+        }
+    }
+    offsets
+}
+
+fn skip_bytes(payload: &[u8], at: &mut usize, len: usize) -> bool {
+    let next = at.saturating_add(len);
+    if next > payload.len() {
+        return false;
+    }
+    *at = next;
+    true
+}
+
+fn read_u32_at(payload: &[u8], at: &mut usize) -> Option<u32> {
+    if at.saturating_add(4) > payload.len() {
+        return None;
+    }
+    let value = u32::from_le_bytes(payload[*at..*at + 4].try_into().unwrap());
+    *at += 4;
+    Some(value)
+}
+
+fn skip_packed_string(payload: &[u8], at: &mut usize) -> bool {
+    let Some(len) = read_u32_at(payload, at) else {
+        return false;
+    };
+    skip_bytes(payload, at, len as usize)
+}
+
+fn skip_u32_list_bytes(payload: &[u8], at: &mut usize) -> bool {
+    let Some(count) = read_u32_at(payload, at) else {
+        return false;
+    };
+    skip_bytes(payload, at, count as usize * 4)
+}
+
+fn skip_string_list_bytes(payload: &[u8], at: &mut usize) -> bool {
+    let Some(count) = read_u32_at(payload, at) else {
+        return false;
+    };
+    for _ in 0..count {
+        if !skip_packed_string(payload, at) {
+            return false;
+        }
+    }
+    true
+}
+
+fn skip_evidence_bytes(payload: &[u8], at: &mut usize) -> bool {
+    let Some(count) = read_u32_at(payload, at) else {
+        return false;
+    };
+    skip_bytes(payload, at, count as usize * 24)
+}
+
+fn skip_edge_tail_bytes(payload: &[u8], at: &mut usize) -> bool {
+    if !skip_bytes(payload, at, 1 + 8) {
+        return false;
+    }
+    if !skip_u32_list_bytes(payload, at)
+        || !skip_u32_list_bytes(payload, at)
+        || !skip_u32_list_bytes(payload, at)
+        || !skip_bytes(payload, at, 1)
+        || !skip_packed_string(payload, at)
+        || !skip_packed_string(payload, at)
+        || !skip_string_list_bytes(payload, at)
+        || !skip_evidence_bytes(payload, at)
+    {
+        return false;
+    }
+    let Some(groups) = read_u32_at(payload, at) else {
+        return false;
+    };
+    for _ in 0..groups {
+        if read_u32_at(payload, at).is_none() || !skip_evidence_bytes(payload, at) {
+            return false;
+        }
+    }
+    read_u32_at(payload, at).is_some()
+        && read_u32_at(payload, at).is_some()
+        && skip_packed_string(payload, at)
+        && read_u32_at(payload, at).is_some()
+        && read_u32_at(payload, at).is_some()
+        && read_u32_at(payload, at).is_some()
+}
+
+fn edge_index_extra(payload: &[u8]) -> (Vec<u32>, Vec<u8>) {
+    if payload.len() < 4 {
+        return (Vec::new(), Vec::new());
+    }
+    let count = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
+    let mut at = 4usize;
+    let mut offsets = Vec::new();
+    let mut froms = Vec::new();
+    let mut tos = Vec::new();
+    let mut relations = Vec::new();
+    for _ in 0..count {
+        offsets.push(at as u32);
+        if !skip_packed_string(payload, &mut at) || at + 16 > payload.len() {
+            break;
+        }
+        let relation = u32::from_le_bytes(payload[at..at + 4].try_into().unwrap());
+        let from = u32::from_le_bytes(payload[at + 8..at + 12].try_into().unwrap());
+        let to = u32::from_le_bytes(payload[at + 12..at + 16].try_into().unwrap());
+        at += 16;
+        if !skip_edge_tail_bytes(payload, &mut at) {
+            break;
+        }
+        relations.push(relation);
+        froms.push(from);
+        tos.push(to);
+    }
+    let mut extra = Vec::new();
+    for value in froms.iter().chain(tos.iter()).chain(relations.iter()) {
+        extra.extend_from_slice(&value.to_le_bytes());
+    }
+    (offsets, extra)
+}
+
+fn tail_record_offsets(payload: &[u8], unresolved: bool) -> Vec<u32> {
+    counted_record_offsets(payload, |at, payload| {
+        if !skip_packed_string(payload, at) {
+            return false;
+        }
+        if unresolved {
+            return skip_string_list_bytes(payload, at);
+        }
+        if !skip_bytes(payload, at, 2)
+            || !skip_u32_list_bytes(payload, at)
+            || !skip_packed_string(payload, at)
+        {
+            return false;
+        }
+        skip_string_list_bytes(payload, at)
+    })
+}
+
+fn string_hash_extra(values: &[Arc<str>]) -> Vec<u8> {
+    let slots = values
+        .len()
+        .max(1)
+        .next_power_of_two()
+        .saturating_mul(2)
+        .max(2);
+    let mut ids = vec![u32::MAX; slots];
+    for (index, value) in values.iter().enumerate() {
+        let mut hash = fnv32(value.as_bytes()) as usize;
+        loop {
+            let slot = hash % slots;
+            if ids[slot] == u32::MAX {
+                ids[slot] = index as u32;
+                break;
+            }
+            hash = hash.wrapping_add(1);
+        }
+    }
+    let mut extra = Vec::with_capacity(4 + slots * 4);
+    extra.extend_from_slice(&(slots as u32).to_le_bytes());
+    for id in ids {
+        extra.extend_from_slice(&id.to_le_bytes());
+    }
+    extra
+}
+
 fn snapshot_sections(
     store: &Store,
     request: &ComposeRequest,
     built: &Built,
+    dirty: [bool; 6],
 ) -> Result<SnapshotSections, ComposeFailure> {
     let mut strings = Vec::new();
-    strings.extend_from_slice(&(store.intern.strings.len() as u32).to_le_bytes());
-    for value in &store.intern.strings {
-        strings.extend_from_slice(&(value.len() as u32).to_le_bytes());
-        strings.extend_from_slice(value.as_bytes());
+    if dirty[0] {
+        strings.extend_from_slice(&(store.intern.strings.len() as u32).to_le_bytes());
+        for value in &store.intern.strings {
+            strings.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            strings.extend_from_slice(value.as_bytes());
+        }
     }
     let mut nodes = Vec::new();
-    nodes.extend_from_slice(&(built.nodes.len() as u32).to_le_bytes());
-    for node in &built.nodes {
-        for id in [node.id, node.kind, node.scheme, node.scope] {
-            nodes.extend_from_slice(&id.to_le_bytes());
-        }
-        nodes.extend_from_slice(&(node.aliases.len() as u32).to_le_bytes());
-        for (id, reason) in &node.aliases {
-            nodes.extend_from_slice(&id.to_le_bytes());
-            nodes.extend_from_slice(&reason.to_le_bytes());
+    if !dirty[1] {
+    } else {
+        nodes.extend_from_slice(&(built.nodes.len() as u32).to_le_bytes());
+        for node in &built.nodes {
+            for id in [node.id, node.kind, node.scheme, node.scope] {
+                nodes.extend_from_slice(&id.to_le_bytes());
+            }
+            nodes.extend_from_slice(&(node.aliases.len() as u32).to_le_bytes());
+            for (id, reason) in &node.aliases {
+                nodes.extend_from_slice(&id.to_le_bytes());
+                nodes.extend_from_slice(&reason.to_le_bytes());
+            }
         }
     }
     let mut edges = Vec::new();
-    edges.extend_from_slice(&(built.edges.len() as u32).to_le_bytes());
-    let evaluated = store.intern.id_of(&request.evaluated_at).unwrap_or(0);
-    for edge in &built.edges {
-        write_packed_string(&mut edges, &edge.id);
-        for id in [edge.relation, edge.semantics, edge.from, edge.to] {
-            edges.extend_from_slice(&id.to_le_bytes());
+    if dirty[2] {
+        edges.extend_from_slice(&(built.edges.len() as u32).to_le_bytes());
+        let evaluated = store.intern.id_of(&request.evaluated_at).unwrap_or(0);
+        for edge in &built.edges {
+            write_packed_string(&mut edges, &edge.id);
+            for id in [edge.relation, edge.semantics, edge.from, edge.to] {
+                edges.extend_from_slice(&id.to_le_bytes());
+            }
+            edges.push(edge_state_code(edge.state));
+            edges.extend_from_slice(&edge.confidence.to_le_bytes());
+            write_u32_list(&mut edges, &edge.fact_ids);
+            write_u32_list(&mut edges, &edge.derivations);
+            write_u32_list(&mut edges, &edge.authorities);
+            edges.push(proof_state_code(edge.proof_state));
+            write_packed_string(&mut edges, edge.explanation_code);
+            write_packed_string(&mut edges, &edge.proof_code);
+            write_string_list(&mut edges, &edge.drivers);
+            write_evidence_list(&mut edges, &edge.evidence);
+            edges.extend_from_slice(&(edge.groups.len() as u32).to_le_bytes());
+            for (root, evidence) in &edge.groups {
+                edges.extend_from_slice(&root.to_le_bytes());
+                write_evidence_list(&mut edges, evidence);
+            }
+            edges.extend_from_slice(&edge.policy_id.to_le_bytes());
+            edges.extend_from_slice(&edge.policy_version.to_le_bytes());
+            write_packed_string(&mut edges, &edge.input_digest);
+            edges.extend_from_slice(&edge.freshness.to_le_bytes());
+            edges.extend_from_slice(&edge.valid_until.to_le_bytes());
+            edges.extend_from_slice(&evaluated.to_le_bytes());
         }
-        edges.push(edge_state_code(edge.state));
-        edges.extend_from_slice(&edge.confidence.to_le_bytes());
-        write_u32_list(&mut edges, &edge.fact_ids);
-        write_u32_list(&mut edges, &edge.derivations);
-        write_u32_list(&mut edges, &edge.authorities);
-        edges.push(proof_state_code(edge.proof_state));
-        write_packed_string(&mut edges, edge.explanation_code);
-        write_packed_string(&mut edges, &edge.proof_code);
-        write_string_list(&mut edges, &edge.drivers);
-        write_evidence_list(&mut edges, &edge.evidence);
-        edges.extend_from_slice(&(edge.groups.len() as u32).to_le_bytes());
-        for (root, evidence) in &edge.groups {
-            edges.extend_from_slice(&root.to_le_bytes());
-            write_evidence_list(&mut edges, evidence);
-        }
-        edges.extend_from_slice(&edge.policy_id.to_le_bytes());
-        edges.extend_from_slice(&edge.policy_version.to_le_bytes());
-        write_packed_string(&mut edges, &edge.input_digest);
-        edges.extend_from_slice(&edge.freshness.to_le_bytes());
-        edges.extend_from_slice(&edge.valid_until.to_le_bytes());
-        edges.extend_from_slice(&evaluated.to_le_bytes());
     }
     let mut outgoing: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut incoming: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (index, edge) in built.edges.iter().enumerate() {
-        outgoing.entry(edge.from).or_default().push(index as u32);
-        incoming.entry(edge.to).or_default().push(index as u32);
-    }
     let mut adjacency = Vec::new();
-    let string_count = store.intern.strings.len() as u32;
-    adjacency.extend_from_slice(&string_count.to_le_bytes());
-    let table_at = adjacency.len();
-    adjacency.extend(std::iter::repeat(0u8).take(string_count as usize * 8));
-    for id in 0..string_count {
-        let offset = adjacency.len() as u64;
-        adjacency[table_at + id as usize * 8..table_at + id as usize * 8 + 8]
-            .copy_from_slice(&offset.to_le_bytes());
-        let empty = Vec::new();
-        let out = outgoing.get(&id).unwrap_or(&empty);
-        let inn = incoming.get(&id).unwrap_or(&empty);
-        adjacency.extend_from_slice(&(out.len() as u32).to_le_bytes());
-        for edge in out {
-            adjacency.extend_from_slice(&edge.to_le_bytes());
+    if dirty[3] {
+        for (index, edge) in built.edges.iter().enumerate() {
+            outgoing.entry(edge.from).or_default().push(index as u32);
+            incoming.entry(edge.to).or_default().push(index as u32);
         }
-        adjacency.extend_from_slice(&(inn.len() as u32).to_le_bytes());
-        for edge in inn {
-            adjacency.extend_from_slice(&edge.to_le_bytes());
+        let string_count = store.intern.strings.len() as u32;
+        adjacency.extend_from_slice(&string_count.to_le_bytes());
+        let table_at = adjacency.len();
+        adjacency.extend(std::iter::repeat(0u8).take(string_count as usize * 8));
+        for id in 0..string_count {
+            let offset = adjacency.len() as u64;
+            adjacency[table_at + id as usize * 8..table_at + id as usize * 8 + 8]
+                .copy_from_slice(&offset.to_le_bytes());
+            let empty = Vec::new();
+            let out = outgoing.get(&id).unwrap_or(&empty);
+            let inn = incoming.get(&id).unwrap_or(&empty);
+            adjacency.extend_from_slice(&(out.len() as u32).to_le_bytes());
+            for edge in out {
+                adjacency.extend_from_slice(&edge.to_le_bytes());
+            }
+            adjacency.extend_from_slice(&(inn.len() as u32).to_le_bytes());
+            for edge in inn {
+                adjacency.extend_from_slice(&edge.to_le_bytes());
+            }
         }
     }
     let mut unresolved = Vec::new();
-    unresolved.extend_from_slice(&(built.unresolved.len() as u32).to_le_bytes());
-    for item in &built.unresolved {
-        write_packed_string(&mut unresolved, &item.id);
-        write_string_list(&mut unresolved, &item.candidates);
+    if dirty[4] {
+        unresolved.extend_from_slice(&(built.unresolved.len() as u32).to_le_bytes());
+        for item in &built.unresolved {
+            write_packed_string(&mut unresolved, &item.id);
+            write_string_list(&mut unresolved, &item.candidates);
+        }
     }
     let mut decisions = Vec::new();
-    decisions.extend_from_slice(&(built.decisions.len() as u32).to_le_bytes());
-    for decision in &built.decisions {
-        write_packed_string(&mut decisions, &decision.edge_key);
-        decisions.push(edge_state_code(decision.state));
-        decisions.push(u8::from(decision.included));
-        write_u32_list(&mut decisions, &decision.fact_ids);
-        write_packed_string(&mut decisions, &decision.code);
-        write_string_list(&mut decisions, &decision.drivers);
+    if dirty[5] {
+        decisions.extend_from_slice(&(built.decisions.len() as u32).to_le_bytes());
+        for decision in &built.decisions {
+            write_packed_string(&mut decisions, &decision.edge_key);
+            decisions.push(edge_state_code(decision.state));
+            decisions.push(u8::from(decision.included));
+            write_u32_list(&mut decisions, &decision.fact_ids);
+            write_packed_string(&mut decisions, &decision.code);
+            write_string_list(&mut decisions, &decision.drivers);
+        }
+    }
+    if dirty[0] {
+        let offsets = counted_record_offsets(&strings, |at, payload| {
+            if at.saturating_add(4) > payload.len() {
+                return false;
+            }
+            let len = u32::from_le_bytes(payload[*at..*at + 4].try_into().unwrap()) as usize;
+            *at = at.saturating_add(4 + len);
+            *at <= payload.len()
+        });
+        strings = seal_index(strings, &offsets, &string_hash_extra(&store.intern.strings));
+    }
+    if dirty[1] {
+        let offsets = counted_record_offsets(&nodes, |at, payload| {
+            if at.saturating_add(20) > payload.len() {
+                return false;
+            }
+            let aliases =
+                u32::from_le_bytes(payload[*at + 16..*at + 20].try_into().unwrap()) as usize;
+            *at = at.saturating_add(20 + aliases.saturating_mul(8));
+            *at <= payload.len()
+        });
+        let mut endpoints = HashSet::<u32>::new();
+        for edge in &built.edges {
+            endpoints.insert(edge.from);
+            endpoints.insert(edge.to);
+        }
+        let orphans: Vec<u32> = built
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| !endpoints.contains(&node.id))
+            .map(|(index, _)| index as u32)
+            .collect();
+        let mut extra = Vec::new();
+        extra.extend_from_slice(&(orphans.len() as u32).to_le_bytes());
+        for orphan in &orphans {
+            extra.extend_from_slice(&orphan.to_le_bytes());
+        }
+        nodes = seal_index(nodes, &offsets, &extra);
+    }
+    if dirty[2] {
+        let (offsets, extra) = edge_index_extra(&edges);
+        edges = seal_index(edges, &offsets, &extra);
+    }
+    if dirty[4] {
+        let offsets = tail_record_offsets(&unresolved, true);
+        unresolved = seal_index(unresolved, &offsets, &[]);
+    }
+    if dirty[5] {
+        let offsets = tail_record_offsets(&decisions, false);
+        decisions = seal_index(decisions, &offsets, &[]);
     }
     Ok(SnapshotSections {
         strings,
@@ -2922,12 +3550,27 @@ fn snapshot_fault(point: &str) -> Result<(), ComposeFailure> {
     Ok(())
 }
 
+fn remembered_metadata(
+    path: &Path,
+    digest: [u8; 32],
+    len: u64,
+) -> Result<RememberedSegment, ComposeFailure> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).map_err(|_| ComposeFailure::Io)?;
+    Ok(RememberedSegment {
+        digest,
+        len,
+        inode: meta.ino(),
+        mtime: meta.modified().map_err(|_| ComposeFailure::Io)?,
+    })
+}
+
 fn install_segment(
     directory: &Path,
     kind: u8,
     bytes: &[u8],
     manifest: &mut Vec<u8>,
-) -> Result<(), ComposeFailure> {
+) -> Result<RememberedSegment, ComposeFailure> {
     snapshot_fault("segment-open")?;
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -2937,13 +3580,6 @@ fn install_segment(
     let reused = destination.is_file()
         && fs::metadata(&destination)
             .map(|meta| meta.len() == bytes.len() as u64)
-            .unwrap_or(false)
-        && fs::read(&destination)
-            .map(|existing| {
-                let mut check = Sha256::new();
-                check.update(&existing);
-                check.finish() == digest
-            })
             .unwrap_or(false);
     if !reused {
         snapshot_fault("segment-write")?;
@@ -2964,12 +3600,50 @@ fn install_segment(
     manifest.push(kind);
     manifest.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     manifest.extend_from_slice(&digest);
-    Ok(())
+    remembered_metadata(&destination, digest, bytes.len() as u64)
+}
+
+fn install_reused_segment(
+    directory: &Path,
+    kind: u8,
+    remembered: &RememberedSegment,
+    manifest: &mut Vec<u8>,
+) -> Result<RememberedSegment, ComposeFailure> {
+    use std::os::unix::fs::MetadataExt;
+    snapshot_fault("segment-open")?;
+    let destination = directory.join(hex32(&remembered.digest));
+    let meta = fs::metadata(&destination).map_err(|_| ComposeFailure::Io)?;
+    let mtime = meta.modified().map_err(|_| ComposeFailure::Io)?;
+    if meta.len() != remembered.len || meta.ino() != remembered.inode || mtime != remembered.mtime {
+        return Err(ComposeFailure::Io);
+    }
+    manifest.push(kind);
+    manifest.extend_from_slice(&remembered.len.to_le_bytes());
+    manifest.extend_from_slice(&remembered.digest);
+    Ok(remembered.clone())
 }
 
 fn install_segmented_snapshot(
     packed_path: &str,
     sections: &SnapshotSections,
+) -> Result<u64, ComposeFailure> {
+    let mut remembered = [
+        RememberedSegment::empty(),
+        RememberedSegment::empty(),
+        RememberedSegment::empty(),
+        RememberedSegment::empty(),
+        RememberedSegment::empty(),
+        RememberedSegment::empty(),
+    ];
+    install_planned_snapshot(packed_path, sections, None, [true; 6], &mut remembered)
+}
+
+fn install_planned_snapshot(
+    packed_path: &str,
+    sections: &SnapshotSections,
+    previous: Option<&[RememberedSegment; 6]>,
+    dirty: [bool; 6],
+    remembered: &mut [RememberedSegment; 6],
 ) -> Result<u64, ComposeFailure> {
     let path = Path::new(packed_path);
     let parent = path.parent().ok_or(ComposeFailure::Io)?;
@@ -2984,12 +3658,26 @@ fn install_segmented_snapshot(
     manifest.extend_from_slice(b"WGP2");
     manifest.extend_from_slice(&1u32.to_le_bytes());
     manifest.extend_from_slice(&6u32.to_le_bytes());
-    install_segment(&directory, 1, &sections.strings, &mut manifest)?;
-    install_segment(&directory, 2, &sections.nodes, &mut manifest)?;
-    install_segment(&directory, 3, &sections.edges, &mut manifest)?;
-    install_segment(&directory, 4, &sections.adjacency, &mut manifest)?;
-    install_segment(&directory, 5, &sections.unresolved, &mut manifest)?;
-    install_segment(&directory, 6, &sections.decisions, &mut manifest)?;
+    let bodies = [
+        sections.strings.as_slice(),
+        sections.nodes.as_slice(),
+        sections.edges.as_slice(),
+        sections.adjacency.as_slice(),
+        sections.unresolved.as_slice(),
+        sections.decisions.as_slice(),
+    ];
+    for (index, body) in bodies.iter().enumerate() {
+        let kind = (index as u8) + 1;
+        let installed = if dirty[index] {
+            install_segment(&directory, kind, body, &mut manifest)?
+        } else {
+            let prior = previous
+                .and_then(|items| items.get(index))
+                .ok_or(ComposeFailure::Io)?;
+            install_reused_segment(&directory, kind, prior, &mut manifest)?
+        };
+        remembered[index] = installed;
+    }
     snapshot_fault("manifest-sync")?;
     let temporary = parent.join(format!(
         ".{}.partial",
@@ -3142,6 +3830,21 @@ fn write_evidence_list(out: &mut impl Out, items: &[Evidence]) {
 }
 
 #[cfg(test)]
+pub(crate) fn test_decode_compact_batch_canonical_keys(
+    bytes: &[u8],
+) -> Result<Vec<String>, ComposeFailure> {
+    let mut intern = Interner::new();
+    decode_compact_batch(bytes, &mut intern)
+        .map(|rows| rows.into_iter().map(|(key, _)| key).collect())
+}
+
+#[cfg(test)]
+pub(crate) fn test_decode_compact_batch(bytes: &[u8]) -> Result<(), ComposeFailure> {
+    let mut intern = Interner::new();
+    decode_compact_batch(bytes, &mut intern).map(|_| ())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
@@ -3213,6 +3916,78 @@ mod tests {
     }
 
     #[test]
+    fn spill_sorter_memory_path_matches_spill_merge_digest() {
+        let keys = [
+            (2u32, r#"{"id":"m"}"#),
+            (0, r#"{"id":"a"}"#),
+            (1, r#"{"id":"Z"}"#),
+            (3, r#"{"id":"b"}"#),
+        ];
+        let mut memory = SpillSorter::new();
+        for (index, key) in keys {
+            memory.push(index, key.to_owned()).unwrap();
+        }
+        let (memory_digest, memory_spilled) = memory.digest().unwrap();
+        assert_eq!(memory_spilled, 0);
+
+        let mut spilled = SpillSorter::new();
+        // Force a spill mid-way then finish with remaining keys.
+        spilled.pending_bytes = SPILL_LIMIT;
+        spilled.push(2, r#"{"id":"m"}"#.to_owned()).unwrap();
+        spilled.push(0, r#"{"id":"a"}"#.to_owned()).unwrap();
+        spilled.push(1, r#"{"id":"Z"}"#.to_owned()).unwrap();
+        spilled.push(3, r#"{"id":"b"}"#.to_owned()).unwrap();
+        assert!(!spilled.runs.is_empty());
+        let (spill_digest, spill_bytes) = spilled.digest().unwrap();
+        assert!(spill_bytes > 0);
+        assert_eq!(memory_digest, spill_digest);
+    }
+
+    #[test]
+    fn write_json_string_ascii_and_unicode_match_escape_contract() {
+        let cases = [
+            "",
+            "plain",
+            "a\"b\\c",
+            "line\nbreak\ttab",
+            "\u{0001}\u{0008}\u{000c}",
+            "unicode-π-and-\u{2028}",
+        ];
+        for value in cases {
+            let mut ascii_path = Vec::new();
+            write_json_string(&mut ascii_path, value);
+            let mut expected = Vec::from(b"\"");
+            for character in value.chars() {
+                match character {
+                    '"' => expected.extend_from_slice(b"\\\""),
+                    '\\' => expected.extend_from_slice(b"\\\\"),
+                    '\u{0008}' => expected.extend_from_slice(b"\\b"),
+                    '\u{000c}' => expected.extend_from_slice(b"\\f"),
+                    '\n' => expected.extend_from_slice(b"\\n"),
+                    '\r' => expected.extend_from_slice(b"\\r"),
+                    '\t' => expected.extend_from_slice(b"\\t"),
+                    '\u{2028}' => expected.extend_from_slice(b"\\u2028"),
+                    '\u{2029}' => expected.extend_from_slice(b"\\u2029"),
+                    other if (other as u32) < 0x20 => {
+                        expected.extend_from_slice(format!("\\u{:04x}", other as u32).as_bytes());
+                    }
+                    other => {
+                        let mut encoded = [0u8; 4];
+                        expected.extend_from_slice(other.encode_utf8(&mut encoded).as_bytes());
+                    }
+                }
+            }
+            expected.push(b'"');
+            assert_eq!(
+                ascii_path,
+                expected,
+                "mismatch for {:?}",
+                value.escape_debug().to_string()
+            );
+        }
+    }
+
+    #[test]
     fn snapshot_faults_fail_closed_before_the_manifest_is_published() {
         let _guard = SNAPSHOT_TEST.lock().unwrap();
         let points = [
@@ -3233,10 +4008,8 @@ mod tests {
             fs::create_dir_all(&root).unwrap();
             let packed = root.join("graph.wgp");
             std::env::set_var("WORKSPAI_GRAPH_SNAPSHOT_FAULT", point);
-            let failed = install_segmented_snapshot(
-                packed.to_str().unwrap(),
-                &sample_sections(b"strings"),
-            );
+            let failed =
+                install_segmented_snapshot(packed.to_str().unwrap(), &sample_sections(b"strings"));
             std::env::remove_var("WORKSPAI_GRAPH_SNAPSHOT_FAULT");
             assert!(failed.is_err(), "{point}");
             assert!(!packed.is_file(), "{point}");

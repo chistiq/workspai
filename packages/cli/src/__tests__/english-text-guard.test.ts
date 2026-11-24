@@ -1,11 +1,29 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 
 import {
   findNonEnglishTextViolations,
+  filterApprovedUnicodeTestVectors,
   looksBinary,
 } from '../../../../scripts/english-text-guard.mjs';
 
 describe('English text repository guard', () => {
+  it('allows only the exact reviewed Unicode vector line in its exact file', () => {
+    const vector = `const locator = "caf${String.fromCodePoint(0xe9)}.ts";`;
+    const filename = 'test/identifier.test.ts';
+    const approved = { [filename]: [createHash('sha256').update(vector).digest('hex')] };
+    const check = (content: string, file = filename) =>
+      filterApprovedUnicodeTestVectors(
+        content,
+        file,
+        findNonEnglishTextViolations(content, file),
+        approved
+      );
+    expect(check(vector)).toEqual([]);
+    expect(check(vector, 'README.md')).toHaveLength(1);
+    expect(check(`${vector} // changed`)).toHaveLength(1);
+    expect(check(`${vector}\nNew text ${String.fromCodePoint(0xe9)}`)).toHaveLength(1);
+  });
   it('rejects non-ASCII language scripts and accented letters', () => {
     const samples = [
       String.fromCodePoint(0x0627),

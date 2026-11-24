@@ -109,9 +109,9 @@ function packageInput(): PackageGraphShadowInput {
 }
 
 describe('package Graph consumer adapter', () => {
-  it('keeps released CLI authority and forbids silent fallback', () => {
-    expect(GRAPH_CONSUMER_RUNTIME_AUTHORITY).toBe('official-internal-graph-capability');
-    expect(GRAPH_CONSUMER_PACKAGE_PRIMARY).toBe(false);
+  it('uses independent Rust authority and forbids silent fallback', () => {
+    expect(GRAPH_CONSUMER_RUNTIME_AUTHORITY).toBe('independent-rust-graph');
+    expect(GRAPH_CONSUMER_PACKAGE_PRIMARY).toBe(true);
     expect(GRAPH_CONSUMER_SILENT_FALLBACK).toBe('prohibited');
   });
 
@@ -121,7 +121,7 @@ describe('package Graph consumer adapter', () => {
       'utf8'
     );
     expect(source).toContain('runWithOwnedGraphProductBuildSession');
-    expect(GRAPH_CONSUMER_PACKAGE_PRIMARY).toBe(false);
+    expect(GRAPH_CONSUMER_PACKAGE_PRIMARY).toBe(true);
   });
 
   it('renders supported v1 entities and omits unmapped package kinds', () => {
@@ -159,13 +159,13 @@ describe('package Graph consumer adapter', () => {
         workspaceName: 'fixture',
         generatedAt: '2026-09-12T00:00:00.000Z',
         package: packageInput(),
-        projectTopology: { ...topology('fixture'), nodes: [] },
+        projectTopology: undefined as never,
         sourceBinding: { status: 'unbound', modelHash: 'a'.repeat(64) },
       })
     ).toThrow('Compatibility renderer requires a host-supplied project topology.');
   });
 
-  it('builds a typed package candidate and keeps production resolution on the legacy composer', async () => {
+  it('builds a typed package candidate and routes production resolution to the package composer', async () => {
     const parity = await buildPackageIntelligenceConsumerParity({
       projectId: 'real-workspace-fixture',
       workspaceId: 'real-workspace-fixture',
@@ -210,7 +210,7 @@ describe('package Graph consumer adapter', () => {
     ).toBe(true);
     expect(parity.reachability).toMatchObject({
       userSelectable: false,
-      semanticAuthority: 'typescript',
+      semanticAuthority: 'rust',
       dynamicDownload: 'prohibited',
     });
 
@@ -230,9 +230,9 @@ describe('package Graph consumer adapter', () => {
         hash: hashCanonicalJson({ consumer: 'legacy' }),
       },
     });
-    expect(production.providers.some((provider) => provider.id === 'workspai.graph.package')).toBe(
-      false
-    );
+    expect(
+      production.providers.some((provider) => provider.id.endsWith(':workspai.graph.package'))
+    ).toBe(true);
   });
 
   it('refuses unadmitted package-primary execution without running shadow parity', async () => {

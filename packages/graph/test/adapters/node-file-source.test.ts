@@ -5,6 +5,10 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createNodeGraphFileSource } from '../../src/adapters/node/index.js';
+import {
+  freezeSessionInventorySnapshot,
+  inventoryPolicyBoundFromRequest,
+} from '../../src/application/session-inventory-reuse.js';
 
 const temporary: string[] = [];
 
@@ -531,5 +535,440 @@ describe('Node repository file source', () => {
     );
     expect(membership.inventoryMs).toBeGreaterThanOrEqual(0);
     expect(hashed.inventoryMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('reuses a session inventory snapshot after membership probe', async () => {
+    const root = await fixture();
+    await fs.writeFile(path.join(root, 'src', 'index.ts'), 'export const x = 1;\n', 'utf8');
+    const source = createNodeGraphFileSource();
+    const request = {
+      root,
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const full = await source.inventory(request);
+    expect(full.locatorFingerprints?.['src/index.ts']).toBeDefined();
+    const snapshot = freezeSessionInventorySnapshot(full, {
+      repositoryIdentity: await fs.realpath(root),
+      policy: inventoryPolicyBoundFromRequest(request),
+    });
+    expect(snapshot).toBeDefined();
+    const reused = await source.inventory({
+      ...request,
+      sessionInventoryReuse: snapshot!,
+    });
+    expect(
+      reused.diagnostics.some((entry) => entry.code === 'GRAPH_SESSION_INVENTORY_REUSED')
+    ).toBe(true);
+    expect(reused.inputs.map((input) => input.locator)).toEqual(
+      full.inputs.map((input) => input.locator)
+    );
+    expect(reused.hashedFiles).toBe(0);
+    expect(reused.status).toBe('complete');
+  });
+
+  it('rejects equal-size content mutation with restored mtime', async () => {
+    const root = await fixture();
+    const target = path.join(root, 'src', 'index.ts');
+    await fs.writeFile(target, 'export const aa = 1;\n', 'utf8');
+    const source = createNodeGraphFileSource();
+    const request = {
+      root,
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const full = await source.inventory(request);
+    const before = full.inputs.find((input) => input.locator === 'src/index.ts');
+    expect(before).toBeDefined();
+    const snapshot = freezeSessionInventorySnapshot(full, {
+      repositoryIdentity: await fs.realpath(root),
+      policy: inventoryPolicyBoundFromRequest(request),
+    });
+    const priorStat = await fs.stat(target);
+    await fs.writeFile(target, 'export const bb = 1;\n', 'utf8');
+    await fs.utimes(target, priorStat.atime, priorStat.mtime);
+    const reused = await source.inventory({
+      ...request,
+      sessionInventoryReuse: snapshot!,
+    });
+    const after = reused.inputs.find((input) => input.locator === 'src/index.ts');
+    expect(after?.digest.value).toBeDefined();
+    expect(after?.digest.value).not.toBe(before!.digest.value);
+    expect((reused.hashedFiles ?? 0) > 0).toBe(true);
+  });
+
+  it('does not reuse inventory across different repository roots', async () => {
+    const rootA = await fixture();
+    const rootB = await fixture();
+    await fs.writeFile(path.join(rootA, 'src', 'index.ts'), 'export const a = 1;\n', 'utf8');
+    await fs.writeFile(path.join(rootB, 'src', 'index.ts'), 'export const b = 1;\n', 'utf8');
+    const source = createNodeGraphFileSource();
+    const bounds = {
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const fullA = await source.inventory({ root: rootA, ...bounds });
+    const snapshot = freezeSessionInventorySnapshot(fullA, {
+      repositoryIdentity: await fs.realpath(rootA),
+      policy: inventoryPolicyBoundFromRequest(bounds),
+    });
+    const reusedB = await source.inventory({
+      root: rootB,
+      ...bounds,
+      sessionInventoryReuse: snapshot!,
+    });
+    expect(
+      reusedB.diagnostics.some((entry) => entry.code === 'GRAPH_SESSION_INVENTORY_REUSED')
+    ).toBe(false);
+    const digestA = fullA.inputs.find((input) => input.locator === 'src/index.ts')?.digest.value;
+    const digestB = reusedB.inputs.find((input) => input.locator === 'src/index.ts')?.digest.value;
+    expect(digestA).toBeDefined();
+    expect(digestB).toBeDefined();
+    expect(digestB).not.toBe(digestA);
+  });
+
+  it('rejects reuse when inventory budgets shrink', async () => {
+    const root = await fixture();
+    await fs.writeFile(path.join(root, 'src', 'index.ts'), 'export const value = 12345;\n', 'utf8');
+    const source = createNodeGraphFileSource();
+    const wide = {
+      root,
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const full = await source.inventory(wide);
+    const snapshot = freezeSessionInventorySnapshot(full, {
+      repositoryIdentity: await fs.realpath(root),
+      policy: inventoryPolicyBoundFromRequest(wide),
+    });
+    const narrow = { ...wide, maxFileBytes: 5, maxTotalBytes: 5, maxFiles: 0 };
+    const reused = await source.inventory({
+      ...narrow,
+      sessionInventoryReuse: snapshot!,
+    });
+    expect(
+      reused.diagnostics.some((entry) => entry.code === 'GRAPH_SESSION_INVENTORY_REUSED')
+    ).toBe(false);
+    expect(reused.status).toBe('partial');
+    expect(reused.inputs.some((input) => input.locator === 'src/index.ts')).toBe(false);
+  });
+
+  it('drops oversize files from reused inventory instead of keeping stale digests', async () => {
+    const root = await fixture();
+    const target = path.join(root, 'src', 'index.ts');
+    await fs.writeFile(target, 'x'.repeat(20), 'utf8');
+    const source = createNodeGraphFileSource();
+    const request = {
+      root,
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const full = await source.inventory(request);
+    expect(full.inputs.some((input) => input.locator === 'src/index.ts')).toBe(true);
+    const snapshot = freezeSessionInventorySnapshot(full, {
+      repositoryIdentity: await fs.realpath(root),
+      policy: inventoryPolicyBoundFromRequest(request),
+    });
+    await fs.writeFile(target, 'y'.repeat(2000), 'utf8');
+    const reused = await source.inventory({
+      ...request,
+      sessionInventoryReuse: snapshot!,
+    });
+    expect(reused.inputs.some((input) => input.locator === 'src/index.ts')).toBe(false);
+    expect(reused.status).toBe('partial');
+  });
+
+  it('preserves reread size-limit omission evidence on stale membership-unchanged reuse', async () => {
+    const root = await fixture();
+    const target = path.join(root, 'src', 'index.ts');
+    await fs.writeFile(target, 'x'.repeat(20), 'utf8');
+    const source = createNodeGraphFileSource();
+    const request = {
+      root,
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const full = await source.inventory(request);
+    expect(full.inputs.some((input) => input.locator === 'src/index.ts')).toBe(true);
+    const snapshot = freezeSessionInventorySnapshot(full, {
+      repositoryIdentity: await fs.realpath(root),
+      policy: inventoryPolicyBoundFromRequest(request),
+    });
+    await fs.writeFile(target, 'y'.repeat(2000), 'utf8');
+    const fresh = await source.inventory(request);
+    expect(fresh.status).toBe('partial');
+    expect(fresh.inputs.some((input) => input.locator === 'src/index.ts')).toBe(false);
+    expect(fresh.omittedFiles).toBe(1);
+    expect(
+      fresh.unknownZones.some((zone) => zone.code === 'graph.repository-file-size-truncated')
+    ).toBe(true);
+    const reused = await source.inventory({
+      ...request,
+      sessionInventoryReuse: snapshot!,
+    });
+    expect(reused.status).toBe('partial');
+    expect(reused.inputs.some((input) => input.locator === 'src/index.ts')).toBe(false);
+    expect(reused.omittedFiles).toBe(fresh.omittedFiles);
+    expect(
+      reused.unknownZones.some((zone) => zone.code === 'graph.repository-file-size-truncated')
+    ).toBe(true);
+    expect(reused.diagnostics.some((entry) => entry.code === 'GRAPH_FILE_SIZE_LIMIT_OMITTED')).toBe(
+      true
+    );
+  });
+
+  it('does not double-count sensitive omission when a regular file is also edited', async () => {
+    const root = await fixture();
+    const target = path.join(root, 'src', 'index.ts');
+    await fs.writeFile(target, 'export const aa = 1;\n', 'utf8');
+    const source = createNodeGraphFileSource();
+    const request = {
+      root,
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const full = await source.inventory(request);
+    const snapshot = freezeSessionInventorySnapshot(full, {
+      repositoryIdentity: await fs.realpath(root),
+      policy: inventoryPolicyBoundFromRequest(request),
+    });
+    await fs.writeFile(path.join(root, '.env'), 'SECRET=1\n', 'utf8');
+    const prior = await fs.stat(target);
+    await fs.writeFile(target, 'export const bb = 1;\n', 'utf8');
+    await fs.utimes(target, prior.atime, prior.mtime);
+    const fresh = await source.inventory(request);
+    expect(fresh.omittedFiles).toBe(1);
+    expect(
+      fresh.unsupportedZones.some((zone) => zone.code === 'graph.sensitive-input-omitted')
+    ).toBe(true);
+    const reused = await source.inventory({
+      ...request,
+      sessionInventoryReuse: snapshot!,
+    });
+    expect(reused.omittedFiles).toBe(fresh.omittedFiles);
+    expect(reused.omittedBytes).toBe(fresh.omittedBytes);
+    expect(
+      reused.unsupportedZones.filter((zone) => zone.code === 'graph.sensitive-input-omitted')
+    ).toHaveLength(1);
+    expect(
+      fresh.unsupportedZones.filter((zone) => zone.code === 'graph.sensitive-input-omitted')
+    ).toHaveLength(1);
+    expect(reused.inputs.find((input) => input.locator === 'src/index.ts')?.digest.value).toBe(
+      fresh.inputs.find((input) => input.locator === 'src/index.ts')?.digest.value
+    );
+  });
+
+  it('does not double-count combined surface and oversized reread omissions', async () => {
+    const root = await fixture();
+    const target = path.join(root, 'src', 'index.ts');
+    await fs.writeFile(target, 'x'.repeat(20), 'utf8');
+    const source = createNodeGraphFileSource();
+    const request = {
+      root,
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const full = await source.inventory(request);
+    const snapshot = freezeSessionInventorySnapshot(full, {
+      repositoryIdentity: await fs.realpath(root),
+      policy: inventoryPolicyBoundFromRequest(request),
+    });
+    await fs.writeFile(path.join(root, '.env'), 'SECRET=1\n', 'utf8');
+    await fs.symlink(path.join(root, 'src', 'index.ts'), path.join(root, 'shortcut.ts'));
+    await fs.writeFile(target, 'y'.repeat(2000), 'utf8');
+    const fresh = await source.inventory(request);
+    expect(fresh.omittedFiles).toBe(3);
+    expect(fresh.inputs.some((input) => input.locator === 'src/index.ts')).toBe(false);
+    expect(
+      fresh.unsupportedZones.some((zone) => zone.code === 'graph.sensitive-input-omitted')
+    ).toBe(true);
+    expect(
+      fresh.unsupportedZones.some((zone) => zone.code === 'graph.repository-symlink-unsupported')
+    ).toBe(true);
+    expect(
+      fresh.unknownZones.some((zone) => zone.code === 'graph.repository-file-size-truncated')
+    ).toBe(true);
+    const reused = await source.inventory({
+      ...request,
+      sessionInventoryReuse: snapshot!,
+    });
+    expect(reused.omittedFiles).toBe(3);
+    expect(reused.omittedFiles).toBe(fresh.omittedFiles);
+    expect(reused.omittedBytes).toBe(fresh.omittedBytes);
+    expect(reused.inputs.some((input) => input.locator === 'src/index.ts')).toBe(false);
+    expect(
+      reused.unsupportedZones.filter((zone) => zone.code === 'graph.sensitive-input-omitted')
+    ).toHaveLength(1);
+    expect(
+      reused.unsupportedZones.filter((zone) => zone.code === 'graph.repository-symlink-unsupported')
+    ).toHaveLength(1);
+    expect(
+      reused.unknownZones.filter((zone) => zone.code === 'graph.repository-file-size-truncated')
+    ).toHaveLength(1);
+  });
+
+  it('preserves newly observed symlink omission on membership-unchanged reuse', async () => {
+    const root = await fixture();
+    await fs.writeFile(path.join(root, 'src', 'index.ts'), 'export const x = 1;\n', 'utf8');
+    const source = createNodeGraphFileSource();
+    const request = {
+      root,
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const full = await source.inventory(request);
+    expect(full.omittedFiles).toBe(0);
+    const snapshot = freezeSessionInventorySnapshot(full, {
+      repositoryIdentity: await fs.realpath(root),
+      policy: inventoryPolicyBoundFromRequest(request),
+    });
+    await fs.symlink(path.join(root, 'src', 'index.ts'), path.join(root, 'shortcut.ts'));
+    const fresh = await source.inventory(request);
+    expect(fresh.omittedFiles).toBe(1);
+    expect(
+      fresh.unsupportedZones.some((zone) => zone.code === 'graph.repository-symlink-unsupported')
+    ).toBe(true);
+    const reused = await source.inventory({
+      ...request,
+      sessionInventoryReuse: snapshot!,
+    });
+    expect(
+      reused.diagnostics.some((entry) => entry.code === 'GRAPH_SESSION_INVENTORY_REUSED')
+    ).toBe(true);
+    expect(reused.omittedFiles).toBe(fresh.omittedFiles);
+    expect(
+      reused.unsupportedZones.some((zone) => zone.code === 'graph.repository-symlink-unsupported')
+    ).toBe(true);
+    expect(reused.inputs.map((input) => input.locator)).toEqual(
+      full.inputs.map((input) => input.locator)
+    );
+  });
+
+  it('preserves newly observed sensitive-file omission on membership-unchanged reuse', async () => {
+    const root = await fixture();
+    await fs.writeFile(path.join(root, 'src', 'index.ts'), 'export const x = 1;\n', 'utf8');
+    const source = createNodeGraphFileSource();
+    const request = {
+      root,
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const full = await source.inventory(request);
+    const snapshot = freezeSessionInventorySnapshot(full, {
+      repositoryIdentity: await fs.realpath(root),
+      policy: inventoryPolicyBoundFromRequest(request),
+    });
+    await fs.writeFile(path.join(root, '.env'), 'SECRET=1\n', 'utf8');
+    const fresh = await source.inventory(request);
+    expect(fresh.omittedFiles).toBe(1);
+    expect(
+      fresh.unsupportedZones.some((zone) => zone.code === 'graph.sensitive-input-omitted')
+    ).toBe(true);
+    const reused = await source.inventory({
+      ...request,
+      sessionInventoryReuse: snapshot!,
+    });
+    expect(reused.omittedFiles).toBe(1);
+    expect(
+      reused.unsupportedZones.some((zone) => zone.code === 'graph.sensitive-input-omitted')
+    ).toBe(true);
+  });
+
+  it('drops removed omitted-surface evidence on membership-unchanged reuse', async () => {
+    const root = await fixture();
+    await fs.writeFile(path.join(root, 'src', 'index.ts'), 'export const x = 1;\n', 'utf8');
+    await fs.symlink(path.join(root, 'src', 'index.ts'), path.join(root, 'shortcut.ts'));
+    await fs.writeFile(path.join(root, '.env'), 'SECRET=1\n', 'utf8');
+    const source = createNodeGraphFileSource();
+    const request = {
+      root,
+      maxFiles: 10,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const full = await source.inventory(request);
+    expect(full.omittedFiles).toBe(2);
+    const snapshot = freezeSessionInventorySnapshot(full, {
+      repositoryIdentity: await fs.realpath(root),
+      policy: inventoryPolicyBoundFromRequest(request),
+    });
+    await fs.rm(path.join(root, 'shortcut.ts'));
+    await fs.rm(path.join(root, '.env'));
+    const fresh = await source.inventory(request);
+    expect(fresh.omittedFiles).toBe(0);
+    expect(
+      fresh.unsupportedZones.some((zone) => zone.code === 'graph.repository-symlink-unsupported')
+    ).toBe(false);
+    expect(
+      fresh.unsupportedZones.some((zone) => zone.code === 'graph.sensitive-input-omitted')
+    ).toBe(false);
+    const reused = await source.inventory({
+      ...request,
+      sessionInventoryReuse: snapshot!,
+    });
+    expect(reused.omittedFiles).toBe(0);
+    expect(
+      reused.unsupportedZones.some((zone) => zone.code === 'graph.repository-symlink-unsupported')
+    ).toBe(false);
+    expect(
+      reused.unsupportedZones.some((zone) => zone.code === 'graph.sensitive-input-omitted')
+    ).toBe(false);
+    expect(
+      reused.diagnostics.some((entry) => entry.code === 'GRAPH_SESSION_INVENTORY_REUSED')
+    ).toBe(true);
   });
 });

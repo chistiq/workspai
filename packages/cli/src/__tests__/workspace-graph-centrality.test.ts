@@ -1,3 +1,4 @@
+import { computeGraphCentrality as oracleCentrality } from './support/workspace-centrality-oracle.js';
 import { describe, expect, it } from 'vitest';
 
 import type {
@@ -64,5 +65,29 @@ describe('workspace graph centrality', () => {
     const b = computeGraphCentrality(graph);
     expect(a.hotspots).toEqual(b.hotspots);
     expect(a.byId.get('api')).toEqual(b.byId.get('api'));
+  });
+});
+
+describe('Rust centrality parity', () => {
+  it('matches the frozen oracle across cycles, diamonds, duplicate and disconnected edges', () => {
+    let state = 6721;
+    const random = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state;
+    };
+    for (let fixture = 0; fixture < 40; fixture++) {
+      const nodes = Array.from({ length: 3 + (random() % 18) }, (_, i) => ({
+        id: `node:${i}`,
+        path: `${i}`,
+      }));
+      const edges = Array.from({ length: random() % 90 }, () =>
+        edge(nodes[random() % nodes.length]!.id, nodes[random() % nodes.length]!.id)
+      );
+      const graph = { nodes, edges };
+      const expected = oracleCentrality(graph);
+      const actual = computeGraphCentrality(graph);
+      expect([...actual.byId]).toEqual([...expected.byId]);
+      expect(actual.hotspots).toEqual(expected.hotspots);
+    }
   });
 });

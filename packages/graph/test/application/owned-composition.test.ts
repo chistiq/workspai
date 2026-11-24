@@ -26,10 +26,12 @@ import {
   GRAPH_IDENTITY_SCHEME,
   GRAPH_ONTOLOGY_PROFILE_CONTRACT,
   GRAPH_PROVIDER_MANIFEST_CONTRACT,
+  GRAPH_QUERY_CONTRACT,
   type GraphFactBatch,
   type GraphOntologyProfile,
   type GraphWorkspaceFact,
 } from '../../src/contracts/index.js';
+import { GraphProviderAdmissionError } from '../../src/conformance/index.js';
 import {
   composeGraph,
   executeGraphReferenceCompositionTask,
@@ -47,11 +49,21 @@ import {
   residentSessionKey,
   residentSessionObservation,
 } from '../../src/application/native-partition-session.js';
+import {
+  encodeGraphPartitionIdentity,
+  portableIdentifierCodecBinding,
+} from '../../src/conformance/portable-identifier-codec.js';
 import { NativeGraphQuerySession } from '../../src/application/native-query-session.js';
+import { queryGraph } from '../../src/application/query-graph.js';
+import { queryGraphOracle } from '../support/query-graph-oracle.js';
+import { nativeQuerySnapshotForGraph } from '../../src/application/native-query-graph-binding.js';
 import {
   encodeCompositionFrame,
   composeBinaryFileName,
   closeNativeGraphSnapshot,
+  disposeNativeGraphSnapshot,
+  resolveComposeBinary,
+  resolvePackagedNativeArtifactDir,
   verifyComposeBinary,
 } from '../../src/application/owned-composition.js';
 import {
@@ -274,6 +286,15 @@ describe('owned composition framing', () => {
     expect(composeBinaryFileName('freebsd', 'x64')).toBeUndefined();
   });
 
+  it('resolves packaged native artifacts from src and dist bundle layouts', () => {
+    const nativeDir = resolvePackagedNativeArtifactDir();
+    expect(nativeDir).toBeDefined();
+    expect(existsSync(join(nativeDir!, 'graph-engine.wasm'))).toBe(true);
+    const binary = resolveComposeBinary();
+    expect(binary).toBeDefined();
+    expect(verifyComposeBinary(binary!.path, binary!.packaging)).toBeUndefined();
+  });
+
   it('kills a child without waiting for a long timeout', async () => {
     const child = spawn('sleep', ['30'], { stdio: 'ignore' });
     const started = Date.now();
@@ -311,6 +332,86 @@ describe('owned composition parity', () => {
       }
     );
   }, 180_000);
+  it('retains structured provider admission evidence on a fail-closed native result', async () => {
+    const request: GraphCompositionRequest = {
+      ontology,
+      sources: [source([fact('fact:admission', 'module:admission')])],
+      policy: GRAPH_STANDARD_COMPOSITION_POLICY,
+      streamSources: async function* () {
+        throw new GraphProviderAdmissionError(
+          [
+            {
+              code: 'GRAPH_FACT_BATCH_IDENTITY_INVALID',
+              path: '/batchId',
+              message: 'Fixture batch identity is invalid.',
+            },
+          ],
+          {
+            provider: { id: 'workspai.graph.provider.fixture', version: '1' },
+            batchId: 'SKILL.md',
+            locator: 'SKILL.md',
+          }
+        );
+      },
+    };
+    const previous = process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL;
+    process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL = '1';
+    try {
+      const result = await composeGraph(request, ports());
+      expect(result.accepted).toBe(false);
+      if (result.accepted) return;
+      expect(result.code).toBe('invalid-input');
+      expect(result.issues).toEqual([
+        {
+          code: 'GRAPH_FACT_BATCH_IDENTITY_INVALID',
+          path: '/batchId',
+          message: 'Fixture batch identity is invalid.',
+        },
+      ]);
+      expect(result.nativeAttempt).toEqual({
+        rejection: {
+          phase: 'provider-admission',
+          issues: result.issues,
+        },
+        boundaryBytes: 0,
+        rustFacts: 0,
+        typescriptFacts: 1,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL;
+      else process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL = previous;
+    }
+  });
+  it('retains the original provider-stream failure while refusing incomplete publication', async () => {
+    const previous = process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL;
+    process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL = '1';
+    try {
+      const result = await composeGraph(
+        {
+          ontology,
+          sources: [source([fact('fact:stream-cause', 'module:stream-cause')])],
+          policy: GRAPH_STANDARD_COMPOSITION_POLICY,
+          streamSources: async function* () {
+            throw new Error('source-pipeline-fixture-limit');
+          },
+        },
+        ports()
+      );
+      expect(result.accepted).toBe(false);
+      if (result.accepted) return;
+      expect(result.nativeAttempt).toMatchObject({
+        rejection: { phase: 'infrastructure', code: 'stream-incomplete' },
+        causeCode: 'source-pipeline-fixture-limit',
+      });
+      expect(
+        result.issues.some((issue) => issue.code === 'GRAPH_COMPOSITION_STREAM_INCOMPLETE')
+      ).toBe(true);
+      expect(result).not.toHaveProperty('graph');
+    } finally {
+      if (previous === undefined) delete process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL;
+      else process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL = previous;
+    }
+  });
   it('matches the TypeScript content and fact digests for a small graph', async () => {
     const request: GraphCompositionRequest = {
       ontology,
@@ -906,10 +1007,78 @@ describe('native partition session', () => {
       if (!reference.accepted) return;
       expect(incremental.parsedFacts).toBe(1);
       expect(incremental.affectedFacts).toBe(1);
+      const work = JSON.parse(readFileSync(`${session.residentPackedPath()}.work`, 'utf8')) as {
+        visitedFacts: number;
+        digestNodes: number;
+        parsedFacts: number;
+      };
+      expect(work.parsedFacts).toBe(1);
+      expect(work.visitedFacts).toBe(1);
+      expect(work.digestNodes).toBeLessThan(2);
       expect(incremental.factDigest).toBe(reference.value.receipt.factSetDigest.value);
       expect(incremental.contentDigest).toBe(reference.value.receipt.contentDigest.value);
       closeNativeGraphSnapshot(first.snapshotId);
       closeNativeGraphSnapshot(incremental.snapshotId);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('replays three finalized builds after the native process is killed', async () => {
+    const sourceA = source([fact('fact:a1', 'module:a')], 'build-a');
+    const sourceB = source([fact('fact:b1', 'module:b')], 'build-b');
+    const sourceC = source([fact('fact:c1', 'module:c')], 'build-c');
+    const requestA: GraphCompositionRequest = {
+      ontology,
+      sources: [sourceA],
+      policy: GRAPH_STANDARD_COMPOSITION_POLICY,
+    };
+    const requestAB: GraphCompositionRequest = {
+      ontology,
+      sources: [sourceA, sourceB],
+      policy: GRAPH_STANDARD_COMPOSITION_POLICY,
+    };
+    const requestABC: GraphCompositionRequest = {
+      ontology,
+      sources: [sourceA, sourceB, sourceC],
+      policy: GRAPH_STANDARD_COMPOSITION_POLICY,
+    };
+    const referenceA = await composeGraph(requestA, ports());
+    const referenceAB = await composeGraph(requestAB, ports());
+    const referenceABC = await composeGraph(requestABC, ports());
+    const session = await NativePartitionSession.open(requestA, '2026-09-22T00:00:00.000Z');
+    try {
+      await session.beginBuild();
+      await session.upsert('a', sourceA.batch.facts, semanticFactCanonical);
+      const first = await session.commit(requestA);
+      expect(referenceA.accepted).toBe(true);
+      if (!referenceA.accepted) return;
+      expect(first.factDigest).toBe(referenceA.value.receipt.factSetDigest.value);
+
+      await session.beginBuild();
+      await session.upsert('b', sourceB.batch.facts, semanticFactCanonical);
+      const second = await session.commit(requestAB);
+      expect(referenceAB.accepted).toBe(true);
+      if (!referenceAB.accepted) return;
+      expect(second.factDigest).toBe(referenceAB.value.receipt.factSetDigest.value);
+
+      await session.beginBuild();
+      await session.upsert('c', sourceC.batch.facts, semanticFactCanonical);
+      const thirdBeforeRestart = await session.commit(requestABC);
+      expect(referenceABC.accepted).toBe(true);
+      if (!referenceABC.accepted) return;
+      expect(thirdBeforeRestart.factDigest).toBe(referenceABC.value.receipt.factSetDigest.value);
+
+      await session.restartFromDurableJournal();
+      await session.beginBuild();
+      const thirdAfterRestart = await session.commit(requestABC);
+      expect(thirdAfterRestart.factDigest).toBe(referenceABC.value.receipt.factSetDigest.value);
+      expect(thirdAfterRestart.recomputed).toBe(false);
+
+      closeNativeGraphSnapshot(first.snapshotId);
+      closeNativeGraphSnapshot(second.snapshotId);
+      closeNativeGraphSnapshot(thirdBeforeRestart.snapshotId);
+      closeNativeGraphSnapshot(thirdAfterRestart.snapshotId);
     } finally {
       await session.close();
     }
@@ -987,9 +1156,92 @@ describe('native partition session', () => {
       cursor = page.cursor;
       exhausted = page.exhausted;
     } while (!exhausted);
+    const graphQuery = await session.query('graphQuery', {
+      pageSize: 1,
+      extra: JSON.stringify({
+        kind: 'path',
+        subject: 'file:src/a.ts',
+        target: 'module:c',
+        direction: 'outgoing',
+        relations: ['imports'],
+        minimumProof: 'supported',
+        includeDisputed: false,
+        budget: { maxDepth: 4, maxNodes: 16, maxEdges: 16 },
+        page: { offset: 0, size: 100 },
+      }),
+    });
     await session.close();
     expect(targets).toEqual(['module:b', 'module:c', 'module:b']);
+    expect(graphQuery.exhausted).toBe(true);
+    expect(graphQuery.records).toHaveLength(1);
+    const paths = (graphQuery.records[0] as { paths: { nodes: string[]; edges: string[] }[] })
+      .paths;
+    expect(paths).toHaveLength(1);
+    expect(paths[0]?.nodes).toEqual(['file:src/a.ts', 'module:b', 'module:c']);
+    expect(paths[0]?.edges).toHaveLength(2);
+    expect(new Set(paths[0]?.edges).size).toBe(2);
     closeNativeGraphSnapshot(native.value.snapshot.snapshotId);
+  });
+
+  it('routes a Rust-materialized graph query through its exact resident snapshot', async () => {
+    const chain = (id: string, subject: string, target: string): GraphWorkspaceFact => ({
+      ...fact(id, target),
+      subject: entity(subject, subject.startsWith('module:') ? 'module' : 'file'),
+    });
+    const request: GraphCompositionRequest = {
+      ontology,
+      sources: [
+        source([
+          chain('fact:resident-ab', 'file:src/a.ts', 'module:b'),
+          chain('fact:resident-bc', 'module:b', 'module:c'),
+        ]),
+      ],
+      policy: GRAPH_STANDARD_COMPOSITION_POLICY,
+    };
+    const previousKernel = process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL;
+    const previousCompat = process.env.WORKSPAI_GRAPH_COMPOSE_COMPAT;
+    process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL = '1';
+    process.env.WORKSPAI_GRAPH_COMPOSE_COMPAT = '1';
+    let native: Awaited<ReturnType<typeof composeGraph>>;
+    try {
+      native = await composeGraph(request, ports());
+    } finally {
+      if (previousKernel === undefined) delete process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL;
+      else process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL = previousKernel;
+      if (previousCompat === undefined) delete process.env.WORKSPAI_GRAPH_COMPOSE_COMPAT;
+      else process.env.WORKSPAI_GRAPH_COMPOSE_COMPAT = previousCompat;
+    }
+    expect(native.accepted).toBe(true);
+    if (!native.accepted || native.value.representation !== 'materialized') return;
+    const snapshot = native.value.snapshot;
+    expect(snapshot).toBeDefined();
+    if (!snapshot) return;
+    expect(nativeQuerySnapshotForGraph(native.value.graph)).toBe(snapshot);
+    expect(Object.isFrozen(native.value.graph)).toBe(true);
+    expect(Object.isFrozen(native.value.graph.nodes)).toBe(true);
+    expect(Object.isFrozen(native.value.graph.edges)).toBe(true);
+    const query = {
+      contract: GRAPH_QUERY_CONTRACT,
+      kind: 'path' as const,
+      subject: 'file:src/a.ts',
+      target: 'module:c',
+      direction: 'outgoing' as const,
+      relations: ['imports'],
+      minimumProof: 'supported' as const,
+      includeDisputed: false,
+      budget: { maxDepth: 4, maxNodes: 16, maxEdges: 16, maxEvidence: 50 },
+      page: { size: 100 },
+    };
+    const reference = await queryGraphOracle(
+      structuredClone(native.value.graph),
+      query,
+      ports().digest
+    );
+    const resident = await queryGraph(native.value.graph, query, ports().digest, {
+      requireNativeTraversal: true,
+    });
+    expect(resident).toEqual(reference);
+    await disposeNativeGraphSnapshot(snapshot.snapshotId);
   });
 
   it('does not cross a filtered relation while traversing', async () => {
@@ -1041,8 +1293,28 @@ describe('native partition session', () => {
       pageSize: 16,
       extra: 'file:src/a.ts\n3\nimports\nout',
     });
+    const relationFiltered = await session.query('graphQuery', {
+      pageSize: 1,
+      extra: JSON.stringify({
+        kind: 'path',
+        subject: 'file:src/a.ts',
+        target: 'module:b',
+        direction: 'outgoing',
+        relations: ['references'],
+        minimumProof: 'supported',
+        includeDisputed: false,
+        budget: { maxDepth: 2, maxNodes: 16, maxEdges: 16 },
+        page: { offset: 0, size: 20 },
+      }),
+    });
     await session.close();
     expect((page.records as { to: string }[]).map((record) => record.to)).toEqual(['module:d']);
+    expect(relationFiltered.records).toHaveLength(1);
+    expect(
+      (relationFiltered.records[0] as { paths: { nodes: string[]; edges: string[] }[] }).paths.map(
+        (path) => path.nodes
+      )
+    ).toEqual([['file:src/a.ts', 'module:b']]);
     closeNativeGraphSnapshot(native.value.snapshot.snapshotId);
   });
 
@@ -1337,8 +1609,8 @@ describe('native partition session', () => {
         const observation = residentSessionObservation(widened);
         if (!changed.accepted) throw new Error(`${name}:${JSON.stringify(changed.issues)}`);
         expect(changed.accepted, name).toBe(true);
-        expect(observation?.encodedPartitions).toBe(1);
-        expect(observation?.boundaryBytes).toBeGreaterThan(0);
+        expect(observation?.encodedPartitions, name).toBe(1);
+        expect(observation?.boundaryBytes, name).toBeGreaterThan(0);
       }
       const built = source([current], provider);
       const previousRequest = requestFor(current);
@@ -1510,13 +1782,14 @@ describe('native partition session', () => {
         writeFileSync(
           join(directory, 'session.json'),
           JSON.stringify({
-            schema: 'workspai.graph.replay-session.v1',
+            schema: 'workspai.graph.replay-session.v2',
             sessionId: 'ab'.repeat(16),
             pid: 999999,
             startedAt: index,
             startTicks: '1',
             nonce: 'n',
             status: 'open',
+            portableIdentifierCodec: portableIdentifierCodecBinding(),
           })
         );
       }
@@ -1525,13 +1798,14 @@ describe('native partition session', () => {
       writeFileSync(
         join(live, 'session.json'),
         JSON.stringify({
-          schema: 'workspai.graph.replay-session.v1',
+          schema: 'workspai.graph.replay-session.v2',
           sessionId: 'cd'.repeat(16),
           pid: process.pid,
           startedAt: 0,
           startTicks: '',
           nonce: 'live',
           status: 'open',
+          portableIdentifierCodec: portableIdentifierCodecBinding(),
         })
       );
       expect(reapAbandonedJournals(root)).toBe(1);
@@ -1659,12 +1933,15 @@ describe('native partition session', () => {
     try {
       const firstRequest = build(firstClock);
       const first = await composeGraph(firstRequest, ports(firstClock));
-      const opened = residentSessionObservation(firstRequest);
       expect(first.accepted).toBe(true);
+      if (!first.accepted) return;
+      expect(first.timings?.ownedTypescriptFacts).toBe(0);
+      expect(first.timings?.ownedFallbackReason ?? '').toBe('');
+      const opened = residentSessionObservation(firstRequest);
       expect(opened?.encodedPartitionIds).toEqual([
-        'file-clock@1:src/a.ts',
-        'file-clock@1:src/b.ts',
-        'file-clock@1:synthetic:receipt',
+        encodeGraphPartitionIdentity('file-clock', '1', ['src/a.ts']),
+        encodeGraphPartitionIdentity('file-clock', '1', ['src/b.ts']),
+        encodeGraphPartitionIdentity('file-clock', '1', ['synthetic:receipt']),
       ]);
       const secondRequest = build(secondClock);
       const second = await composeGraph(secondRequest, ports(secondClock));
@@ -1690,7 +1967,9 @@ describe('native partition session', () => {
       const third = await composeGraph(thirdRequest, ports(secondClock));
       const edited = residentSessionObservation(thirdRequest);
       expect(third.accepted).toBe(true);
-      expect(edited?.encodedPartitionIds).toEqual(['file-clock@1:src/b.ts']);
+      expect(edited?.encodedPartitionIds).toEqual([
+        encodeGraphPartitionIdentity('file-clock', '1', ['src/b.ts']),
+      ]);
       expect(edited?.boundaryBytes).toBeGreaterThan(0);
     } finally {
       if (previous === undefined) delete process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL;

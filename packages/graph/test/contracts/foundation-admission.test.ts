@@ -7,6 +7,7 @@ import {
   GRAPH_PROVIDER_MANIFEST_CONTRACT,
   defineGraphProviderManifest,
   type GraphFactBatch,
+  type GraphProviderManifest,
 } from '../../src/contracts/index.js';
 import {
   admitGraphProviderOutput,
@@ -15,6 +16,7 @@ import {
   validateGraphProviderDetectionResult,
   validateGraphProviderManifest,
 } from '../../src/conformance/index.js';
+import { encodeCompactFactBatch } from '../../src/application/compact-fact-ir.js';
 
 const digest = Object.freeze({ algorithm: 'sha256', value: 'a'.repeat(64) });
 const scope = Object.freeze({
@@ -179,6 +181,26 @@ describe('Graph G1 foundation admission', () => {
     expect(admitGraphProviderOutput(manifest, batch)).toMatchObject({ accepted: false });
   });
 
+  it('re-validates nested manifest fields on the same object identity', () => {
+    const live = structuredClone(manifest) as GraphProviderManifest & {
+      permissions: { credentials: string };
+      limits: { maxFacts: number };
+    };
+    expect(admitGraphProviderOutput(live, validBatch())).toMatchObject({ accepted: true });
+    live.permissions.credentials = 'allow';
+    live.limits.maxFacts = -1;
+    const rejected = admitGraphProviderOutput(live, validBatch());
+    expect(rejected.accepted).toBe(false);
+    if (!rejected.accepted) {
+      expect(rejected.issues.map((issue) => issue.code)).toEqual(
+        expect.arrayContaining([
+          'GRAPH_PROVIDER_CREDENTIAL_POLICY_INVALID',
+          'GRAPH_PROVIDER_LIMITS_INVALID',
+        ])
+      );
+    }
+  });
+
   it.each([
     [
       'absolute POSIX evidence path',
@@ -300,6 +322,84 @@ describe('Graph G1 foundation admission', () => {
           'GRAPH_PROVIDER_CREDENTIAL_POLICY_INVALID',
           'GRAPH_PROVIDER_LIMITS_INVALID',
         ])
+      );
+    }
+  });
+
+  it('enforces maxFacts against nativeCompactBatch.factCount', () => {
+    const sourceFileManifest = defineGraphProviderManifest({
+      ...manifest,
+      id: 'fixture.source-file',
+      capabilities: {
+        ...manifest.capabilities,
+        factFamilies: ['source.file'],
+        relationKinds: ['contains'],
+        entityKinds: ['repository', 'file'],
+        allowedClaims: ['observed'],
+      },
+      limits: { maxDurationMs: 1_000, maxFacts: 1 },
+    });
+    const factA = {
+      ...validBatch().facts[0]!,
+      factId: 'fact:source-file:a',
+      factType: 'source.file' as const,
+      predicate: 'contains' as const,
+      subject: {
+        id: 'entity:fixture:repo',
+        identityScheme: GRAPH_IDENTITY_SCHEME,
+        kind: 'repository' as const,
+        scope,
+      },
+      object: {
+        id: 'entity:fixture:file-a',
+        identityScheme: GRAPH_IDENTITY_SCHEME,
+        kind: 'file' as const,
+        scope,
+      },
+      derivation: 'observed' as const,
+      authority: 'observed' as const,
+      confidence: 1,
+      provenance: { id: sourceFileManifest.id, version: sourceFileManifest.version },
+    };
+    const factB = {
+      ...factA,
+      factId: 'fact:source-file:b',
+      object: {
+        id: 'entity:fixture:file-b',
+        identityScheme: GRAPH_IDENTITY_SCHEME,
+        kind: 'file' as const,
+        scope,
+      },
+    };
+    const encoded = encodeCompactFactBatch([factA, factB]);
+    expect(encoded).toBeDefined();
+    expect(encoded!.count).toBe(2);
+    const batch = {
+      ...validBatch(),
+      provider: { id: sourceFileManifest.id, version: sourceFileManifest.version },
+      facts: [],
+      nativeCompactBatch: {
+        factCount: encoded!.count,
+        factIds: [factA.factId, factB.factId],
+        bytes: encoded!.bytes,
+      },
+      processing: [
+        {
+          input: { locator: 'src/consumer.ts', digest },
+          provider: { id: sourceFileManifest.id, version: sourceFileManifest.version },
+          stage: { id: 'fixture', version: sourceFileManifest.version },
+          outcome: 'processed' as const,
+          outputDigest: digest,
+          diagnostics: [],
+        },
+      ],
+      coverage: [{ dimension: 'source-files', observed: 2, expected: 2 }],
+    };
+    const admitted = admitGraphProviderOutput(sourceFileManifest, batch);
+    expect(admitted.accepted).toBe(false);
+    if (!admitted.accepted) {
+      expect(admitted.issues.map((issue) => issue.code)).toContain(
+        'GRAPH_FACT_BATCH_LIMIT_EXCEEDED'
       );
     }
   });

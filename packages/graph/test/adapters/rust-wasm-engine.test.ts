@@ -122,7 +122,7 @@ describe('bundled Rust WASM Graph native port', () => {
       userToolchain: 'not-required',
       maxNodes: 1_000_000,
       maxEdges: 5_000_000,
-      maxMemoryBytes: 268_435_456,
+      maxMemoryBytes: 805_306_368,
     });
     expect(port.artifactDigest).toEqual({
       algorithm: 'sha256',
@@ -130,7 +130,7 @@ describe('bundled Rust WASM Graph native port', () => {
     });
   });
 
-  it('does not export or own Graph locator identity', async () => {
+  it('exports only explicit batch identity and module locator boundaries', async () => {
     const bytes = await readFile(engineUrl);
     const wasm = (
       globalThis as unknown as {
@@ -143,7 +143,14 @@ describe('bundled Rust WASM Graph native port', () => {
       }
     ).WebAssembly;
     const exported = wasm.Module.exports(new wasm.Module(bytes)).map((item) => item.name);
-    expect(exported.some((name) => /identity|locator|uri|decode/iu.test(name))).toBe(false);
+    expect(exported.filter((name) => /identity|locator|uri|decode/iu.test(name)).sort()).toEqual(
+      [
+        'graph_engine_resolve_identity_batch',
+        'graph_engine_resolve_module_locators_batch',
+        'graph_engine_structural_last_consumer_bytes_decoded',
+        'graph_engine_structural_last_lexical_bytes_decoded',
+      ].sort()
+    );
     expect(exported).toEqual(
       expect.arrayContaining([
         'memory',

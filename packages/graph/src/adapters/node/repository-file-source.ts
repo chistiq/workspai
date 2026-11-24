@@ -21,6 +21,15 @@ import {
   MAX_INVENTORY_MEMBERSHIP_LOCATORS,
   inventoryMembershipLocatorBytes,
 } from '../../application/inventory-membership.js';
+import {
+  fingerprintFromStats,
+  inventoryPolicyBoundFromRequest,
+  locatorFingerprintsEqual,
+  mergedInputsSatisfyInventoryBudgets,
+  sessionInventoryMembershipUnchanged,
+  sessionInventoryReuseEligible,
+  type GraphInventoryLocatorFingerprint,
+} from '../../application/session-inventory-reuse.js';
 import { normalizePortableLocator } from '../../domain/content-state-merkle.js';
 import { graphInputMediaType } from '../../domain/input-media-type.js';
 import {
@@ -203,6 +212,7 @@ function finishInventory(input: {
   readonly inventoryMs?: number;
   readonly enumeratedFiles?: number;
   readonly hashedFiles?: number;
+  readonly locatorFingerprints?: GraphFileInventoryResult['locatorFingerprints'];
 }): GraphFileInventoryResult {
   const omissionCodes = [
     ...input.unknownZones.map((zone) => zone.code),
@@ -238,14 +248,37 @@ function finishInventory(input: {
     ...(input.inventoryMs !== undefined ? { inventoryMs: input.inventoryMs } : {}),
     ...(input.enumeratedFiles !== undefined ? { enumeratedFiles: input.enumeratedFiles } : {}),
     ...(input.hashedFiles !== undefined ? { hashedFiles: input.hashedFiles } : {}),
+    ...(input.locatorFingerprints ? { locatorFingerprints: input.locatorFingerprints } : {}),
   };
+}
+
+/** Completeness from inventory surface (zones/subtrees/probe diagnostics), not reuse bookkeeping. */
+function inventorySurfaceIsPartial(surface: {
+  readonly unknownZones: readonly GraphUnknownZone[];
+  readonly unsupportedZones: readonly GraphUnsupportedZone[];
+  readonly diagnostics: readonly GraphDiagnostic[];
+  readonly omittedSubtrees?: readonly GraphOmittedSubtree[];
+}): boolean {
+  const codes = [
+    ...surface.unknownZones.map((zone) => zone.code),
+    ...surface.unsupportedZones.map((zone) => zone.code),
+    ...surface.diagnostics.map((diagnostic) => diagnostic.code),
+  ];
+  return (
+    inventoryCodesPreventCompleteness(codes) ||
+    omittedSubtreesPreventCompleteness(surface.omittedSubtrees ?? [])
+  );
 }
 
 async function readStableFile(
   file: string,
   maxBytes: number,
   signal?: AbortSignal
-): Promise<{ bytes: Uint8Array; size: number }> {
+): Promise<{
+  bytes: Uint8Array;
+  size: number;
+  fingerprint: GraphInventoryLocatorFingerprint;
+}> {
   if (signal?.aborted) throw new Error('Repository read was cancelled.');
   const handle = await fs.open(file, 'r');
   try {
@@ -259,11 +292,19 @@ async function readStableFile(
       signal?.aborted ||
       before.size !== after.size ||
       before.mtimeMs !== after.mtimeMs ||
+      before.ctimeMs !== after.ctimeMs ||
+      before.ino !== after.ino ||
+      before.dev !== after.dev ||
+      before.mode !== after.mode ||
       bytes.byteLength !== before.size
     ) {
       throw new Error('Repository input changed while it was being read.');
     }
-    return { bytes: new Uint8Array(bytes), size: before.size };
+    return {
+      bytes: new Uint8Array(bytes),
+      size: before.size,
+      fingerprint: fingerprintFromStats(before),
+    };
   } finally {
     await handle.close();
   }
@@ -285,459 +326,633 @@ export function createNodeGraphFileSource(
   options: { readonly hashedContent?: HashedContentCache } = {}
 ): GraphFileSourcePort {
   const hashedContent = options.hashedContent ?? createHashedContentCache();
-  return {
-    async inventory(request: GraphFileInventoryRequest): Promise<GraphFileInventoryResult> {
-      const inventoryStartedAt = performance.now();
-      const diagnostics: GraphDiagnostic[] = [];
-      const unknownZones: GraphUnknownZone[] = [];
-      const unsupportedZones: GraphUnsupportedZone[] = [];
-      const omittedSubtrees: GraphOmittedSubtree[] = [];
-      const inputs: GraphProviderInput[] = [];
-      let omittedFiles = 0;
-      let omittedBytes = 0;
-      let totalBytes = 0;
-      const complete = (input: Parameters<typeof finishInventory>[0]): GraphFileInventoryResult =>
-        finishInventory({
-          ...input,
-          inventoryMs: Math.max(0, Math.round(performance.now() - inventoryStartedAt)),
-          enumeratedFiles: (input.membershipLocators ?? []).length,
-          hashedFiles: input.inputs.length,
-        });
-      try {
-        const rootStat = await fs.lstat(request.root);
-        if (rootStat.isSymbolicLink()) {
-          const realRoot = await fs.realpath(request.root);
-          const realStat = await fs.stat(realRoot);
-          if (!realStat.isDirectory()) {
-            throw new Error('Repository root must resolve to a directory.');
-          }
-        } else if (!rootStat.isDirectory()) {
-          throw new Error('Repository root must be a real directory, not a symbolic link.');
+  const inventoryImpl = async (
+    request: GraphFileInventoryRequest
+  ): Promise<GraphFileInventoryResult> => {
+    const inventoryStartedAt = performance.now();
+    const diagnostics: GraphDiagnostic[] = [];
+    const unknownZones: GraphUnknownZone[] = [];
+    const unsupportedZones: GraphUnsupportedZone[] = [];
+    const omittedSubtrees: GraphOmittedSubtree[] = [];
+    const inputs: GraphProviderInput[] = [];
+    const locatorFingerprints: Record<string, GraphInventoryLocatorFingerprint> = {};
+    let omittedFiles = 0;
+    let omittedBytes = 0;
+    let totalBytes = 0;
+    const complete = (input: Parameters<typeof finishInventory>[0]): GraphFileInventoryResult =>
+      finishInventory({
+        ...input,
+        inventoryMs: Math.max(0, Math.round(performance.now() - inventoryStartedAt)),
+        enumeratedFiles: (input.membershipLocators ?? []).length,
+        hashedFiles: input.inputs.length,
+      });
+    try {
+      const rootStat = await fs.lstat(request.root);
+      if (rootStat.isSymbolicLink()) {
+        const realRoot = await fs.realpath(request.root);
+        const realStat = await fs.stat(realRoot);
+        if (!realStat.isDirectory()) {
+          throw new Error('Repository root must resolve to a directory.');
         }
-        const root = await fs.realpath(request.root);
-        const excluded = new Set(request.excludedDirectories.map((name) => name.normalize('NFC')));
-        const onlyLocators =
-          request.onlyLocators === undefined
-            ? undefined
-            : new Set(request.onlyLocators.map((locator) => normalizePortableLocator(locator)));
-        const knownLocators =
-          request.knownLocators === undefined
-            ? undefined
-            : new Set(request.knownLocators.map((locator) => normalizePortableLocator(locator)));
-        const membershipLocators: string[] = [];
-        let membershipBytes = 0;
-        let membershipTruncated = false;
-        let budgetExhausted = false;
-        const recordMembership = (locator: string): boolean => {
-          if (membershipTruncated) return false;
-          const nextBytes = membershipBytes + inventoryMembershipLocatorBytes(locator);
-          if (
-            membershipLocators.length >= MAX_INVENTORY_MEMBERSHIP_LOCATORS ||
-            nextBytes > MAX_INVENTORY_MEMBERSHIP_BYTES
-          ) {
-            membershipTruncated = true;
-            budgetExhausted = true;
-            return false;
+      } else if (!rootStat.isDirectory()) {
+        throw new Error('Repository root must be a real directory, not a symbolic link.');
+      }
+      const root = await fs.realpath(request.root);
+      const excluded = new Set(request.excludedDirectories.map((name) => name.normalize('NFC')));
+      const onlyLocators =
+        request.onlyLocators === undefined
+          ? undefined
+          : new Set(request.onlyLocators.map((locator) => normalizePortableLocator(locator)));
+      const knownLocators =
+        request.knownLocators === undefined
+          ? undefined
+          : new Set(request.knownLocators.map((locator) => normalizePortableLocator(locator)));
+      const membershipLocators: string[] = [];
+      let membershipBytes = 0;
+      let membershipTruncated = false;
+      let budgetExhausted = false;
+      const recordMembership = (locator: string): boolean => {
+        if (membershipTruncated) return false;
+        const nextBytes = membershipBytes + inventoryMembershipLocatorBytes(locator);
+        if (
+          membershipLocators.length >= MAX_INVENTORY_MEMBERSHIP_LOCATORS ||
+          nextBytes > MAX_INVENTORY_MEMBERSHIP_BYTES
+        ) {
+          membershipTruncated = true;
+          budgetExhausted = true;
+          return false;
+        }
+        membershipLocators.push(locator);
+        membershipBytes = nextBytes;
+        return true;
+      };
+      const shouldHash = (locator: string): boolean => {
+        if (!onlyLocators) return true;
+        if (onlyLocators.has(locator)) return true;
+        return Boolean(knownLocators && !knownLocators.has(locator));
+      };
+      const pending = [{ directory: root, depth: 0 }];
+      const omittedSubtreeKeys = new Set<string>();
+      const pushSubtree = (subtree: GraphOmittedSubtree): void => {
+        const key = omittedSubtreeComparisonToken(subtree);
+        if (omittedSubtreeKeys.has(key)) return;
+        omittedSubtreeKeys.add(key);
+        omittedSubtrees.push(subtree);
+      };
+      const drainUnvisited = (): void => {
+        while (pending.length > 0) {
+          const leftover = pending.pop();
+          if (!leftover) continue;
+          const locator = directoryLocator(root, leftover.directory);
+          pushSubtree(
+            recordOmittedSubtree({
+              locator,
+              directoryName: path.posix.basename(locator),
+              request,
+              evidenceKind: 'resource-budget',
+              code: 'graph.repository-budget-truncated',
+              class: 'resource-bounded',
+              reason:
+                'Repository inventory stopped at the admitted file or byte budget and did not enumerate this subtree.',
+              enumeration: 'not-enumerated',
+              enumeratedEntryCount: 0,
+            })
+          );
+        }
+      };
+      while (pending.length > 0 && !budgetExhausted) {
+        if (request.signal?.aborted) {
+          return complete({
+            statusHint: 'cancelled',
+            inputs,
+            diagnostics,
+            omittedFiles,
+            omittedBytes,
+            omittedSubtrees,
+            unknownZones,
+            unsupportedZones,
+            membershipLocators,
+            membershipTruncated,
+          });
+        }
+        const current = pending.pop();
+        if (!current) continue;
+        const entries = [];
+        let listingTruncated = false;
+        for await (const entry of await fs.opendir(current.directory)) {
+          if (entries.length >= request.maxDirectoryEntries) {
+            listingTruncated = true;
+            break;
           }
-          membershipLocators.push(locator);
-          membershipBytes = nextBytes;
-          return true;
-        };
-        const shouldHash = (locator: string): boolean => {
-          if (!onlyLocators) return true;
-          if (onlyLocators.has(locator)) return true;
-          return Boolean(knownLocators && !knownLocators.has(locator));
-        };
-        const pending = [{ directory: root, depth: 0 }];
-        const omittedSubtreeKeys = new Set<string>();
-        const pushSubtree = (subtree: GraphOmittedSubtree): void => {
-          const key = omittedSubtreeComparisonToken(subtree);
-          if (omittedSubtreeKeys.has(key)) return;
-          omittedSubtreeKeys.add(key);
-          omittedSubtrees.push(subtree);
-        };
-        const drainUnvisited = (): void => {
-          while (pending.length > 0) {
-            const leftover = pending.pop();
-            if (!leftover) continue;
-            const locator = directoryLocator(root, leftover.directory);
-            pushSubtree(
-              recordOmittedSubtree({
-                locator,
-                directoryName: path.posix.basename(locator),
-                request,
-                evidenceKind: 'resource-budget',
-                code: 'graph.repository-budget-truncated',
-                class: 'resource-bounded',
-                reason:
-                  'Repository inventory stopped at the admitted file or byte budget and did not enumerate this subtree.',
-                enumeration: 'not-enumerated',
-                enumeratedEntryCount: 0,
-              })
-            );
-          }
-        };
-        while (pending.length > 0 && !budgetExhausted) {
-          if (request.signal?.aborted) {
-            return complete({
-              statusHint: 'cancelled',
-              inputs,
-              diagnostics,
-              omittedFiles,
-              omittedBytes,
-              omittedSubtrees,
-              unknownZones,
-              unsupportedZones,
-              membershipLocators,
-              membershipTruncated,
+          entries.push(entry);
+        }
+        entries.sort((left, right) => comparePortableInventoryNames(left.name, right.name));
+        const colliding = collidingNfcNames(entries.map((entry) => entry.name));
+        let processedEntries = 0;
+        for (const entry of entries) {
+          if (budgetExhausted) break;
+          processedEntries += 1;
+          const target = path.join(current.directory, entry.name);
+          const locator = portableLocator(root, target);
+          if (!locator) {
+            diagnostics.push({
+              code: 'GRAPH_FILE_LOCATOR_REJECTED',
+              severity: 'warning',
+              path: '/inventory',
+              message: 'A repository entry could not be represented as a portable locator.',
             });
+            omittedFiles += 1;
+            continue;
           }
-          const current = pending.pop();
-          if (!current) continue;
-          const entries = [];
-          let listingTruncated = false;
-          for await (const entry of await fs.opendir(current.directory)) {
-            if (entries.length >= request.maxDirectoryEntries) {
-              listingTruncated = true;
-              break;
-            }
-            entries.push(entry);
+          if (colliding.has(entry.name)) {
+            omittedFiles += 1;
+            unknownZones.push({
+              code: 'graph.unicode-locator-collision',
+              scope: locator,
+              reason:
+                'NFC-equivalent filenames in one directory cannot share a portable content locator.',
+            });
+            continue;
           }
-          entries.sort((left, right) => comparePortableInventoryNames(left.name, right.name));
-          const colliding = collidingNfcNames(entries.map((entry) => entry.name));
-          let processedEntries = 0;
-          for (const entry of entries) {
-            if (budgetExhausted) break;
-            processedEntries += 1;
-            const target = path.join(current.directory, entry.name);
-            const locator = portableLocator(root, target);
-            if (!locator) {
-              diagnostics.push({
-                code: 'GRAPH_FILE_LOCATOR_REJECTED',
-                severity: 'warning',
-                path: '/inventory',
-                message: 'A repository entry could not be represented as a portable locator.',
-              });
-              omittedFiles += 1;
-              continue;
-            }
-            if (colliding.has(entry.name)) {
-              omittedFiles += 1;
-              unknownZones.push({
-                code: 'graph.unicode-locator-collision',
-                scope: locator,
+          if (
+            current.directory === root &&
+            entry.name.normalize('NFC') === '.git' &&
+            !entry.isDirectory()
+          ) {
+            const metadata = await fs.lstat(target);
+            omittedFiles += 1;
+            omittedBytes += metadata.isFile() ? metadata.size : 0;
+            unsupportedZones.push({
+              code: 'graph.git-indirection-unsupported',
+              scope: 'repository',
+              reason:
+                'Git worktree indirection is excluded because its metadata may cross the repository boundary.',
+            });
+            continue;
+          }
+          if (entry.isDirectory()) {
+            if (excluded.has(entry.name.normalize('NFC'))) {
+              const skip = classifyInventoryWalkSkip(entry.name) ?? {
+                class: 'policy-excluded' as const,
+                evidenceKind: 'host-inventory-exclusion' as const,
+                code: excludedDirectoryOmissionCode(entry.name),
+              };
+              const subtree = recordOmittedSubtree({
+                locator,
+                directoryName: entry.name,
+                request,
+                evidenceKind: skip.evidenceKind,
+                code: skip.code,
+                class: skip.class,
                 reason:
-                  'NFC-equivalent filenames in one directory cannot share a portable content locator.',
+                  skip.evidenceKind === 'universal-vcs-metadata'
+                    ? 'VCS metadata is a universal inventory safety boundary and was not enumerated.'
+                    : skip.evidenceKind === 'host-inventory-exclusion'
+                      ? 'Directory was excluded by host-supplied inventory policy without enumerating its contents.'
+                      : 'A high-confidence dependency or environment store was excluded without enumerating its contents.',
               });
-              continue;
-            }
-            if (
-              current.directory === root &&
-              entry.name.normalize('NFC') === '.git' &&
-              !entry.isDirectory()
-            ) {
-              const metadata = await fs.lstat(target);
-              omittedFiles += 1;
-              omittedBytes += metadata.isFile() ? metadata.size : 0;
-              unsupportedZones.push({
-                code: 'graph.git-indirection-unsupported',
-                scope: 'repository',
-                reason:
-                  'Git worktree indirection is excluded because its metadata may cross the repository boundary.',
-              });
-              continue;
-            }
-            if (entry.isDirectory()) {
-              if (excluded.has(entry.name.normalize('NFC'))) {
-                const skip = classifyInventoryWalkSkip(entry.name) ?? {
-                  class: 'policy-excluded' as const,
-                  evidenceKind: 'host-inventory-exclusion' as const,
-                  code: excludedDirectoryOmissionCode(entry.name),
-                };
-                const subtree = recordOmittedSubtree({
-                  locator,
-                  directoryName: entry.name,
-                  request,
-                  evidenceKind: skip.evidenceKind,
-                  code: skip.code,
-                  class: skip.class,
-                  reason:
-                    skip.evidenceKind === 'universal-vcs-metadata'
-                      ? 'VCS metadata is a universal inventory safety boundary and was not enumerated.'
-                      : skip.evidenceKind === 'host-inventory-exclusion'
-                        ? 'Directory was excluded by host-supplied inventory policy without enumerating its contents.'
-                        : 'A high-confidence dependency or environment store was excluded without enumerating its contents.',
-                });
-                pushSubtree(subtree);
-                unsupportedZones.push(
-                  graphUnsupportedObservation({
-                    code: skip.code,
-                    scope: locator,
-                    reason: subtree.reason,
-                    cause:
-                      skip.class === 'vendored' ? 'generated-or-vendor-policy' : 'inventory-policy',
-                    stage: 'inventory',
-                    provider: 'graph.repository-inventory',
-                    evidence: [
-                      `evidence-kind:${skip.evidenceKind}`,
-                      `policy-digest:${subtree.policyDigest}`,
-                    ],
-                    classificationOrigin: 'structured-producer',
-                  })
-                );
-              } else if (current.depth >= request.maxDepth) {
-                const subtree = recordOmittedSubtree({
-                  locator,
-                  directoryName: entry.name,
-                  request,
-                  evidenceKind: 'resource-budget',
-                  code: 'graph.repository-depth-truncated',
-                  class: 'resource-bounded',
-                  reason:
-                    'Repository traversal stopped at the admitted depth budget and did not enumerate this subtree.',
-                });
-                pushSubtree(subtree);
-                unknownZones.push(
-                  graphUnknownObservation({
-                    code: 'graph.repository-depth-truncated',
-                    scope: locator,
-                    reason: subtree.reason,
-                    cause: 'resource-bound',
-                    stage: 'inventory',
-                    provider: 'graph.repository-inventory',
-                    evidence: [`policy-digest:${subtree.policyDigest}`],
-                    classificationOrigin: 'structured-producer',
-                  })
-                );
-              } else pending.push({ directory: target, depth: current.depth + 1 });
-              continue;
-            }
-            if (entry.isSymbolicLink() || !entry.isFile()) {
-              omittedFiles += 1;
-              unsupportedZones.push({
-                code: entry.isSymbolicLink()
-                  ? 'graph.repository-symlink-unsupported'
-                  : 'graph.repository-special-entry-unsupported',
-                scope: locator,
-                reason: entry.isSymbolicLink()
-                  ? 'Symbolic links are not followed across the repository trust boundary.'
-                  : 'The repository entry is not a regular file or directory and cannot be inventoried safely.',
-              });
-              diagnostics.push({
-                code: 'GRAPH_FILE_SPECIAL_ENTRY_OMITTED',
-                severity: 'info',
-                path: locator,
-                message: 'Symbolic links and special filesystem entries are not inventoried.',
-              });
-              continue;
-            }
-            if (request.sensitiveFiles === 'omit-known' && knownSensitiveFile(entry.name)) {
-              omittedFiles += 1;
+              pushSubtree(subtree);
               unsupportedZones.push(
                 graphUnsupportedObservation({
-                  code: 'graph.sensitive-input-omitted',
+                  code: skip.code,
                   scope: locator,
-                  reason: 'A known sensitive file was excluded by the default repository policy.',
-                  cause: 'inventory-policy',
+                  reason: subtree.reason,
+                  cause:
+                    skip.class === 'vendored' ? 'generated-or-vendor-policy' : 'inventory-policy',
                   stage: 'inventory',
                   provider: 'graph.repository-inventory',
-                  evidence: ['evidence-kind:sensitive-file-policy'],
+                  evidence: [
+                    `evidence-kind:${skip.evidenceKind}`,
+                    `policy-digest:${subtree.policyDigest}`,
+                  ],
                   classificationOrigin: 'structured-producer',
                 })
               );
-              continue;
-            }
-            if (!recordMembership(locator)) {
-              continue;
-            }
-            if (!shouldHash(locator)) {
-              continue;
-            }
-            const stat = await fs.stat(target);
-            if (stat.size > request.maxFileBytes) {
-              omittedFiles += 1;
-              omittedBytes += stat.size;
-              diagnostics.push({
-                code: 'GRAPH_FILE_SIZE_LIMIT_OMITTED',
-                severity: 'warning',
-                path: locator,
-                message: 'Repository input exceeds the per-file inventory budget.',
-              });
-              unknownZones.push({
-                code: 'graph.repository-file-size-truncated',
-                scope: locator,
-                reason:
-                  'File content and semantic relationships are unknown beyond the admitted per-file budget.',
-              });
-              continue;
-            }
-            if (
-              inputs.length >= request.maxFiles ||
-              totalBytes + stat.size > request.maxTotalBytes
-            ) {
-              omittedFiles += 1;
-              omittedBytes += stat.size;
-              budgetExhausted = true;
-              if (!unknownZones.some((zone) => zone.code === 'graph.repository-budget-truncated')) {
-                unknownZones.push({
-                  code: 'graph.repository-budget-truncated',
-                  scope: 'repository',
-                  reason:
-                    'Repository inventory stopped admitting files at the configured file or byte budget.',
-                });
-              }
-              break;
-            }
-            const stable = await readStableFile(target, request.maxFileBytes, request.signal);
-            recordGraphPhase('fileRead', {
-              files: 1,
-              bytes: stable.size,
-              cacheMisses: 1,
-            });
-            const value = hashAndRemember(hashedContent, stable.bytes);
-            inputs.push({
-              locator,
-              mediaType: graphInputMediaType(locator),
-              byteLength: stable.size,
-              digest: { algorithm: 'sha256', value },
-            });
-            totalBytes += stable.size;
-          }
-          const currentLocator = directoryLocator(root, current.directory);
-          if (listingTruncated || (budgetExhausted && processedEntries < entries.length)) {
-            const listingRemainder = listingTruncated && processedEntries >= entries.length;
-            pushSubtree(
-              recordOmittedSubtree({
-                locator: currentLocator,
-                directoryName: path.posix.basename(currentLocator),
+            } else if (current.depth >= request.maxDepth) {
+              const subtree = recordOmittedSubtree({
+                locator,
+                directoryName: entry.name,
                 request,
                 evidenceKind: 'resource-budget',
-                code: listingRemainder
-                  ? 'graph.repository-directory-truncated'
-                  : 'graph.repository-budget-truncated',
+                code: 'graph.repository-depth-truncated',
                 class: 'resource-bounded',
-                reason: listingRemainder
-                  ? 'Directory listing stopped at the admitted entry budget and did not enumerate remaining dirents.'
-                  : 'Directory walk stopped at the admitted file or byte budget and did not enumerate remaining entries.',
-                enumeration: 'partially-enumerated',
-                enumeratedEntryCount: processedEntries,
-              })
-            );
-            if (listingTruncated) {
+                reason:
+                  'Repository traversal stopped at the admitted depth budget and did not enumerate this subtree.',
+              });
+              pushSubtree(subtree);
               unknownZones.push(
                 graphUnknownObservation({
-                  code: 'graph.repository-directory-truncated',
-                  scope: currentLocator,
-                  reason: 'Directory traversal stopped at the admitted entry budget.',
+                  code: 'graph.repository-depth-truncated',
+                  scope: locator,
+                  reason: subtree.reason,
                   cause: 'resource-bound',
                   stage: 'inventory',
                   provider: 'graph.repository-inventory',
+                  evidence: [`policy-digest:${subtree.policyDigest}`],
                   classificationOrigin: 'structured-producer',
                 })
               );
-            }
+            } else pending.push({ directory: target, depth: current.depth + 1 });
+            continue;
           }
-          if (budgetExhausted) drainUnvisited();
-        }
-        const gitDirectory = path.join(root, '.git');
-        try {
-          const gitDirectoryStat = await fs.lstat(gitDirectory);
-          if (gitDirectoryStat.isDirectory() && !gitDirectoryStat.isSymbolicLink()) {
-            const head = path.join(gitDirectory, 'HEAD');
-            const headStat = await fs.lstat(head);
-            if (headStat.isSymbolicLink() || !headStat.isFile()) {
-              unsupportedZones.push({
-                code: 'graph.git-head-special-entry-unsupported',
+          if (entry.isSymbolicLink() || !entry.isFile()) {
+            omittedFiles += 1;
+            unsupportedZones.push({
+              code: entry.isSymbolicLink()
+                ? 'graph.repository-symlink-unsupported'
+                : 'graph.repository-special-entry-unsupported',
+              scope: locator,
+              reason: entry.isSymbolicLink()
+                ? 'Symbolic links are not followed across the repository trust boundary.'
+                : 'The repository entry is not a regular file or directory and cannot be inventoried safely.',
+            });
+            diagnostics.push({
+              code: 'GRAPH_FILE_SPECIAL_ENTRY_OMITTED',
+              severity: 'info',
+              path: locator,
+              message: 'Symbolic links and special filesystem entries are not inventoried.',
+            });
+            continue;
+          }
+          if (request.sensitiveFiles === 'omit-known' && knownSensitiveFile(entry.name)) {
+            omittedFiles += 1;
+            unsupportedZones.push(
+              graphUnsupportedObservation({
+                code: 'graph.sensitive-input-omitted',
+                scope: locator,
+                reason: 'A known sensitive file was excluded by the default repository policy.',
+                cause: 'inventory-policy',
+                stage: 'inventory',
+                provider: 'graph.repository-inventory',
+                evidence: ['evidence-kind:sensitive-file-policy'],
+                classificationOrigin: 'structured-producer',
+              })
+            );
+            continue;
+          }
+          if (!recordMembership(locator)) {
+            continue;
+          }
+          if (!shouldHash(locator)) {
+            continue;
+          }
+          const stat = await fs.stat(target);
+          if (stat.size > request.maxFileBytes) {
+            omittedFiles += 1;
+            omittedBytes += stat.size;
+            diagnostics.push({
+              code: 'GRAPH_FILE_SIZE_LIMIT_OMITTED',
+              severity: 'warning',
+              path: locator,
+              message: 'Repository input exceeds the per-file inventory budget.',
+            });
+            unknownZones.push({
+              code: 'graph.repository-file-size-truncated',
+              scope: locator,
+              reason:
+                'File content and semantic relationships are unknown beyond the admitted per-file budget.',
+            });
+            continue;
+          }
+          if (inputs.length >= request.maxFiles || totalBytes + stat.size > request.maxTotalBytes) {
+            omittedFiles += 1;
+            omittedBytes += stat.size;
+            budgetExhausted = true;
+            if (!unknownZones.some((zone) => zone.code === 'graph.repository-budget-truncated')) {
+              unknownZones.push({
+                code: 'graph.repository-budget-truncated',
                 scope: 'repository',
-                reason: 'Git HEAD must be a real repository-local regular file.',
+                reason:
+                  'Repository inventory stopped admitting files at the configured file or byte budget.',
               });
-            } else if (headStat.size > 4_096) {
+            }
+            break;
+          }
+          const stable = await readStableFile(target, request.maxFileBytes, request.signal);
+          recordGraphPhase('fileRead', {
+            files: 1,
+            bytes: stable.size,
+            cacheMisses: 1,
+          });
+          const value = hashAndRemember(hashedContent, stable.bytes);
+          locatorFingerprints[locator] = stable.fingerprint;
+          inputs.push({
+            locator,
+            mediaType: graphInputMediaType(locator),
+            byteLength: stable.size,
+            digest: { algorithm: 'sha256', value },
+          });
+          totalBytes += stable.size;
+        }
+        const currentLocator = directoryLocator(root, current.directory);
+        if (listingTruncated || (budgetExhausted && processedEntries < entries.length)) {
+          const listingRemainder = listingTruncated && processedEntries >= entries.length;
+          pushSubtree(
+            recordOmittedSubtree({
+              locator: currentLocator,
+              directoryName: path.posix.basename(currentLocator),
+              request,
+              evidenceKind: 'resource-budget',
+              code: listingRemainder
+                ? 'graph.repository-directory-truncated'
+                : 'graph.repository-budget-truncated',
+              class: 'resource-bounded',
+              reason: listingRemainder
+                ? 'Directory listing stopped at the admitted entry budget and did not enumerate remaining dirents.'
+                : 'Directory walk stopped at the admitted file or byte budget and did not enumerate remaining entries.',
+              enumeration: 'partially-enumerated',
+              enumeratedEntryCount: processedEntries,
+            })
+          );
+          if (listingTruncated) {
+            unknownZones.push(
+              graphUnknownObservation({
+                code: 'graph.repository-directory-truncated',
+                scope: currentLocator,
+                reason: 'Directory traversal stopped at the admitted entry budget.',
+                cause: 'resource-bound',
+                stage: 'inventory',
+                provider: 'graph.repository-inventory',
+                classificationOrigin: 'structured-producer',
+              })
+            );
+          }
+        }
+        if (budgetExhausted) drainUnvisited();
+      }
+      const gitDirectory = path.join(root, '.git');
+      try {
+        const gitDirectoryStat = await fs.lstat(gitDirectory);
+        if (gitDirectoryStat.isDirectory() && !gitDirectoryStat.isSymbolicLink()) {
+          const head = path.join(gitDirectory, 'HEAD');
+          const headStat = await fs.lstat(head);
+          if (headStat.isSymbolicLink() || !headStat.isFile()) {
+            unsupportedZones.push({
+              code: 'graph.git-head-special-entry-unsupported',
+              scope: 'repository',
+              reason: 'Git HEAD must be a real repository-local regular file.',
+            });
+          } else if (headStat.size > 4_096) {
+            omittedFiles += 1;
+            omittedBytes += headStat.size;
+            unsupportedZones.push({
+              code: 'graph.git-head-size-unsupported',
+              scope: 'repository',
+              reason: 'Git HEAD exceeds the fixed safe metadata size ceiling.',
+            });
+          } else if (recordMembership('.git/HEAD') && shouldHash('.git/HEAD')) {
+            if (
+              !budgetExhausted &&
+              inputs.length < request.maxFiles &&
+              totalBytes + headStat.size <= request.maxTotalBytes &&
+              headStat.size <= request.maxFileBytes
+            ) {
+              const stable = await readStableFile(head, 4_096, request.signal);
+              recordGraphPhase('fileRead', {
+                files: 1,
+                bytes: stable.size,
+                cacheMisses: 1,
+              });
+              locatorFingerprints['.git/HEAD'] = stable.fingerprint;
+              inputs.push({
+                locator: '.git/HEAD',
+                mediaType: 'text/plain',
+                byteLength: stable.size,
+                digest: {
+                  algorithm: 'sha256',
+                  value: hashAndRemember(hashedContent, stable.bytes),
+                },
+              });
+              totalBytes += stable.size;
+            } else {
               omittedFiles += 1;
               omittedBytes += headStat.size;
-              unsupportedZones.push({
-                code: 'graph.git-head-size-unsupported',
+              unknownZones.push({
+                code: 'graph.git-head-budget-omitted',
                 scope: 'repository',
-                reason: 'Git HEAD exceeds the fixed safe metadata size ceiling.',
+                reason: 'Git HEAD evidence exceeded the admitted repository inventory budget.',
               });
-            } else if (recordMembership('.git/HEAD') && shouldHash('.git/HEAD')) {
-              if (
-                !budgetExhausted &&
-                inputs.length < request.maxFiles &&
-                totalBytes + headStat.size <= request.maxTotalBytes &&
-                headStat.size <= request.maxFileBytes
-              ) {
-                const stable = await readStableFile(head, 4_096, request.signal);
-                recordGraphPhase('fileRead', {
-                  files: 1,
-                  bytes: stable.size,
-                  cacheMisses: 1,
-                });
-                inputs.push({
-                  locator: '.git/HEAD',
-                  mediaType: 'text/plain',
-                  byteLength: stable.size,
-                  digest: {
-                    algorithm: 'sha256',
-                    value: hashAndRemember(hashedContent, stable.bytes),
-                  },
-                });
-                totalBytes += stable.size;
-              } else {
-                omittedFiles += 1;
-                omittedBytes += headStat.size;
-                unknownZones.push({
-                  code: 'graph.git-head-budget-omitted',
-                  scope: 'repository',
-                  reason: 'Git HEAD evidence exceeded the admitted repository inventory budget.',
-                });
-              }
             }
           }
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-            unsupportedZones.push({
-              code: 'graph.git-head-unavailable',
-              scope: 'repository',
-              reason: 'Git HEAD metadata could not be safely admitted from this repository.',
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          unsupportedZones.push({
+            code: 'graph.git-head-unavailable',
+            scope: 'repository',
+            reason: 'Git HEAD metadata could not be safely admitted from this repository.',
+          });
+        }
+      }
+      inputs.sort((left, right) => left.locator.localeCompare(right.locator));
+      return complete({
+        inputs,
+        diagnostics,
+        omittedFiles,
+        omittedBytes,
+        omittedSubtrees,
+        unknownZones,
+        unsupportedZones,
+        membershipLocators,
+        membershipTruncated,
+        ...(Object.keys(locatorFingerprints).length > 0
+          ? { locatorFingerprints: Object.freeze({ ...locatorFingerprints }) }
+          : {}),
+      });
+    } catch {
+      return complete({
+        statusHint: request.signal?.aborted ? 'cancelled' : 'failed',
+        inputs: [],
+        diagnostics: [
+          {
+            code: request.signal?.aborted
+              ? 'GRAPH_FILE_INVENTORY_CANCELLED'
+              : 'GRAPH_FILE_INVENTORY_FAILED',
+            severity: request.signal?.aborted ? 'info' : 'error',
+            path: '/inventory',
+            message: request.signal?.aborted
+              ? 'Repository inventory was cancelled.'
+              : 'Repository inventory failed at the host filesystem boundary.',
+          },
+        ],
+        omittedFiles,
+        omittedBytes,
+        omittedSubtrees,
+        unknownZones,
+        unsupportedZones,
+        membershipLocators: [],
+      });
+    }
+  };
+
+  return {
+    async inventory(request: GraphFileInventoryRequest): Promise<GraphFileInventoryResult> {
+      const prior = request.sessionInventoryReuse;
+      if (prior && request.onlyLocators === undefined && request.membershipProbe !== true) {
+        let repositoryIdentity = request.root;
+        try {
+          repositoryIdentity = await fs.realpath(request.root);
+        } catch {
+          repositoryIdentity = request.root;
+        }
+        if (sessionInventoryReuseEligible(prior, request, repositoryIdentity)) {
+          const reuseStartedAt = performance.now();
+          const policy = inventoryPolicyBoundFromRequest(request);
+          const probe = await inventoryImpl({
+            ...request,
+            sessionInventoryReuse: undefined,
+            onlyLocators: [],
+            knownLocators: prior.membershipLocators,
+            membershipProbe: true,
+          });
+          if (sessionInventoryMembershipUnchanged(prior.membershipLocators, probe)) {
+            const staleLocators: string[] = [];
+            for (const input of prior.inputs) {
+              const fingerprint = prior.locatorFingerprints[input.locator];
+              if (!fingerprint) {
+                staleLocators.push(input.locator);
+                continue;
+              }
+              try {
+                const target = path.join(repositoryIdentity, input.locator);
+                const stat = await fs.stat(target);
+                if (!locatorFingerprintsEqual(fingerprint, fingerprintFromStats(stat))) {
+                  staleLocators.push(input.locator);
+                }
+              } catch {
+                staleLocators.push(input.locator);
+              }
+            }
+
+            if (staleLocators.length === 0) {
+              const inventoryMs = Math.max(0, Math.round(performance.now() - reuseStartedAt));
+              // Admitted membership is unchanged, but omitted-surface evidence
+              // (symlinks, sensitive files, zones) is not part of membership —
+              // the current probe remains authoritative for that quality surface.
+              // Status follows probe surface only; the reuse info diagnostic must
+              // not be classified as an omission that forces partial.
+              return finishInventory({
+                statusHint: inventorySurfaceIsPartial(probe) ? 'partial' : 'complete',
+                inputs: [...prior.inputs],
+                diagnostics: [
+                  {
+                    code: 'GRAPH_SESSION_INVENTORY_REUSED',
+                    severity: 'info',
+                    path: '/inventory',
+                    message:
+                      'Repository inventory was reused from the session anchor after membership confirmation.',
+                  },
+                  ...probe.diagnostics,
+                ],
+                omittedFiles: probe.omittedFiles,
+                omittedBytes: probe.omittedBytes,
+                omittedSubtrees: [...(probe.omittedSubtrees ?? [])],
+                unknownZones: [...probe.unknownZones],
+                unsupportedZones: [...probe.unsupportedZones],
+                membershipLocators: probe.membershipLocators,
+                membershipTruncated: probe.membershipTruncated,
+                inventoryMs,
+                enumeratedFiles: probe.enumeratedFiles,
+                hashedFiles: 0,
+                locatorFingerprints: Object.freeze({ ...prior.locatorFingerprints }),
+              });
+            }
+
+            const rehashResult = await inventoryImpl({
+              ...request,
+              sessionInventoryReuse: undefined,
+              onlyLocators: staleLocators,
+              knownLocators: prior.membershipLocators,
+            });
+            if (!sessionInventoryMembershipUnchanged(prior.membershipLocators, rehashResult)) {
+              return inventoryImpl({ ...request, sessionInventoryReuse: undefined });
+            }
+
+            const byLocator = new Map(prior.inputs.map((input) => [input.locator, input]));
+            for (const locator of staleLocators) {
+              byLocator.delete(locator);
+            }
+            for (const input of rehashResult.inputs) {
+              byLocator.set(input.locator, input);
+            }
+            const mergedInputs = [...byLocator.values()].sort((left, right) =>
+              left.locator.localeCompare(right.locator)
+            );
+            if (!mergedInputsSatisfyInventoryBudgets(mergedInputs, policy)) {
+              return inventoryImpl({ ...request, sessionInventoryReuse: undefined });
+            }
+
+            const fingerprints: Record<string, GraphInventoryLocatorFingerprint> = {
+              ...prior.locatorFingerprints,
+            };
+            for (const locator of staleLocators) {
+              delete fingerprints[locator];
+            }
+            if (rehashResult.locatorFingerprints) {
+              for (const [locator, fingerprint] of Object.entries(
+                rehashResult.locatorFingerprints
+              )) {
+                fingerprints[locator] = fingerprint;
+              }
+            }
+            for (const input of mergedInputs) {
+              if (!fingerprints[input.locator]) {
+                return inventoryImpl({ ...request, sessionInventoryReuse: undefined });
+              }
+            }
+
+            // Stale reread walks the full tree (same as a fresh inventory) while
+            // hashing only stale locators. Its omission/zone/diagnostic surface is
+            // already complete — do not add the membership probe's counts or the
+            // same symlink/sensitive observations will be double-counted.
+            const inventoryMs = Math.max(0, Math.round(performance.now() - reuseStartedAt));
+            const inputPartial =
+              rehashResult.status !== 'complete' ||
+              staleLocators.some(
+                (locator) => !rehashResult.inputs.some((input) => input.locator === locator)
+              );
+            const rehashSurfacePartial = inventorySurfaceIsPartial({
+              unknownZones: rehashResult.unknownZones,
+              unsupportedZones: rehashResult.unsupportedZones,
+              diagnostics: rehashResult.diagnostics,
+              omittedSubtrees: rehashResult.omittedSubtrees,
+            });
+
+            if (inputPartial && rehashResult.status === 'failed') {
+              return inventoryImpl({ ...request, sessionInventoryReuse: undefined });
+            }
+
+            return finishInventory({
+              statusHint: inputPartial || rehashSurfacePartial ? 'partial' : 'complete',
+              inputs: mergedInputs,
+              diagnostics: [
+                {
+                  code: 'GRAPH_SESSION_INVENTORY_REUSED',
+                  severity: 'info',
+                  path: '/inventory',
+                  message:
+                    'Repository inventory was partially refreshed from the session anchor after membership confirmation.',
+                },
+                ...rehashResult.diagnostics.filter(
+                  (entry) => entry.code !== 'GRAPH_SESSION_INVENTORY_REUSED'
+                ),
+              ],
+              omittedFiles: rehashResult.omittedFiles,
+              omittedBytes: rehashResult.omittedBytes,
+              omittedSubtrees: [...(rehashResult.omittedSubtrees ?? [])],
+              unknownZones: [...rehashResult.unknownZones],
+              unsupportedZones: [...rehashResult.unsupportedZones],
+              membershipLocators: probe.membershipLocators,
+              membershipTruncated: probe.membershipTruncated,
+              inventoryMs,
+              enumeratedFiles: probe.enumeratedFiles,
+              hashedFiles: rehashResult.hashedFiles ?? rehashResult.inputs.length,
+              locatorFingerprints: Object.freeze(fingerprints),
             });
           }
         }
-        inputs.sort((left, right) => left.locator.localeCompare(right.locator));
-        return complete({
-          inputs,
-          diagnostics,
-          omittedFiles,
-          omittedBytes,
-          omittedSubtrees,
-          unknownZones,
-          unsupportedZones,
-          membershipLocators,
-          membershipTruncated,
-        });
-      } catch {
-        return complete({
-          statusHint: request.signal?.aborted ? 'cancelled' : 'failed',
-          inputs: [],
-          diagnostics: [
-            {
-              code: request.signal?.aborted
-                ? 'GRAPH_FILE_INVENTORY_CANCELLED'
-                : 'GRAPH_FILE_INVENTORY_FAILED',
-              severity: request.signal?.aborted ? 'info' : 'error',
-              path: '/inventory',
-              message: request.signal?.aborted
-                ? 'Repository inventory was cancelled.'
-                : 'Repository inventory failed at the host filesystem boundary.',
-            },
-          ],
-          omittedFiles,
-          omittedBytes,
-          omittedSubtrees,
-          unknownZones,
-          unsupportedZones,
-          membershipLocators: [],
-        });
       }
+      return inventoryImpl(request);
     },
 
     async read(rootInput, input, options) {

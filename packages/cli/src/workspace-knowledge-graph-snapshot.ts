@@ -1,3 +1,9 @@
+import { freezeOwnedGraph } from './graph-owned-immutability.js';
+import { recordGraphConsumerExecution } from './graph-consumer-execution.js';
+import { workspaceKnowledgeGraphGenerationIsCurrent } from './workspace-knowledge-graph-generation.js';
+import { readNodeWorkspaceSnapshot } from './graph-package-runtime.js';
+import { assignStableGraphProjectIdentities } from './graph-project-identity.js';
+import { isAdmissibleWorkspaceKnowledgeGraph } from './workspace-knowledge-graph-admission.js';
 import fsExtra from 'fs-extra';
 
 import {
@@ -6,6 +12,7 @@ import {
 } from './contracts/workspace-intelligence-runtime-registry.js';
 import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
 import type { WorkspaceModel } from './workspace-model.js';
+import { hashWorkspaceModel } from './workspace-model-hash.js';
 import {
   assertWorkspaceKnowledgeGraphSourceBinding,
   workspaceKnowledgeGraphInputsMatchLiveState,
@@ -15,6 +22,8 @@ import { firstExistingWorkspaceArtifactPath } from './utils/artifact-path-compat
 export type WorkspaceKnowledgeGraphSnapshotResult =
   | {
       status: 'hit';
+      integrityAuthority: 'rust';
+      liveInputsVerified: boolean;
       model: WorkspaceModel;
       graph: WorkspaceKnowledgeGraph;
       modelPath: string;
@@ -32,7 +41,9 @@ export type WorkspaceKnowledgeGraphSnapshotResult =
         | 'live-input-mismatch'
         | 'input-scan-failed'
         | 'stale-proof'
-        | 'source-mismatch';
+        | 'source-mismatch'
+        | 'integrity-mismatch'
+        | 'incompatible-generation';
     };
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -47,29 +58,31 @@ function isWorkspaceModel(value: unknown): value is WorkspaceModel {
     candidate &&
     candidate.schemaVersion === WORKSPACE_INTELLIGENCE_ARTIFACT_SCHEMAS.model &&
     record(candidate.workspace) &&
+    typeof record(candidate.workspace)!.name === 'string' &&
     Array.isArray(candidate.projects) &&
+    candidate.projects.length <= 100_000 &&
+    candidate.projects.every((project) => {
+      const entry = record(project);
+      return (
+        entry &&
+        typeof entry.name === 'string' &&
+        entry.name.length > 0 &&
+        typeof entry.path === 'string' &&
+        entry.path.length > 0 &&
+        (entry.absolutePath === undefined || typeof entry.absolutePath === 'string')
+      );
+    }) &&
     (record(candidate.projectTopology) || record(candidate.graph))
-  );
-}
-
-function isWorkspaceKnowledgeGraph(value: unknown): value is WorkspaceKnowledgeGraph {
-  const candidate = record(value);
-  return Boolean(
-    candidate &&
-    candidate.schemaVersion === WORKSPACE_INTELLIGENCE_ARTIFACT_SCHEMAS.knowledgeGraph &&
-    record(candidate.source) &&
-    record(candidate.workspace) &&
-    Array.isArray(candidate.entities) &&
-    Array.isArray(candidate.relations) &&
-    Array.isArray(candidate.proofs) &&
-    Array.isArray(candidate.providers) &&
-    record(candidate.quality)
   );
 }
 
 async function readJson(path: string): Promise<unknown> {
   try {
-    return await fsExtra.readJson(path);
+    const stat = await fsExtra.stat(path);
+    if (!stat.isFile() || stat.size > 256 * 1024 * 1024) return null;
+    const bytes = await fsExtra.readFile(path);
+    if (bytes.length > 256 * 1024 * 1024) return null;
+    return JSON.parse(bytes.toString('utf8'));
   } catch {
     return null;
   }
@@ -82,7 +95,8 @@ async function readJson(path: string): Promise<unknown> {
  * authoritative refresh operations.
  */
 export async function readWorkspaceKnowledgeGraphSnapshot(
-  workspacePath: string
+  workspacePath: string,
+  options: { expectedModel?: WorkspaceModel; validateLiveInputs?: boolean } = {}
 ): Promise<WorkspaceKnowledgeGraphSnapshotResult> {
   const [modelPath, graphPath] = await Promise.all([
     firstExistingWorkspaceArtifactPath(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model),
@@ -91,17 +105,27 @@ export async function readWorkspaceKnowledgeGraphSnapshot(
       WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph
     ),
   ]);
-  if (!modelPath) return { status: 'miss', reason: 'missing-model' };
   if (!graphPath) return { status: 'miss', reason: 'missing-graph' };
+  if (!modelPath) return { status: 'miss', reason: 'missing-model' };
 
-  const [modelCandidate, graphCandidate] = await Promise.all([
+  const [modelCandidate, graphDocument] = await Promise.all([
     readJson(modelPath),
-    readJson(graphPath),
+    readNodeWorkspaceSnapshot(graphPath),
   ]);
+  const graphCandidate = graphDocument?.value;
   if (!isWorkspaceModel(modelCandidate)) return { status: 'miss', reason: 'invalid-model' };
-  if (!isWorkspaceKnowledgeGraph(graphCandidate)) {
+  if (!isAdmissibleWorkspaceKnowledgeGraph(graphCandidate)) {
     return { status: 'miss', reason: 'invalid-graph' };
   }
+  if (!workspaceKnowledgeGraphGenerationIsCurrent(graphCandidate.generation))
+    return { status: 'miss', reason: 'incompatible-generation' };
+  if (
+    !graphDocument ||
+    graphCandidate.integrity?.algorithm !== 'sha256' ||
+    !/^[a-f0-9]{64}$/u.test(graphCandidate.integrity.graphDigest) ||
+    graphDocument.bodyDigest !== graphCandidate.integrity.graphDigest
+  )
+    return { status: 'miss', reason: 'integrity-mismatch' };
   if (graphCandidate.proofs.some((proof) => proof.freshness === 'stale')) {
     return { status: 'miss', reason: 'stale-proof' };
   }
@@ -110,11 +134,27 @@ export async function readWorkspaceKnowledgeGraphSnapshot(
   } catch {
     return { status: 'miss', reason: 'source-mismatch' };
   }
+  if (options.expectedModel) {
+    try {
+      if (graphCandidate.source.hash !== hashWorkspaceModel(options.expectedModel)) {
+        return { status: 'miss', reason: 'source-mismatch' };
+      }
+    } catch {
+      return { status: 'miss', reason: 'source-mismatch' };
+    }
+  }
   const inputs = graphCandidate.source.inputs;
   if (!inputs) return { status: 'miss', reason: 'missing-input-fingerprint' };
   const workspaceScopes = inputs.scopes.filter((scope) => scope.kind === 'workspace');
   const projectScopes = inputs.scopes.filter((scope) => scope.kind === 'project');
-  const expectedProjectIds = modelCandidate.projects.map((project) => project.name).sort();
+  const projects = assignStableGraphProjectIdentities(
+    modelCandidate.projects.map((project) => ({
+      id: project.name,
+      path: project.path,
+      ...(project.absolutePath ? { absolutePath: project.absolutePath } : {}),
+    }))
+  );
+  const expectedProjectIds = projects.map((project) => project.id).sort();
   const observedProjectIds = projectScopes.map((scope) => scope.id).sort();
   const projectFileLimits = new Set(projectScopes.map((scope) => scope.fileLimit));
   if (
@@ -127,27 +167,33 @@ export async function readWorkspaceKnowledgeGraphSnapshot(
   ) {
     return { status: 'miss', reason: 'invalid-input-fingerprint' };
   }
-  let liveInputsMatch: boolean;
-  try {
-    liveInputsMatch = await workspaceKnowledgeGraphInputsMatchLiveState({
-      workspacePath,
-      projects: modelCandidate.projects.map((project) => ({
-        id: project.name,
-        path: project.path,
-        ...(project.absolutePath ? { absolutePath: project.absolutePath } : {}),
-      })),
-      expected: inputs,
-    });
-  } catch {
-    return { status: 'miss', reason: 'input-scan-failed' };
+  const liveInputsVerified = options.validateLiveInputs !== false;
+  if (liveInputsVerified) {
+    let liveInputsMatch: boolean;
+    try {
+      liveInputsMatch = await workspaceKnowledgeGraphInputsMatchLiveState({
+        workspacePath,
+        projects,
+        expected: inputs,
+      });
+    } catch {
+      return { status: 'miss', reason: 'input-scan-failed' };
+    }
+    if (!liveInputsMatch) {
+      return { status: 'miss', reason: 'live-input-mismatch' };
+    }
   }
-  if (!liveInputsMatch) {
-    return { status: 'miss', reason: 'live-input-mismatch' };
-  }
+  recordGraphConsumerExecution({
+    boundary: 'canonical-snapshot',
+    operation: 'read-admitted-workspace-snapshot',
+    digest: graphDocument.bodyDigest,
+  });
   return {
     status: 'hit',
+    integrityAuthority: 'rust',
+    liveInputsVerified,
     model: modelCandidate,
-    graph: graphCandidate,
+    graph: freezeOwnedGraph(graphCandidate),
     modelPath,
     graphPath,
   };

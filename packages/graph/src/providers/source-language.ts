@@ -1,64 +1,39 @@
+import type { GraphNativePort } from '../ports/index.js';
+import {
+  detectSourceLanguageNative,
+  projectSourceLanguageNative,
+} from './source-language-compact-native.js';
 import {
   GRAPH_FACT_BATCH_CONTRACT,
   GRAPH_IDENTITY_SCHEME,
   GRAPH_PROVIDER_DETECTION_CONTRACT,
   GRAPH_PROVIDER_MANIFEST_CONTRACT,
-  type GraphDiagnostic,
   type GraphFactBatch,
-  type GraphProviderInput,
   type GraphProviderRuntime,
-  type GraphUnknownZone,
   type GraphWorkspaceFact,
 } from '../contracts/index.js';
-import { graphUnknownObservation } from '../domain/unknown-cause.js';
-import { createObservedEdgeFact, extensionOf } from './observed-edge-fact.js';
+import { materializeNativeCompactFacts } from './native-compact-materialized.js';
+import {
+  encodeProviderCountBatchIdentity,
+  encodeFactBatchIdentity,
+} from '../conformance/portable-identifier-codec.js';
 
 export const SOURCE_LANGUAGE_PROVIDER_ID = 'workspai.graph.provider.source-language';
 
-const LANGUAGE_BY_EXTENSION: Readonly<Record<string, string>> = Object.freeze({
-  '.c': 'c',
-  '.cc': 'cpp',
-  '.cjs': 'javascript',
-  '.cpp': 'cpp',
-  '.cxx': 'cpp',
-  '.cs': 'csharp',
-  '.cts': 'typescript',
-  '.ex': 'elixir',
-  '.exs': 'elixir',
-  '.go': 'go',
-  '.h': 'c',
-  '.hh': 'cpp',
-  '.hpp': 'cpp',
-  '.hxx': 'cpp',
-  '.java': 'java',
-  '.js': 'javascript',
-  '.jsx': 'javascript',
-  '.kt': 'kotlin',
-  '.kts': 'kotlin',
-  '.m': 'objective-c',
-  '.mjs': 'javascript',
-  '.mm': 'objective-c',
-  '.mts': 'typescript',
-  '.php': 'php',
-  '.py': 'python',
-  '.rb': 'ruby',
-  '.rs': 'rust',
-  '.swift': 'swift',
-  '.ts': 'typescript',
-  '.tsx': 'typescript',
-});
-
-function languageInputs(inputs: readonly GraphProviderInput[]): GraphProviderInput[] {
-  return inputs
-    .filter((input) => LANGUAGE_BY_EXTENSION[extensionOf(input.locator)])
-    .sort((left, right) => left.locator.localeCompare(right.locator));
-}
-
-function warning(code: string, scope: string, message: string): GraphDiagnostic {
-  return { code, severity: 'warning', path: scope, message };
-}
-
-export function createSourceLanguageProvider(): GraphProviderRuntime {
+export function createSourceLanguageProvider(
+  options: { readonly loadNative?: () => Promise<GraphNativePort | undefined> } = {}
+): GraphProviderRuntime {
+  const loadNative =
+    options.loadNative ??
+    (async () => {
+      const { loadNodeBundledGraphNativePort } = await import('../adapters/node/index.js');
+      return loadNodeBundledGraphNativePort();
+    });
+  const requireNative = async () => {
+    const native = await loadNative();
+    if (!native?.sourcePipelineCommand) throw new Error('source-language-native-unavailable');
+    return native;
+  };
   const manifest = {
     contract: GRAPH_PROVIDER_MANIFEST_CONTRACT,
     id: SOURCE_LANGUAGE_PROVIDER_ID,
@@ -85,12 +60,10 @@ export function createSourceLanguageProvider(): GraphProviderRuntime {
     identitySchemes: [GRAPH_IDENTITY_SCHEME],
   };
 
-  return {
+  const runtime: GraphProviderRuntime = {
     manifest,
-    detect: (request) => {
-      const applicable = request.availableInputs.some((locator) =>
-        Boolean(LANGUAGE_BY_EXTENSION[extensionOf(locator)])
-      );
+    detect: async (request) => {
+      const applicable = detectSourceLanguageNative(await requireNative(), request.availableInputs);
       return {
         contract: GRAPH_PROVIDER_DETECTION_CONTRACT,
         provider: { id: manifest.id, version: manifest.version },
@@ -100,123 +73,117 @@ export function createSourceLanguageProvider(): GraphProviderRuntime {
         diagnostics: [],
       };
     },
-    collect: async (request) => {
-      const inputs = languageInputs(request.inputs);
-      const facts: GraphWorkspaceFact[] = [];
-      const diagnostics: GraphDiagnostic[] = [];
-      const unknownZones: GraphUnknownZone[] = [];
-      const processing: GraphFactBatch['processing'][number][] = [];
-      const repository = await request.resolveIdentity({
-        namespace: 'workspai',
-        kind: 'repository',
-        relativeLocator: '.',
-        caseSensitivity: 'sensitive',
+    partitionStream: async function* (request) {
+      if (!request.consumeObservedEdgeNativeCompact) {
+        const collected = (await runtime.collect(request)) as GraphFactBatch;
+        yield { ...collected, facts: [] };
+        if (collected.facts.length)
+          yield {
+            ...collected,
+            batchId: encodeFactBatchIdentity(manifest.id, '.'),
+            coverage: [],
+            diagnostics: [],
+            unknownZones: [],
+            unsupportedZones: [],
+            status: 'complete',
+          };
+        return;
+      }
+      if (request.signal?.aborted) throw new Error('Source language collection was cancelled.');
+      const native = await requireNative();
+      if (request.signal?.aborted) throw new Error('Source language collection was cancelled.');
+      request.pullTelemetry?.setPhase('source-language-project');
+      // Inventory order is the host locale contract; Rust filters and selects.
+      const allInputs = [...request.inputs].sort((left, right) =>
+        left.locator.localeCompare(right.locator)
+      );
+      const projected = projectSourceLanguageNative(native, {
         scope: request.scope,
+        providerId: manifest.id,
+        providerVersion: manifest.version,
+        inputs: allInputs,
       });
-      if (!repository.accepted) {
-        throw new Error('Source language repository identity could not be resolved.');
-      }
-      const languages = new Map<string, GraphProviderInput>();
-      for (const input of inputs) {
-        const language = LANGUAGE_BY_EXTENSION[extensionOf(input.locator)];
-        if (!language) continue;
-        const existing = languages.get(language);
-        if (!existing || input.locator.localeCompare(existing.locator) < 0) {
-          languages.set(language, input);
-        }
-      }
-      const ordered = [...languages.entries()].sort(([left], [right]) => left.localeCompare(right));
-      const seen = new Set<string>();
-      for (const [inputIndex, input] of inputs.entries()) {
-        if (request.signal?.aborted) throw new Error('Source language collection was cancelled.');
-        const language = LANGUAGE_BY_EXTENSION[extensionOf(input.locator)];
-        let outcome: GraphFactBatch['processing'][number]['outcome'] = 'processed';
-        const inputDiagnostics: GraphDiagnostic[] = [];
-        try {
-          if (language && !seen.has(language) && facts.length < manifest.limits.maxFacts) {
-            const identity = await request.resolveIdentity({
-              namespace: 'workspai',
-              kind: 'language',
-              relativeLocator: language,
-              caseSensitivity: 'sensitive',
-              scope: request.scope,
-            });
-            if (!identity.accepted) throw new Error('Language identity could not be resolved.');
-            const representative = languages.get(language) ?? input;
-            facts.push(
-              createObservedEdgeFact({
-                factId: `fact:source-language:${String(inputIndex).padStart(8, '0')}:${input.digest.value}`,
-                factType: 'source.language',
-                subject: repository.value.reference,
-                predicate: 'uses-language',
-                object: identity.value.reference,
-                request,
-                source: representative,
-                provider: manifest,
-                evidenceId: `evidence:source-language:${language}`,
-                sourceKind: 'source-file',
-                derivation: 'extracted',
-                authority: 'observed',
-                confidence: 0.9,
-              })
-            );
-            seen.add(language);
-          }
-        } catch {
-          const failure = warning(
-            'graph.source-language-invalid',
-            input.locator,
-            'Language inventory could not resolve a portable identity for this source input.'
-          );
-          diagnostics.push(failure);
-          inputDiagnostics.push(failure);
-          unknownZones.push(
-            graphUnknownObservation({
-              code: 'graph.source-language-unresolved',
-              scope: input.locator,
-              reason: 'Language identity remained unknown because inventory evidence was rejected.',
-              provider: SOURCE_LANGUAGE_PROVIDER_ID,
-              stage: 'provider-collect',
-            })
-          );
-          outcome = 'failed';
-        }
-        processing.push({
+      const inputs = projected.indices.map((index) => allInputs[index]!);
+      request.pullTelemetry?.setPhase('yield-batch');
+      const receipt = {
+        contract: GRAPH_FACT_BATCH_CONTRACT,
+        provider: { id: manifest.id, version: manifest.version },
+        batchId: encodeProviderCountBatchIdentity(manifest.id, inputs.length),
+        scope: request.scope,
+        inputs: inputs.map((input) => ({ locator: input.locator, digest: input.digest })),
+        facts: [],
+        diagnostics: [],
+        coverage: [
+          {
+            dimension: 'source-language',
+            observed: projected.chunks.length,
+            expected: projected.chunks.length,
+          },
+        ],
+        unknownZones: [],
+        unsupportedZones: [],
+        redaction: { policy: 'portable-default', redacted: 0, omitted: 0 },
+        status: 'complete',
+        processing: inputs.map((input) => ({
           input: { locator: input.locator, digest: input.digest },
           provider: { id: manifest.id, version: manifest.version },
           stage: { id: 'source-language', version: manifest.version },
-          outcome,
-          ...(outcome === 'processed' ? { outputDigest: input.digest } : {}),
-          diagnostics: inputDiagnostics,
-        });
+          outcome: 'processed',
+          outputDigest: input.digest,
+          diagnostics: [],
+        })),
+      } satisfies GraphFactBatch;
+      yield receipt;
+      for (const { ownerIndex, compact } of projected.chunks) {
+        const input = allInputs[ownerIndex]!;
+        yield {
+          ...receipt,
+          batchId: encodeFactBatchIdentity(manifest.id, input.locator),
+          inputs: [{ locator: input.locator, digest: input.digest }],
+          coverage: [],
+          nativeCompactBatch: compact,
+          processing: [
+            {
+              input: { locator: input.locator, digest: input.digest },
+              provider: receipt.provider,
+              stage: { id: 'source-language', version: manifest.version },
+              outcome: 'processed',
+              outputDigest: input.digest,
+              diagnostics: [],
+            },
+          ],
+        };
       }
-      if (ordered.length > facts.length) {
-        unknownZones.push(
-          graphUnknownObservation({
-            code: 'graph.source-language-truncated',
-            scope: '.',
-            reason: 'Language identities exceeded the provider output budget.',
-            provider: SOURCE_LANGUAGE_PROVIDER_ID,
-            stage: 'provider-collect',
-          })
+    },
+    collect: async (request) => {
+      // Deserialize the same Rust result; only attach host observation metadata.
+      const facts: GraphWorkspaceFact[] = [];
+      let receipt: GraphFactBatch | undefined;
+      const native = await requireNative();
+      if (!native.canonicalizeFactBatch)
+        throw new Error('source-language-native-decoder-unavailable');
+      for await (const batch of runtime.partitionStream!({
+        ...request,
+        consumeObservedEdgeNativeCompact: true,
+      })) {
+        if (!receipt) {
+          receipt = batch;
+          continue;
+        }
+        const compact = batch.nativeCompactBatch;
+        if (!compact) throw new Error('source-language-materialization-missing');
+        facts.push(
+          ...materializeNativeCompactFacts(
+            native,
+            compact,
+            batch.inputs[0]!.locator,
+            request.observedAt
+          )
         );
       }
-
-      return {
-        contract: GRAPH_FACT_BATCH_CONTRACT,
-        provider: { id: manifest.id, version: manifest.version },
-        batchId: `batch:source-language:${inputs.length}`,
-        scope: request.scope,
-        inputs: inputs.map((input) => ({ locator: input.locator, digest: input.digest })),
-        facts,
-        diagnostics,
-        coverage: [{ dimension: 'source-language', observed: seen.size, expected: languages.size }],
-        unknownZones,
-        unsupportedZones: [],
-        redaction: { policy: 'portable-default', redacted: 0, omitted: 0 },
-        status: processing.some((entry) => entry.outcome !== 'processed') ? 'partial' : 'complete',
-        processing,
-      } satisfies GraphFactBatch;
+      if (!receipt) throw new Error('source-language-materialization-receipt');
+      return { ...receipt, facts } satisfies GraphFactBatch;
     },
   };
+  return runtime;
 }

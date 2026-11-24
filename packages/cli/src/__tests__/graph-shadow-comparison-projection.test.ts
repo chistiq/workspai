@@ -163,15 +163,11 @@ describe('Graph shadow comparison projection', () => {
       )
     ).toBe('symbol:src/catalog.ts:function:listCatalog');
     expect(
-      comparableLegacyIdentity(
-        'symbol:app:app/src/catalog.ts:function:listCatalog',
-        'symbol',
-        ''
-      )
+      comparableLegacyIdentity('symbol:app:app/src/catalog.ts:function:listCatalog', 'symbol', '')
     ).toBe('symbol:src/catalog.ts:function:listCatalog');
-    expect(
-      comparableLegacyIdentity('file:app/src/catalog.ts', 'file', 'app')
-    ).toBe('file:src/catalog.ts');
+    expect(comparableLegacyIdentity('file:app/src/catalog.ts', 'file', 'app')).toBe(
+      'file:src/catalog.ts'
+    );
     expect(
       comparableLegacyIdentity('symbol:app/src/catalog.ts:function:listCatalog', 'symbol', 'app')
     ).toBe('symbol:src/catalog.ts:function:listCatalog');
@@ -262,6 +258,16 @@ describe('Graph shadow comparison projection', () => {
       status: 'comparable',
       identity: 'container:src/checkout/Dockerfile',
       kind: 'container',
+    });
+    expect(
+      projectPackageIdentity(
+        'entity:infrastructure:container:dockerfile%2Fsrc%2Fcheckout%2FDockerfile',
+        'container',
+        'app'
+      )
+    ).toEqual({
+      status: 'comparable',
+      identity: 'container:src/checkout/Dockerfile',
     });
     expect(comparableLegacyIdentity('dependency:npm:@bufbuild/protobuf', 'module', 'app')).toBe(
       'package:npm:@bufbuild/protobuf'

@@ -58,7 +58,7 @@ describe('published monorepo workspace boundary', () => {
     };
     expect(cliScripts?.prebuild).toBe('corepack npm run build:internal-graph-dependencies');
     expect(cliScripts?.['build:internal-graph-dependencies']).toBe(
-      'corepack npm --workspace @workspai/shared run build && corepack npm --workspace @workspai/graph run build:bundle-input'
+      'corepack npm --workspace @workspai/shared run build && corepack npm --workspace @workspai/graph run build:bundle-input && corepack npm --workspace @workspai/graph run native:build'
     );
     expect(graphManifest.scripts?.['build:bundle-input']).toBe(
       'corepack npm run generate:check && tsup'

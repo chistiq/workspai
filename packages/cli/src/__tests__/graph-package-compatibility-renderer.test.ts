@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { renderCanonicalGraphAsWorkspaceKnowledgeGraph } from '../graph-package-compatibility-renderer.js';
 import type { PackageGraphShadowInput } from '../graph-shadow-parity.js';
+import { hashCanonicalJson } from '../workspace-model-hash.js';
 
 function topology(projectId: string) {
   return {
@@ -107,14 +108,23 @@ function packageInput(overrides?: {
   };
 }
 
-function render(input: PackageGraphShadowInput) {
+function render(input: PackageGraphShadowInput, bound = false) {
+  const modelHash = 'a'.repeat(64);
+  const packageInputsDigest = input.graph.generation.inputsDigest.value;
   return renderCanonicalGraphAsWorkspaceKnowledgeGraph({
     projectId: 'fixture',
     workspaceName: 'fixture',
     generatedAt: '2026-09-12T00:00:00.000Z',
     package: input,
     projectTopology: topology('fixture'),
-    sourceBinding: { status: 'unbound', modelHash: 'a'.repeat(64) },
+    sourceBinding: bound
+      ? {
+          status: 'bound',
+          modelHash,
+          packageInputsDigest,
+          bindingDigest: hashCanonicalJson({ modelHash, packageInputsDigest }),
+        }
+      : { status: 'unbound', modelHash },
   });
 }
 
@@ -126,7 +136,7 @@ describe('package Graph compatibility renderer proof honesty', () => {
     expect(graph.proofs[0]?.contentHash).toBe('d'.repeat(64));
     expect(graph.proofs[0]?.confidence).toBe('medium');
     expect(graph.proofs[0]?.trust).toBe('observed');
-    expect(graph.proofs[0]?.detail).toBe('packageProofState=supported');
+    expect(JSON.parse(graph.proofs[0]!.detail!)).toMatchObject({ packageProofState: 'supported' });
     expect(graph.relations[0]?.proofIds).toEqual([graph.proofs[0]?.id]);
   });
 
@@ -143,7 +153,7 @@ describe('package Graph compatibility renderer proof honesty', () => {
   it('does not invent a proof when the package edge has none', () => {
     const graph = render(packageInput({ omitProof: true }));
     expect(graph.proofs).toEqual([]);
-    expect(graph.relations[0]?.proofIds).toEqual([]);
+    expect(graph.relations).toEqual([]);
     expect(graph.diagnostics.map((item) => item.code)).not.toContain(
       'GRAPH_COMPAT_PROOF_WITHOUT_LOCATOR'
     );
@@ -167,5 +177,168 @@ describe('package Graph compatibility renderer proof honesty', () => {
     expect(graph.proofs.find((proof) => proof.artifact === 'src/other.ts')?.trust).toBe(
       'authoritative'
     );
+  });
+});
+
+describe('canonical evidence, freshness and quality retention', () => {
+  it('keeps counterevidence, corroboration and policy provenance and deduplicates equal records', () => {
+    const input = packageInput();
+    const edge = input.graph.edges[0]!;
+    const counter = {
+      id: 'counter',
+      sourceKind: 'source',
+      relativeLocator: 'src/counter.ts',
+      digest: { algorithm: 'sha256', value: 'e'.repeat(64) },
+    };
+    const group = {
+      root: 'independent-root',
+      evidence: [{ id: 'other', relativeLocator: 'src/other.ts', pointer: '/route', line: 9 }],
+    };
+    input.graph.edges = [
+      {
+        ...edge,
+        derivations: ['inferred'],
+        proof: {
+          ...edge.proof,
+          policy: { id: 'proof.policy', version: '3' },
+          evaluatedAt: '2026-09-11T00:00:00Z',
+          explanationCode: 'conflicting-observations',
+          missingRequirements: ['runtime-proof'],
+          counterEvidence: [counter],
+          corroborationGroups: [group],
+        },
+      },
+    ];
+    const graph = render(input);
+    expect(graph.proofs.map((proof) => proof.artifact).sort()).toEqual([
+      'src/counter.ts',
+      'src/index.ts',
+      'src/other.ts',
+    ]);
+    expect(graph.relations[0]!.proofIds).toHaveLength(3);
+    const detail = JSON.parse(
+      graph.proofs.find((proof) => proof.artifact === 'src/counter.ts')!.detail!
+    );
+    expect(detail).toMatchObject({
+      role: 'counter-evidence',
+      evidence: counter,
+      canonicalProvenance: {
+        policy: { id: 'proof.policy', version: '3' },
+        derivations: ['inferred'],
+        counterEvidence: [counter],
+        corroborationGroups: [group],
+        missingRequirements: ['runtime-proof'],
+      },
+    });
+    input.graph.edges = input.graph.edges.map((item) => ({
+      ...item,
+      proof: {
+        ...item.proof,
+        evidence: [...item.proof.evidence, ...item.proof.evidence],
+        counterEvidence: [counter, counter],
+      },
+    }));
+    expect(render(input).proofs).toEqual(graph.proofs);
+  });
+
+  it.each(['unresolved', 'omission', 'provider-failure', 'stale', 'conflict', 'coverage'] as const)(
+    'does not erase independent canonical %s quality',
+    (dimension) => {
+      const input = packageInput();
+      input.graph.edges = input.graph.edges.map((edge) => ({
+        ...edge,
+        freshness: { status: 'current' },
+      }));
+      expect(render(input, true).quality.completeness?.status).toBe('complete');
+      if (dimension === 'unresolved')
+        input.graph.unresolved = [{ id: 'u1', candidates: ['n-file'] }];
+      if (dimension === 'omission')
+        input.quality.omittedSubtrees = [
+          { locator: 'vendor', class: 'budget', count: 3, bytes: 1024 },
+        ];
+      if (dimension === 'provider-failure')
+        input.quality.providerFailures = [{ providerId: 'parser', code: 'parse-failed' }];
+      if (dimension === 'stale')
+        input.quality.staleZones = [{ scope: 'fixture', reason: 'expired' }];
+      if (dimension === 'conflict') {
+        input.graph.disputes = [{ id: 'c1', factIds: ['fact-1'] }];
+        input.quality.conflicts = [{ id: 'c1', factIds: ['fact-1'] }];
+        input.graph.edges = input.graph.edges.map((edge) => ({
+          ...edge,
+          state: 'disputed',
+          facts: ['fact-1'],
+        }));
+      }
+      if (dimension === 'coverage')
+        input.quality.coverage = [{ dimension: 'source', status: 'blocked' }];
+      const graph = render(input, true);
+      expect(graph.quality.completeness?.status).toBe('bounded');
+      if (dimension === 'conflict') expect(graph.quality.conflictCount).toBe(1);
+      else expect(graph.quality.unknownCount).toBeGreaterThan(0);
+      if (dimension === 'unresolved')
+        expect(
+          graph.diagnostics.some(
+            (diagnostic) =>
+              diagnostic.code === 'GRAPH_COMPAT_CANONICAL_UNRESOLVED' &&
+              JSON.parse(diagnostic.message)[0].id === 'u1'
+          )
+        ).toBe(true);
+    }
+  );
+  it('retains multiple evidence locations and distinguishes authority', () => {
+    const input = packageInput();
+    const edge = input.graph.edges[0];
+    input.graph.edges = [
+      {
+        ...edge,
+        proof: {
+          ...edge.proof,
+          evidence: [
+            ...edge.proof.evidence,
+            { relativeLocator: 'src/second.ts', pointer: '/x', line: 4, column: 2 },
+          ],
+        },
+      },
+      { ...edge, id: 'inferred', proof: { ...edge.proof, authorities: ['inferred'] } },
+    ];
+    const graph = render(input);
+    expect(graph.relations[0].proofIds).toHaveLength(2);
+    expect(graph.proofs).toHaveLength(3);
+    expect(graph.proofs.find((p) => p.artifact === 'src/second.ts')).toMatchObject({
+      pointer: '/x',
+      line: 4,
+      column: 2,
+    });
+    expect(graph.relations[0].proofIds).not.toContain(graph.relations[1].proofIds[0]);
+  });
+  it.each([
+    ['current', 'fresh'],
+    ['stale', 'stale'],
+    ['unknown', 'unknown'],
+  ] as const)('preserves %s freshness independently of proof strength', (status, expected) => {
+    for (const state of ['verified', 'supported', 'unresolved']) {
+      const input = packageInput({ proofState: state });
+      input.graph.edges = input.graph.edges.map((edge) => ({ ...edge, freshness: { status } }));
+      expect(render(input).proofs[0].freshness).toBe(expected);
+    }
+  });
+  it('does not promote missing freshness or expired evidence', () => {
+    expect(render(packageInput({ proofState: 'verified' })).proofs[0].freshness).toBe('unknown');
+    const input = packageInput({ proofState: 'verified' });
+    input.graph.edges = input.graph.edges.map((edge) => ({
+      ...edge,
+      freshness: { status: 'current', validUntil: '2000-01-01T00:00:00Z' },
+    }));
+    expect(render(input).proofs[0].freshness).toBe('stale');
+  });
+  it('retains unresolved and omission quality independently', () => {
+    const input = packageInput();
+    input.graph.unresolved = [{ factId: 'ambiguous' }];
+    expect(render(input).quality.unknownCount).toBeGreaterThan(0);
+    input.graph.unresolved = [];
+    input.quality.omittedSubtrees = [{ locator: 'vendor', class: 'budget', count: 3, bytes: 1024 }];
+    const graph = render(input);
+    expect(graph.quality.completeness?.status).toBe('bounded');
+    expect(graph.diagnostics.some((d) => d.code === 'GRAPH_COMPAT_OMITTED_SUBTREE')).toBe(true);
   });
 });

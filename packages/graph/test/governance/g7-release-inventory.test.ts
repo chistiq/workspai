@@ -145,7 +145,7 @@ describe('Graph G7 release inventory', () => {
       abiVersion: 1,
       maxNodes: 1_000_000,
       maxEdges: 5_000_000,
-      maxMemoryBytes: 268_435_456,
+      maxMemoryBytes: 805_306_368,
       sourceDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
       sourceDigestScope: 'graph-engine-sources-and-build-policy',
       artifactDigestPolicy: 'bound-in-build-evidence',

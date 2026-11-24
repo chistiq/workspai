@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  crossRepresentationDigestComparison,
   evaluationExitCode,
   portableGraphProjectId,
   type GraphReferenceQualityObservation,
@@ -89,6 +90,48 @@ describe('graph reference quality evaluation exit code', () => {
     ['directional delta failed', { directionalDelta: { status: 'failed' } }],
   ] as const)('returns 3 when %s', (_label, overrides) => {
     expect(evaluationExitCode([passingObservation(overrides)])).toBe(3);
+  });
+});
+
+describe('cross-representation graph digest comparison', () => {
+  const digest = (value: string) => ({ algorithm: 'sha256' as const, value });
+
+  it('compares a native snapshot with a materialized Rust graph by fact and content digest', () => {
+    const native = {
+      nativeSnapshot: {
+        factDigest: digest('facts'),
+        contentDigest: digest('content'),
+      },
+    };
+    const materialized = {
+      graph: {
+        generation: {
+          factSetDigest: digest('facts'),
+          reference: { contentDigest: digest('content') },
+        },
+      },
+    };
+
+    expect(crossRepresentationDigestComparison(native, materialized)).toBe('equal');
+    expect(
+      crossRepresentationDigestComparison(native, {
+        graph: {
+          generation: {
+            factSetDigest: digest('different-facts'),
+            reference: { contentDigest: digest('content') },
+          },
+        },
+      })
+    ).toBe('different');
+  });
+
+  it('does not claim equivalence when either representation lacks a digest', () => {
+    expect(
+      crossRepresentationDigestComparison(
+        { nativeSnapshot: { factDigest: digest('facts'), contentDigest: digest('content') } },
+        {}
+      )
+    ).toBe('not-assessed');
   });
 });
 

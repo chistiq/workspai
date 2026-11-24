@@ -4,11 +4,11 @@ import { copyFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from '
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveCargoTargetDirectory } from './cargo-target-root.mjs';
+
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = path.resolve(packageRoot, '../..');
-const cargoTarget = process.env.CARGO_TARGET_DIR
-  ? path.resolve(process.env.CARGO_TARGET_DIR)
-  : path.join(repositoryRoot, 'target');
+const cargoTarget = resolveCargoTargetDirectory(repositoryRoot);
 const source = path.join(
   cargoTarget,
   'wasm32-unknown-unknown',
@@ -17,7 +17,7 @@ const source = path.join(
 );
 const destination = path.join(packageRoot, 'dist', 'native', 'graph-engine.wasm');
 const environment = { ...process.env };
-const memoryLimitFlag = '-C link-arg=--max-memory=268435456';
+const memoryLimitFlag = '-C link-arg=--max-memory=805306368';
 // Debian can provide target libraries without rustup. This explicit development
 // override is never embedded in the artifact and is unnecessary in pinned CI.
 if (process.env.WORKSPAI_RUST_WASM_SYSROOT) {
@@ -70,6 +70,40 @@ for (const required of [
   'graph_engine_reachable',
   'graph_engine_extract_declarations',
   'graph_engine_compose_facts',
+  'graph_engine_repository_routes_batch',
+  'graph_engine_repository_routes_batch_session_handle',
+  'graph_engine_repository_routes_batch_session_byte_length',
+  'graph_engine_repository_routes_batch_session_copy',
+  'graph_engine_repository_routes_batch_session_release',
+  'graph_engine_analyze_structural_source',
+  'graph_engine_resolve_identity_batch',
+  'graph_engine_measure_structural_wire',
+  'graph_engine_analyze_structural_source_batch',
+  'graph_engine_resolve_module_locators_batch',
+  'graph_engine_structural_wire_session_handle',
+  'graph_engine_structural_wire_session_byte_length',
+  'graph_engine_structural_wire_session_copy',
+  'graph_engine_structural_wire_session_release',
+  'graph_engine_structural_batch_session_handle',
+  'graph_engine_structural_batch_session_byte_length',
+  'graph_engine_structural_batch_session_copy',
+  'graph_engine_structural_batch_session_release',
+  'graph_engine_structural_last_batch_analysis_invocation_count',
+  'graph_engine_structural_last_batch_scan_ns',
+  'graph_engine_structural_last_batch_wire_encode_ns',
+  'graph_engine_structural_analysis_invocation_count',
+  'graph_engine_structural_analysis_invocation_reset',
+  'graph_engine_structural_last_bytes_visited',
+  'graph_engine_structural_last_scanner_passes',
+  'graph_engine_structural_last_masked_output_bytes',
+  'graph_engine_structural_last_source_prepass_count',
+  'graph_engine_structural_last_retained_char_buffer_bytes',
+  'graph_engine_structural_last_retained_offset_buffer_bytes',
+  'graph_engine_structural_last_retained_masked_view_bytes',
+  'graph_engine_structural_last_lexical_bytes_decoded',
+  'graph_engine_structural_last_masked_bytes_revisited',
+  'graph_engine_structural_last_backward_scan_bytes',
+  'graph_engine_structural_last_consumer_bytes_decoded',
 ]) {
   if (!exports.has(required)) throw new Error(`Rust Graph WASM omits required export ${required}`);
 }
@@ -86,7 +120,7 @@ if (
   limits.abiVersion !== 1 ||
   limits.maxNodes !== 1_000_000 ||
   limits.maxEdges !== 5_000_000 ||
-  limits.maxMemoryBytes !== 268_435_456
+  limits.maxMemoryBytes !== 805_306_368
 ) {
   throw new Error(`Rust Graph WASM resource contract drifted: ${JSON.stringify(limits)}`);
 }

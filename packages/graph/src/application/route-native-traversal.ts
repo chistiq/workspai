@@ -1,66 +1,32 @@
 import type { GraphNativePort, GraphNativeTraversalRequest } from '../ports/index.js';
 
-export type GraphNativeTraversalRoute =
-  | {
-      readonly engine: 'typescript';
-      readonly reason: 'native-unavailable' | 'native-failed' | 'native-mismatch';
-      readonly nodes: readonly number[];
-    }
-  | {
-      readonly engine: 'rust-wasm';
-      readonly reason: 'parity-qualified';
-      readonly nodes: readonly number[];
-    };
-
-/** TypeScript remains the semantic authority for reachable-node identity. */
-export function referenceGraphNativeTraversal(
-  request: GraphNativeTraversalRequest
-): readonly number[] {
-  const adjacency = Array.from({ length: request.nodeCount }, () => new Set<number>());
-  for (const [from, to] of request.edges) adjacency[from]?.add(to);
-  const ordered = adjacency.map((neighbors) => [...neighbors].sort((left, right) => left - right));
-  const depths = new Array<number>(request.nodeCount).fill(Number.POSITIVE_INFINITY);
-  const queue = [request.start];
-  const output: number[] = [];
-  depths[request.start] = 0;
-  for (let cursor = 0; cursor < queue.length; cursor += 1) {
-    const node = queue[cursor];
-    if (node === undefined) break;
-    output.push(node);
-    const depth = depths[node] ?? Number.POSITIVE_INFINITY;
-    if (depth >= request.maxDepth) continue;
-    for (const neighbor of ordered[node] ?? []) {
-      if (depths[neighbor] === Number.POSITIVE_INFINITY) {
-        depths[neighbor] = depth + 1;
-        queue.push(neighbor);
-      }
-    }
-  }
-  return output;
+export interface GraphNativeTraversalRoute {
+  readonly engine: 'rust-wasm';
+  readonly reason: 'native-executed';
+  readonly nodes: readonly number[];
 }
 
-/**
- * Routes reachability through the bundled engine only when it matches TypeScript.
- * A mismatch or native failure never silently degrades the result: TypeScript
- * remains the returned authority and the route is observable.
- */
+/** Native traversal is the only executor. No reference BFS or silent fallback. */
 export function routeGraphNativeTraversal(
   request: GraphNativeTraversalRequest,
   native: GraphNativePort | undefined
 ): GraphNativeTraversalRoute {
-  const reference = referenceGraphNativeTraversal(request);
-  if (!native) {
-    return { engine: 'typescript', reason: 'native-unavailable', nodes: reference };
-  }
+  if (!native) throw new Error('GRAPH_NATIVE_REACHABILITY_UNAVAILABLE');
   const candidate = native.traverseReachable(request);
-  if (candidate.status !== 'complete') {
-    return { engine: 'typescript', reason: 'native-failed', nodes: reference };
+  if (candidate.status !== 'complete')
+    throw new Error(`GRAPH_NATIVE_REACHABILITY_${candidate.status.toUpperCase()}`);
+  if (candidate.nodes.length > request.nodeCount || candidate.nodes[0] !== request.start)
+    throw new Error('GRAPH_NATIVE_REACHABILITY_RESPONSE');
+  const handles = new Set<number>();
+  for (const index of candidate.nodes) {
+    if (
+      !Number.isSafeInteger(index) ||
+      index < 0 ||
+      index >= request.nodeCount ||
+      handles.has(index)
+    )
+      throw new Error('GRAPH_NATIVE_REACHABILITY_RESPONSE');
+    handles.add(index);
   }
-  if (
-    candidate.nodes.length !== reference.length ||
-    candidate.nodes.some((node, index) => node !== reference[index])
-  ) {
-    return { engine: 'typescript', reason: 'native-mismatch', nodes: reference };
-  }
-  return { engine: 'rust-wasm', reason: 'parity-qualified', nodes: candidate.nodes };
+  return { engine: 'rust-wasm', reason: 'native-executed', nodes: candidate.nodes };
 }

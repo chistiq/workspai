@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
+import { loadNodeBundledGraphNativePort } from '../../src/adapters/node/index.js';
 
 import * as buildWorkspaceGraphModule from '../../src/application/build-workspace-graph.js';
 import {
@@ -27,6 +28,7 @@ const scope = { kind: 'project' as const, projectIds: ['project:standalone'] as 
 
 function ports(): GraphProductHostPorts {
   return {
+    loadNative: loadNodeBundledGraphNativePort,
     clock: { now: () => new Date('2026-09-09T12:00:00.000Z') },
     digest: {
       algorithm: 'sha256',

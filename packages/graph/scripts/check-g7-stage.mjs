@@ -49,6 +49,18 @@ function digestFiles(files) {
 }
 
 const failures = [];
+if (
+  JSON.parse(
+    fs.readFileSync(path.join(repositoryRoot, 'independent-packages.json'), 'utf8')
+  ).packages.some(
+    (entry) =>
+      entry.name === '@workspai/graph' && entry.cliRuntimeIntegration === 'package-primary-local'
+  )
+) {
+  const { auditLocalCutover } = await import('./check-g8-local-cutover.mjs');
+  failures.push(...auditLocalCutover().failures);
+}
+
 const manifest = readJson('packages/graph/package.json');
 const plan = readJson(planPath);
 const g6Plan = readJson(g6PlanPath);
@@ -78,7 +90,9 @@ const retainedAdmissionRegistry =
   graphRegistry?.currentStage === 'G8' &&
   graphRegistry?.latestClosure === 'packages/graph/governance/g7-stage-admission.v1.json' &&
   graphRegistry?.standaloneStability === 'admitted' &&
-  graphRegistry?.cliRuntimeIntegration === 'g8-shadow-comparison-only' &&
+  ['g8-shadow-comparison-only', 'package-primary-local'].includes(
+    graphRegistry?.cliRuntimeIntegration
+  ) &&
   retainedAdmission.status === 'admitted' &&
   retainedAdmission.standaloneStable === true &&
   retainedAdmission.nextStageAuthorized === true &&

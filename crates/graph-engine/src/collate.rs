@@ -118,6 +118,25 @@ pub fn compare_locale_ascii(left: &str, right: &str) -> Result<std::cmp::Orderin
     Ok(case_diff)
 }
 
+/// Precomputed ASCII collation key matching [`compare_locale_ascii`].
+///
+/// `None` when any byte is outside printable ASCII (0x20..=0x7E). Primary
+/// weights compare first (shorter equal-prefix first); secondary case ranks
+/// break ties (lowercase before uppercase).
+pub fn ascii_collation_sort_key(value: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let bytes = value.as_bytes();
+    let mut primary = Vec::with_capacity(bytes.len());
+    let mut secondary = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        if !(32..127).contains(&byte) {
+            return None;
+        }
+        primary.push(PRIMARY[byte as usize]);
+        secondary.push(u8::from(byte.is_ascii_uppercase()));
+    }
+    Some((primary, secondary))
+}
+
 fn compare_utf16(left: &str, right: &str) -> std::cmp::Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
 }
@@ -254,6 +273,32 @@ fn icu_state() -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_sort_key_matches_pairwise_locale_ascii() {
+        let samples = [
+            "file.ts",
+            "File.ts",
+            "foobar",
+            "a-b",
+            "ab",
+            "{\"id\":\"a\"}",
+            "{\"id\":\"Z\"}",
+            "",
+        ];
+        for left in samples {
+            for right in samples {
+                let order = compare_locale_ascii(left, right).unwrap();
+                let left_key = ascii_collation_sort_key(left).unwrap();
+                let right_key = ascii_collation_sort_key(right).unwrap();
+                let keyed = left_key
+                    .0
+                    .cmp(&right_key.0)
+                    .then(left_key.1.cmp(&right_key.1));
+                assert_eq!(order, keyed, "{left:?} vs {right:?}");
+            }
+        }
+    }
 
     #[test]
     fn case_folds_before_code_unit_order() {

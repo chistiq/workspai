@@ -11,7 +11,7 @@ import { buildCleanGitEnv } from '../utils/git-worktree.js';
 import {
   assertWorkspaceKnowledgeGraphSourceBinding,
   buildWorkspaceKnowledgeGraph,
-} from '../workspace-knowledge-graph.js';
+} from './support/workspace-knowledge-graph-oracle.js';
 import {
   queryKnowledgeEntities,
   queryKnowledgeEvidence,

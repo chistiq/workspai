@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { GraphNativePort, GraphNativeTraversalRequest } from '@workspai/graph';
-import { referenceGraphNativeTraversal } from '@workspai/graph/adapters/node';
+import { referenceGraphNativeTraversal } from './support/native-traversal-oracle.js';
 
 import type { WorkspaceKnowledgeGraph } from '../contracts/workspace-knowledge-graph-contract.js';
 import {
@@ -132,39 +132,34 @@ function port(
 }
 
 describe('package Graph native host routing', () => {
-  it('keeps TypeScript as the semantic authority and forbids user engine choice', () => {
+  it('uses Rust as authority and forbids user engine choice', () => {
     expect(GRAPH_NATIVE_HOST_USER_SELECTABLE).toBe(false);
-    expect(GRAPH_NATIVE_HOST_SEMANTIC_AUTHORITY).toBe('typescript');
+    expect(GRAPH_NATIVE_HOST_SEMANTIC_AUTHORITY).toBe('rust');
     expect(GRAPH_NATIVE_HOST_DYNAMIC_DOWNLOAD).toBe('prohibited');
   });
 
-  it('routes reachability through WASM only when integer identity matches TypeScript', () => {
+  it('bounds unlimited host depth to the graph size before the uint32 ABI', () => {
+    expect(encodeWorkspaceGraphNativeRequest(graph(), 'n-project')?.request.maxDepth).toBe(2);
+    expect(
+      encodeWorkspaceGraphNativeRequest(graph(), 'n-project', Number.MAX_SAFE_INTEGER)?.request
+        .maxDepth
+    ).toBe(2);
+    expect(encodeWorkspaceGraphNativeRequest(graph(), 'n-project', 0)?.request.maxDepth).toBe(0);
+  });
+
+  it('executes the bundled Rust traversal without a TS dual-run', () => {
     const encoded = encodeWorkspaceGraphNativeRequest(graph(), 'n-project');
     expect(encoded).toBeDefined();
     const reference = referenceGraphNativeTraversal(encoded!.request);
     expect(
       routeHostGraphReachability({ graph: graph(), startEntityId: 'n-project' })
     ).toMatchObject({
-      engine: 'typescript',
-      reason: 'native-unavailable',
+      engine: 'rust-wasm',
+      reason: 'native-executed',
       entityIds: ['n-project', 'n-file'],
       userSelectable: false,
-      semanticAuthority: 'typescript',
+      semanticAuthority: 'rust',
     });
-    expect(
-      routeHostGraphReachability({
-        graph: graph(),
-        startEntityId: 'n-project',
-        native: port([0], 'failed'),
-      })
-    ).toMatchObject({ engine: 'typescript', reason: 'native-failed' });
-    expect(
-      routeHostGraphReachability({
-        graph: graph(),
-        startEntityId: 'n-project',
-        native: port([0, 1]),
-      })
-    ).toMatchObject({ engine: 'typescript', reason: 'native-mismatch' });
     expect(
       routeHostGraphReachability({
         graph: graph(),
@@ -173,9 +168,46 @@ describe('package Graph native host routing', () => {
       })
     ).toMatchObject({
       engine: 'rust-wasm',
-      reason: 'parity-qualified',
+      reason: 'native-executed',
       entityIds: ['n-project', 'n-file'],
-      userSelectable: false,
     });
+    expect(() =>
+      routeHostGraphReachability({
+        graph: graph(),
+        startEntityId: 'n-project',
+        native: port([0], 'failed'),
+      })
+    ).toThrow('GRAPH_NATIVE_REACHABILITY_FAILED');
+    // Transport validity is checked without comparing against a second BFS.
+    for (const nodes of [[1, 1], [1, 0.5], [1, 99], [0, 1], []])
+      expect(() =>
+        routeHostGraphReachability({
+          graph: graph(),
+          startEntityId: 'n-project',
+          native: port(nodes),
+        })
+      ).toThrow('GRAPH_NATIVE_REACHABILITY_RESPONSE');
+    expect(
+      routeHostGraphReachability({ graph: graph(), startEntityId: 'missing' })
+    ).toBeUndefined();
+  });
+
+  it('calls only the supplied native backend once and rejects failure without rerunning TS', () => {
+    const native = port([1, 0]);
+    const run = vi.spyOn(native, 'traverseReachable');
+    expect(
+      routeHostGraphReachability({ graph: graph(), startEntityId: 'n-project', native })?.entityIds
+    ).toEqual(['n-project', 'n-file']);
+    expect(run).toHaveBeenCalledTimes(1);
+    run.mockReturnValue({
+      status: 'failed',
+      nodes: [],
+      diagnostics: [],
+      metrics: { durationMs: 0, inputEdges: 1, outputNodes: 0 },
+    });
+    expect(() =>
+      routeHostGraphReachability({ graph: graph(), startEntityId: 'n-project', native })
+    ).toThrow('GRAPH_NATIVE_REACHABILITY_FAILED');
+    expect(run).toHaveBeenCalledTimes(2);
   });
 });

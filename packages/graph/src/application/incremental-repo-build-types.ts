@@ -7,6 +7,7 @@ import type {
   GraphQualityReport,
   GraphQueryCacheEntry,
   GraphQueryCacheInvalidation,
+  GraphProviderRunSummary,
   GraphScope,
 } from '../contracts/index.js';
 import type { GraphGitWorktreeBaseline, GraphQueryCacheStorePort } from '../ports/index.js';
@@ -33,6 +34,8 @@ export interface GraphIncrementalRepoBuildRequest extends GraphRepoBuildRequest 
   readonly baseGeneration: string;
   readonly targetGeneration: string;
   readonly baseSources: readonly GraphCompositionSource[];
+  /** Base provider detection/status evidence for receipt-bound no-op reuse. */
+  readonly baseProviderSummaries?: readonly GraphProviderRunSummary[];
   /**
    * Extra providers to recompute. Content-required recomputes from the plan
    * are always included; an empty list means derive-only.

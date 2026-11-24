@@ -5,6 +5,10 @@ import type {
   GraphUnknownZone,
   GraphWorkspaceFact,
 } from '../contracts/index.js';
+import {
+  ownProductNestedValue,
+  sealProductOwnedGraphFact,
+} from '../domain/admitted-graph-facts.js';
 
 const CURRENT_FRESHNESS = Object.freeze({ status: 'current' as const });
 const DEFAULT_TRUTH_LIFECYCLE = Object.freeze({
@@ -24,12 +28,15 @@ function sharedEvidence(input: {
   const key = `${input.evidenceId}\0${input.sourceKind}\0${input.locator}\0${input.digest.algorithm}\0${input.digest.value}`;
   const cached = evidenceCache.get(key);
   if (cached) return cached;
+  // Digest may be a borrowed caller object — own it before freezing into the
+  // shared evidence entry so cache population cannot freeze caller aliases.
+  const digest = ownProductNestedValue(input.digest);
   const evidence = Object.freeze([
     Object.freeze({
       id: input.evidenceId,
       sourceKind: input.sourceKind,
       relativeLocator: input.locator,
-      digest: input.digest,
+      digest,
     }),
   ]);
   if (evidenceCache.size >= EVIDENCE_CACHE_LIMIT) evidenceCache.clear();
@@ -49,6 +56,20 @@ function sharedProvenance(provider: {
   return provenance;
 }
 
+function ownUnknownZones(
+  zones: readonly GraphUnknownZone[] | undefined
+): GraphWorkspaceFact['unknownZones'] {
+  if (!zones || zones.length === 0) return EMPTY_UNKNOWN_ZONES;
+  return zones.map((zone) => ownProductNestedValue(zone));
+}
+
+function ownExtensions(
+  extensions: Readonly<Record<string, unknown>> | undefined
+): Readonly<Record<string, unknown>> | undefined {
+  if (!extensions) return undefined;
+  return ownProductNestedValue(extensions);
+}
+
 export function createObservedEdgeFact(input: {
   readonly factId: string;
   readonly factType: string;
@@ -66,19 +87,28 @@ export function createObservedEdgeFact(input: {
   readonly unknownZones?: readonly GraphUnknownZone[];
   readonly extensions?: Readonly<Record<string, unknown>>;
 }): GraphWorkspaceFact {
-  return {
+  // Ownership boundary: reuse only nested values already product-admitted and
+  // frozen. Borrowed mutable (or merely frozen-but-unadmitted) caller trees are
+  // detached before seal so GraphQL/collect callers can keep mutating aliases.
+  const evidence = sharedEvidence({
+    evidenceId: input.evidenceId,
+    sourceKind: input.sourceKind,
+    locator: input.source.locator,
+    digest: input.source.digest,
+  });
+  const inputDigest = evidence[0]?.digest;
+  if (!inputDigest) {
+    throw new Error('observed-edge-fact-evidence-digest');
+  }
+  const ownedExtensions = ownExtensions(input.extensions);
+  return sealProductOwnedGraphFact({
     factId: input.factId,
     factType: input.factType,
-    subject: input.subject,
+    subject: ownProductNestedValue(input.subject),
     predicate: input.predicate,
-    object: input.object,
-    scope: input.request.scope,
-    evidence: sharedEvidence({
-      evidenceId: input.evidenceId,
-      sourceKind: input.sourceKind,
-      locator: input.source.locator,
-      digest: input.source.digest,
-    }),
+    object: ownProductNestedValue(input.object),
+    scope: ownProductNestedValue(input.request.scope),
+    evidence,
     provenance: sharedProvenance(input.provider),
     derivation: input.derivation,
     authority: input.authority,
@@ -90,13 +120,10 @@ export function createObservedEdgeFact(input: {
       locator: input.source.locator,
       observationOrigin: 'build-clock',
     },
-    inputDigest: input.source.digest,
-    unknownZones:
-      input.unknownZones && input.unknownZones.length > 0
-        ? [...input.unknownZones]
-        : EMPTY_UNKNOWN_ZONES,
-    ...(input.extensions ? { extensions: input.extensions } : {}),
-  };
+    inputDigest,
+    unknownZones: ownUnknownZones(input.unknownZones),
+    ...(ownedExtensions ? { extensions: ownedExtensions } : {}),
+  });
 }
 
 export function extensionOf(locator: string): string {

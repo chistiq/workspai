@@ -1,4 +1,8 @@
 export {
+  openEcmascriptImportSession,
+  scanEcmascriptImportsNative,
+} from './ecmascript-imports-compact-native.js';
+export {
   GRAPH_PROVIDER_MANIFEST_CONTRACT,
   defineGraphProviderManifest,
   type GraphProviderCapabilityClaim,
@@ -12,8 +16,6 @@ export { PACKAGE_JSON_PROVIDER_ID, createPackageJsonProvider } from './package-j
 export {
   ECOSYSTEM_MANIFESTS_PROVIDER_ID,
   createEcosystemManifestsProvider,
-  parseCargoDeclaredManifest,
-  parseGoModuleDeclaredManifest,
 } from './ecosystem-manifests.js';
 export {
   ECMASCRIPT_IMPORTS_PROVIDER_ID,
@@ -78,13 +80,14 @@ export { BUILD_TOPOLOGY_PROVIDER_ID, createBuildTopologyProvider } from './build
 export {
   SOURCE_DECLARATIONS_PROVIDER_ID,
   GRAPH_SOURCE_DECLARATIONS_PROVIDER_VERSION,
-  NATIVE_DECLARATION_MIN_FILES,
-  DECLARATION_KEYWORD_LOOKBEHIND,
-  CONSTRUCTOR_LOOKBEHIND,
   createSourceDeclarationsProvider,
-  isConstructorCall,
-  isKeywordDeclarationName,
 } from './source-declarations.js';
+export {
+  SOURCE_DECLARATIONS_STRUCTURAL_BATCH_PRODUCT_SCHEMA,
+  SourceDeclarationsStructuralBatchProductGateError,
+  validateSourceDeclarationsStructuralBatchProductSnapshot,
+  type SourceDeclarationsStructuralBatchProductSnapshot,
+} from './structural-source-batch-product-telemetry.js';
 export {
   extractPublishedMatrixDeclarations,
   routeGraphNativeDeclarations,
@@ -176,31 +179,34 @@ export const STANDARD_REPOSITORY_PROVIDER_COUNT = 25;
 export function createStandardRepositoryProviders(
   options: GraphStandardRepositoryProviderOptions = {}
 ): readonly GraphProviderRuntime[] {
+  const loadNative = options.native ? async () => options.native : options.loadNative;
   return Object.freeze([
-    createRepositoryFilesProvider(),
-    createPackageJsonProvider(),
-    createEcosystemManifestsProvider(),
-    createVscodeExtensionManifestProvider(),
-    createPythonProjectManifestProvider(),
-    createEcmaScriptImportsProvider(),
-    createLanguageImportsProvider(),
-    createRepositorySurfacesProvider(),
-    createGitHeadProvider(),
-    createRepositoryRoutesProvider(),
-    createComposeTopologyProvider(),
-    createCodeownersProvider(),
-    createSourceEntrypointsProvider(),
-    createProtobufTopologyProvider(),
-    createGraphqlContractsProvider(),
-    createOpenApiContractsProvider(),
-    createApiImplementationBindingProvider(),
-    createKubernetesTopologyProvider(),
-    createInfrastructureAsCodeProvider(),
-    createCiWorkflowProvider(),
-    createArchitectureDecisionsProvider(),
-    createBuildTopologyProvider(),
+    createRepositoryFilesProvider({ loadNative }),
+    createPackageJsonProvider({ loadNative }),
+    createEcosystemManifestsProvider({ loadNative }),
+    createVscodeExtensionManifestProvider({ loadNative }),
+    createPythonProjectManifestProvider({ loadNative }),
+    // Source-declarations runs before ecmascript-imports so structural mask /
+    // clause IR and content-addressed code views are warm for ESM mask/scan.
     createSourceDeclarationsProvider(options),
-    createSourceLanguageProvider(),
-    createDocumentationSurfacesProvider(),
+    createEcmaScriptImportsProvider(options),
+    createLanguageImportsProvider({ loadNative }),
+    createRepositorySurfacesProvider({ loadNative }),
+    createGitHeadProvider({ loadNative }),
+    createRepositoryRoutesProvider(options),
+    createComposeTopologyProvider({ loadNative }),
+    createCodeownersProvider({ loadNative }),
+    createSourceEntrypointsProvider({ loadNative }),
+    createProtobufTopologyProvider({ loadNative }),
+    createGraphqlContractsProvider({ loadNative }),
+    createOpenApiContractsProvider({ loadNative }),
+    createApiImplementationBindingProvider({ loadNative }),
+    createKubernetesTopologyProvider({ loadNative }),
+    createInfrastructureAsCodeProvider({ loadNative }),
+    createCiWorkflowProvider({ loadNative }),
+    createArchitectureDecisionsProvider({ loadNative }),
+    createBuildTopologyProvider({ loadNative }),
+    createSourceLanguageProvider({ loadNative }),
+    createDocumentationSurfacesProvider({ loadNative }),
   ]);
 }

@@ -1,3 +1,17 @@
+import { SharedMatrixSourceAnalysisSession } from '../../providers/shared-matrix-source-analysis.js';
+export {
+  GRAPH_WORKSPACE_SNAPSHOT_MAX_BYTES,
+  hashNodeWorkspaceSnapshot,
+  readNodeWorkspaceSnapshot,
+} from './workspace-snapshot-hash.js';
+export { createIdentityObservingNativePort } from '../../conformance/native-identity-observer.js';
+// Compatibility oracle for the CLI's still-authoritative legacy graph. Native
+// graph providers do not use these reference implementations.
+export {
+  classifyModuleSpecifier as referenceClassifyModuleSpecifier,
+  resolveEcmaScriptModuleLocator as referenceResolveEcmaScriptModuleLocator,
+} from '../../domain/module-resolution.js';
+export { collectRustUseImports as referenceCollectRustUseImports } from '../../domain/rust-use.js';
 import type { WisDigestReference } from '@workspai/shared/contracts';
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
@@ -32,6 +46,19 @@ import {
   type GraphRepoBuildResult,
 } from '../../application/index.js';
 import type { GraphCompositionRequest } from '../../application/composition-types.js';
+import {
+  readNativeInputConfigurationFromEnv,
+  resolveNativeInputConfiguration,
+  nativeInputConfigurationDigest,
+} from '../../application/native-input-configuration.js';
+import { resolveRustStructuralSourceDefault } from '../../application/rust-structural-source-env.js';
+import { resolveRustSourceFileProjectionEnabled } from '../../application/rust-source-file-env.js';
+import {
+  resolveRustSourcePipelineEnabled,
+  resolveSourcePipelineReadConcurrency,
+} from '../../application/rust-source-pipeline-env.js';
+import { resolveRustRepositoryRoutesEnabled } from '../../application/rust-repository-routes-env.js';
+export { GRAPH_NATIVE_INPUT_KERNEL_COMPACT_STRICT } from '../../application/native-input-configuration.js';
 import {
   CORE_GRAPH_ONTOLOGY_PROFILE,
   type GraphContentStateManifest,
@@ -82,6 +109,7 @@ export { createNodeWorkspaceArtifactStore } from './workspace-artifact-store.js'
 export {
   GraphNativeAdapterLoadError,
   createNodeRustWasmGraphNativePort,
+  createNodeRustWasmGraphNativePortSync,
   reclaimBundledEngineBuffers,
   type GraphNativeAdapterLoadErrorCode,
 } from './rust-wasm-engine.js';
@@ -92,7 +120,6 @@ export {
   type GraphPublishedDeclarationRoute,
 } from '../../providers/route-native-declarations.js';
 export {
-  referenceGraphNativeTraversal,
   routeGraphNativeTraversal,
   type GraphNativeTraversalRoute,
 } from '../../application/route-native-traversal.js';
@@ -103,12 +130,74 @@ export {
 export { disposeResidentSessions } from '../../application/native-partition-session.js';
 
 let bundledNativePort: Promise<GraphNativePort | undefined> | undefined;
-const semanticStampsByManifest = new WeakMap<
+interface CapturedNodeBuildIdentity {
+  readonly semanticStamps: GraphIncrementalSemanticStamps;
+  readonly executionProfileDigest: string;
+}
+
+const capturedNodeBuildIdentityByManifest = new WeakMap<
   GraphContentStateManifest,
-  GraphIncrementalSemanticStamps
+  CapturedNodeBuildIdentity
 >();
 
-/** Loads the product-bundled engine once per process. Missing artifacts stay TypeScript-only. */
+function nodeExecutionProfileDigest(
+  request: NodeRepoGraphBuildRequest,
+  nativeInput: import('../../application/native-input-configuration.js').GraphNativeInputConfiguration
+): string {
+  const profile = {
+    nativeInput: nativeInputConfigurationDigest(nativeInput),
+    structuralSource:
+      request.rustStructuralSource ??
+      resolveRustStructuralSourceDefault({ kernelRequested: nativeInput.kernelRequested }),
+    sourceFileNative: resolveRustSourceFileProjectionEnabled(request.rustSourceFileNative),
+    sourcePipelineNative: resolveRustSourcePipelineEnabled(request.rustSourcePipelineNative),
+    sourcePipelineReadConcurrency: resolveSourcePipelineReadConcurrency(
+      request.sourcePipelineReadConcurrency
+    ),
+    callGraphNative:
+      request.rustCallGraphNative ?? process.env.WORKSPAI_GRAPH_NATIVE_CALL_GRAPH === '1',
+    sourceEdgesNative:
+      request.rustSourceEdgesNative ?? process.env.WORKSPAI_GRAPH_NATIVE_SOURCE_EDGES === '1',
+    repositoryRoutesNative: resolveRustRepositoryRoutesEnabled(request.rustRepositoryRoutesNative),
+    callBindNative: process.env.WORKSPAI_GRAPH_NATIVE_CALL_BIND === '1',
+    behaviorEnvironment: [
+      'WORKSPAI_GRAPH_PROFILE',
+      'WORKSPAI_GRAPH_FACT_KERNEL',
+      'WORKSPAI_GRAPH_COMPOSE_COMPAT',
+      'WORKSPAI_GRAPH_COMPOSE_BIN',
+      'WORKSPAI_GRAPH_COMPOSE_FAULT',
+      'WORKSPAI_GRAPH_CHILD_FAULT',
+      'WORKSPAI_GRAPH_TRANSPORT_FAULT',
+    ].map((key) => [key, process.env[key] ?? '']),
+  };
+  return createHash('sha256').update(JSON.stringify(profile)).digest('hex');
+}
+
+function semanticStampsEqual(
+  left: GraphIncrementalSemanticStamps,
+  right: GraphIncrementalSemanticStamps
+): boolean {
+  const equalDigest = (
+    a: GraphIncrementalSemanticStamps['ontology'],
+    b: GraphIncrementalSemanticStamps['ontology']
+  ): boolean => a.algorithm === b.algorithm && a.value === b.value;
+  const leftProviders = Object.keys(left.providers).sort();
+  const rightProviders = Object.keys(right.providers).sort();
+  return (
+    equalDigest(left.ontology, right.ontology) &&
+    equalDigest(left.proofPolicy, right.proofPolicy) &&
+    equalDigest(left.redaction, right.redaction) &&
+    equalDigest(left.compositionPolicy, right.compositionPolicy) &&
+    leftProviders.length === rightProviders.length &&
+    leftProviders.every(
+      (providerId, index) =>
+        providerId === rightProviders[index] &&
+        equalDigest(left.providers[providerId]!, right.providers[providerId]!)
+    )
+  );
+}
+
+/** Loads the product-bundled engine once per process. Missing artifacts fail closed when a native computation is requested. */
 export function loadNodeBundledGraphNativePort(): Promise<GraphNativePort | undefined> {
   bundledNativePort ??= (async () => {
     try {
@@ -144,6 +233,22 @@ export interface NodeRepoGraphBuildRequest {
    * Omitted from the warm full-build measurement path.
    */
   readonly captureContentStateManifest?: boolean;
+  /** Materialize native snapshot facts for in-process incremental build bases. */
+  readonly materializeNativeSnapshot?: boolean;
+  readonly nativeInput?: import('../../application/native-input-configuration.js').GraphNativeInputConfiguration;
+  /** Request-scoped; when omitted the product boundary reads env once. */
+  readonly rustStructuralSource?: boolean;
+  readonly rustSourceEdgesNative?: boolean;
+  readonly rustCallGraphNative?: boolean;
+  /** @deprecated Product identity is Rust-owned for every build; this flag is ignored. */
+  readonly rustIdentityNative?: boolean;
+  /** @deprecated source.file always uses Rust; this flag cannot restore TS projection. */
+  readonly rustSourceFileNative?: boolean;
+  /** Experimental retained analyze→bind→project session; default off. */
+  /** @deprecated Source-declarations always runs SP1; false no longer restores TS compute. */
+  readonly rustSourcePipelineNative?: boolean;
+  readonly sourcePipelineReadConcurrency?: number;
+  readonly rustRepositoryRoutesNative?: boolean;
 }
 
 function inheritedWorkerExecArgv(workerUrl: URL): string[] {
@@ -405,6 +510,8 @@ export function createNodeGraphProductHostPorts(
 ): GraphProductHostPorts {
   const signal = options.signal;
   return {
+    loadNative: loadNodeBundledGraphNativePort,
+    createSharedSourceAnalysis: () => new SharedMatrixSourceAnalysisSession(),
     clock: { now: () => new Date() },
     digest: {
       algorithm: 'sha256',
@@ -500,6 +607,9 @@ export async function buildNodeRepoGraph(
       request.providers ??
       createStandardRepositoryProviders({ loadNative: loadNodeBundledGraphNativePort });
     const policy = request.policy ?? GRAPH_STANDARD_REPO_BUILD_POLICY;
+    const nativeInput = resolveNativeInputConfiguration(
+      request.nativeInput ?? readNativeInputConfigurationFromEnv()
+    );
     const result = await buildRepoGraph({
       root: request.root,
       scope,
@@ -507,6 +617,16 @@ export async function buildNodeRepoGraph(
       providers,
       policy,
       ports,
+      nativeInput,
+      materializeNativeSnapshot: request.materializeNativeSnapshot,
+      rustStructuralSource: request.rustStructuralSource,
+      rustSourceEdgesNative: request.rustSourceEdgesNative,
+      rustCallGraphNative: request.rustCallGraphNative,
+      rustIdentityNative: request.rustIdentityNative,
+      rustSourceFileNative: request.rustSourceFileNative,
+      rustSourcePipelineNative: request.rustSourcePipelineNative,
+      sourcePipelineReadConcurrency: request.sourcePipelineReadConcurrency,
+      rustRepositoryRoutesNative: request.rustRepositoryRoutesNative,
     });
     const inspection = await ports.changeJournal?.inspect({
       root: request.root,
@@ -538,7 +658,10 @@ export async function buildNodeRepoGraph(
       ),
       shardDependencies: buildShardDependenciesFromSources(withGit.compositionSources, stamps),
     });
-    semanticStampsByManifest.set(contentStateManifest, stamps);
+    capturedNodeBuildIdentityByManifest.set(contentStateManifest, {
+      semanticStamps: stamps,
+      executionProfileDigest: nodeExecutionProfileDigest(request, nativeInput),
+    });
     return Object.freeze({
       ...withGit,
       contentStateManifest,
@@ -585,6 +708,9 @@ export async function buildNodeIncrementalRepoGraph(
       request.providers ??
       createStandardRepositoryProviders({ loadNative: loadNodeBundledGraphNativePort });
     const policy = request.policy ?? GRAPH_STANDARD_REPO_BUILD_POLICY;
+    const nativeInput = resolveNativeInputConfiguration(
+      request.nativeInput ?? readNativeInputConfigurationFromEnv()
+    );
     const native = await loadNodeBundledGraphNativePort();
     const ports = {
       ...createNodeGraphProductHostPorts({
@@ -596,19 +722,26 @@ export async function buildNodeIncrementalRepoGraph(
       ...(native ? { native } : {}),
     };
     const capturedManifest = request.base.contentStateManifest;
-    const capturedStamps = capturedManifest
-      ? semanticStampsByManifest.get(capturedManifest)
+    const capturedBuildIdentity = capturedManifest
+      ? capturedNodeBuildIdentityByManifest.get(capturedManifest)
       : undefined;
+    const currentExecutionProfileDigest = nodeExecutionProfileDigest(request, nativeInput);
+    const capturedExecutionProfileVerified =
+      capturedBuildIdentity?.executionProfileDigest === currentExecutionProfileDigest;
     const preambleStartedAt = performance.now();
-    const stamps =
-      capturedStamps ??
-      (await collectGraphSemanticDependencies({
-        ontology,
-        compositionPolicy: policy.composition,
-        redactionProfile: policy.redactionProfile,
-        providerManifests: providers.map((provider) => provider.manifest),
-        digest: ports.digest,
-      }));
+    const stamps = await collectGraphSemanticDependencies({
+      ontology,
+      compositionPolicy: policy.composition,
+      redactionProfile: policy.redactionProfile,
+      providerManifests: providers.map((provider) => provider.manifest),
+      digest: ports.digest,
+    });
+    const capturedStampsVerified = Boolean(
+      capturedExecutionProfileVerified &&
+      capturedBuildIdentity &&
+      capturedManifest &&
+      semanticStampsEqual(capturedBuildIdentity.semanticStamps, stamps)
+    );
     const semanticStampPreambleMs = Math.max(0, Math.round(performance.now() - preambleStartedAt));
     const manifestStartedAt = performance.now();
     const baseManifest =
@@ -635,13 +768,30 @@ export async function buildNodeIncrementalRepoGraph(
       providers,
       policy,
       ports,
+      nativeInput,
+      materializeNativeSnapshot: request.materializeNativeSnapshot,
+      rustStructuralSource: request.rustStructuralSource,
+      rustSourceEdgesNative: request.rustSourceEdgesNative,
+      rustCallGraphNative: request.rustCallGraphNative,
+      rustIdentityNative: request.rustIdentityNative,
+      rustSourceFileNative: request.rustSourceFileNative,
+      rustSourcePipelineNative: request.rustSourcePipelineNative,
+      sourcePipelineReadConcurrency: request.sourcePipelineReadConcurrency,
+      rustRepositoryRoutesNative: request.rustRepositoryRoutesNative,
       semanticStamps: stamps,
-      ...(capturedStamps && capturedManifest ? { manifestStampsVerified: true } : {}),
+      ...(capturedStampsVerified ? { manifestStampsVerified: true } : {}),
       baseManifest,
       baseGeneration: baseGraph.generation.reference.id,
       targetGeneration: `${baseGraph.generation.reference.id}:incremental`,
       baseSources,
-      providersToRecompute: [],
+      baseProviderSummaries: request.base.providers,
+      // A content-identical base is reusable only under the same provider,
+      // policy, and engine execution profile. If the caller toggled a native
+      // path or supplied a base from another process, recompute every provider
+      // rather than reusing a receipt produced by a different semantic engine.
+      providersToRecompute: capturedExecutionProfileVerified
+        ? []
+        : providers.map((provider) => provider.manifest.id),
       scanProfileDigest: NODE_INCREMENTAL_SCAN_PROFILE,
       ...(request.currentTreeReferenceDigest
         ? { referenceGenerationDigest: request.currentTreeReferenceDigest }

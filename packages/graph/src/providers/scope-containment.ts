@@ -5,8 +5,15 @@ import {
   GRAPH_PROVIDER_MANIFEST_CONTRACT,
   type GraphFactBatch,
   type GraphProviderRuntime,
-  type GraphWorkspaceFact,
 } from '../contracts/index.js';
+import { materializeNativeCompactFacts } from './native-compact-materialized.js';
+import { noteNativeSourceEdges } from './native-source-edge-telemetry.js';
+import {
+  hostIdentityNativeLoader,
+  projectHostIdentityNative,
+  type HostIdentityNativeOptions,
+} from './host-identity-native.js';
+import { encodeFactBatchIdentity } from '../conformance/portable-identifier-codec.js';
 
 export const SCOPE_CONTAINMENT_PROVIDER_ID = 'workspai.graph.provider.scope-containment';
 export const WORKSPACE_IDENTITY_INPUT_LOCATOR = 'workspai.workspace-identity';
@@ -16,28 +23,10 @@ export function isHostSuppliedGraphInputLocator(locator: string): boolean {
   return locator === WORKSPACE_IDENTITY_INPUT_LOCATOR;
 }
 
-const PORTABLE_WORKSPACE_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,255}$/u;
-
-function parseWorkspaceIdentityDocument(bytes: Uint8Array): string | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown;
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const keys = Object.keys(parsed);
-  if (keys.length !== 1 || keys[0] !== 'workspaceId') return null;
-  const workspaceId = (parsed as { workspaceId?: unknown }).workspaceId;
-  if (typeof workspaceId !== 'string' || !PORTABLE_WORKSPACE_ID.test(workspaceId)) return null;
-  if (workspaceId === '.' || workspaceId === '..') return null;
-  if (workspaceId.includes('/') || workspaceId.includes('\\') || workspaceId.includes('\0')) {
-    return null;
-  }
-  return workspaceId;
-}
-
-export function createScopeContainmentProvider(): GraphProviderRuntime {
+export function createScopeContainmentProvider(
+  options: HostIdentityNativeOptions = {}
+): GraphProviderRuntime {
+  const loadNative = hostIdentityNativeLoader(options);
   const manifest = {
     contract: GRAPH_PROVIDER_MANIFEST_CONTRACT,
     id: SCOPE_CONTAINMENT_PROVIDER_ID,
@@ -85,7 +74,7 @@ export function createScopeContainmentProvider(): GraphProviderRuntime {
       const unknownBatch = (reason: string, code: string): GraphFactBatch => ({
         contract: GRAPH_FACT_BATCH_CONTRACT,
         provider: { id: manifest.id, version: manifest.version },
-        batchId: 'batch:scope-containment',
+        batchId: encodeFactBatchIdentity(manifest.id, 'singleton'),
         scope: request.scope,
         inputs: identityInput
           ? [{ locator: identityInput.locator, digest: identityInput.digest }]
@@ -128,66 +117,35 @@ export function createScopeContainmentProvider(): GraphProviderRuntime {
         maxBytes: 4 * 1024,
         signal: request.signal,
       });
-      const workspaceId = parseWorkspaceIdentityDocument(bytes);
-      if (!workspaceId) {
+      const native = await loadNative();
+      if (!native?.sourcePipelineCommand) throw new Error('scope-containment-native-unavailable');
+      const compact = projectHostIdentityNative(
+        native,
+        1,
+        bytes,
+        identityInput,
+        request.scope,
+        manifest
+      );
+      if (!compact)
         return unknownBatch(
           'Workspace containment is unknown because the host identity document is invalid.',
           'graph.scope-containment-identity-invalid'
         );
-      }
-      const workspace = await request.resolveIdentity({
-        namespace: 'workspai',
-        kind: 'workspace',
-        relativeLocator: workspaceId,
-        caseSensitivity: 'sensitive',
-        scope: request.scope,
-      });
-      const repository = await request.resolveIdentity({
-        namespace: 'workspai',
-        kind: 'repository',
-        relativeLocator: '.',
-        caseSensitivity: 'sensitive',
-        scope: request.scope,
-      });
-      if (!workspace.accepted || !repository.accepted) {
-        throw new Error('Scope containment identities could not be resolved.');
-      }
-      const facts: GraphWorkspaceFact[] = [
-        {
-          factId: `fact:scope-containment:${identityInput.digest.value}`,
-          factType: 'scope.containment',
-          subject: workspace.value.reference,
-          predicate: 'contains',
-          object: repository.value.reference,
-          scope: request.scope,
-          evidence: [
-            {
-              id: 'evidence:scope-containment',
-              sourceKind: 'workspace-identity',
-              relativeLocator: identityInput.locator,
-              digest: identityInput.digest,
-            },
-          ],
-          provenance: { id: manifest.id, version: manifest.version },
-          derivation: 'declared',
-          authority: 'declared',
-          confidence: 1,
-          freshness: { status: 'current' },
-          truthLifecycle: { invalidatedBy: ['input-change', 'deletion'] },
-          observedAt: request.observedAt,
-          partitionOwner: { locator: identityInput.locator, observationOrigin: 'build-clock' },
-          inputDigest: identityInput.digest,
-          unknownZones: [],
-        },
-      ];
+      const facts = request.consumeObservedEdgeNativeCompact
+        ? []
+        : materializeNativeCompactFacts(native, compact, identityInput.locator, request.observedAt);
+      if (request.consumeObservedEdgeNativeCompact)
+        noteNativeSourceEdges('projected', manifest.id, compact.factCount);
 
       return {
         contract: GRAPH_FACT_BATCH_CONTRACT,
         provider: { id: manifest.id, version: manifest.version },
-        batchId: 'batch:scope-containment',
+        batchId: encodeFactBatchIdentity(manifest.id, 'singleton'),
         scope: request.scope,
         inputs: [{ locator: identityInput.locator, digest: identityInput.digest }],
         facts,
+        ...(request.consumeObservedEdgeNativeCompact ? { nativeCompactBatch: compact } : {}),
         diagnostics: [],
         coverage: [{ dimension: 'scope-containment', observed: 1, expected: 1 }],
         unknownZones: [],

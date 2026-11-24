@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
+import { loadNodeBundledGraphNativePort } from '../../src/adapters/node/index.js';
 
 import {
   GRAPH_FACT_BATCH_CONTRACT,
@@ -57,6 +58,7 @@ function ports(
   options: { porcelain?: string; inventoryCalls?: Array<readonly string[] | undefined> } = {}
 ): GraphProductHostPorts {
   return {
+    loadNative: loadNodeBundledGraphNativePort,
     clock: { now: () => new Date('2026-09-09T12:00:00.000Z') },
     digest: {
       algorithm: 'sha256',
@@ -248,6 +250,7 @@ describe('buildIncrementalRepoGraph', () => {
       baseSources: full.compositionSources ?? [],
       providersToRecompute: [],
       scanProfileDigest,
+      baseProviderSummaries: full.providers,
       referenceGenerationDigest: full.graph?.generation.reference.contentDigest,
       baseGraph: full.graph,
       ...(full.quality.graph ? { baseQuality: full.quality.graph } : {}),
@@ -348,10 +351,17 @@ describe('buildIncrementalRepoGraph', () => {
       baseManifest,
       baseGeneration: 'generation:base',
       targetGeneration: 'generation:target',
-      baseSources: full.compositionSources ?? [],
+      baseSources: (full.compositionSources ?? []).map((source) => ({
+        ...source,
+        streamedFactCount: 7,
+      })),
       providersToRecompute: [],
       scanProfileDigest,
+      baseProviderSummaries: full.providers,
       referenceGenerationDigest: full.graph?.generation.reference.contentDigest,
+      baseGraph: full.graph,
+      ...(full.quality.graph ? { baseQuality: full.quality.graph } : {}),
+      ...(full.compositionReceipt ? { baseCompositionReceipt: full.compositionReceipt } : {}),
     });
 
     expect(incremental.inventoryReread.trust).toBe('trusted');
@@ -367,7 +377,63 @@ describe('buildIncrementalRepoGraph', () => {
     expect(incremental.plan.accounting.bytes).toEqual({ hashed: 0, reused: 20 });
     expect(incremental.equivalence).toBe('pass');
     expect(incremental.executionPath).toBe('skip-reread');
+    expect(incremental.graph).toBe(full.graph);
     expect(collectCalls.filter((id) => id === 'workspai.graph.provider.fixture-a').length).toBe(0);
+  });
+
+  it('runs a full build instead of reusing an unreplayable streamed provider beside recomputed output', async () => {
+    const files = { 'src/index.ts': 'export const ok = 1;' };
+    const collectCalls: string[] = [];
+    const providerA = 'workspai.graph.provider.fixture-a';
+    const providerB = 'workspai.graph.provider.fixture-b';
+    const providers = [
+      fixtureProvider(providerA, 'src/index.ts', collectCalls),
+      fixtureProvider(providerB, 'src/index.ts', collectCalls),
+    ];
+    const full = await buildRepoGraph({
+      root: '/fixture',
+      scope,
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+      providers,
+      policy: GRAPH_STANDARD_REPO_BUILD_POLICY,
+      ports: ports(files),
+    });
+    const baseSources = (full.compositionSources ?? []).map((source) =>
+      source.manifest.id === providerA ? { ...source, streamedFactCount: 7 } : source
+    );
+    const baseManifest = buildContentStateManifest({
+      scope,
+      generatedAt: '2026-09-09T12:00:00.000Z',
+      scanProfileDigest,
+      leaves: contentStateLeavesFromProviderInputs(
+        [inputFor('src/index.ts', files['src/index.ts']!)],
+        scanProfileDigest
+      ),
+      shardDependencies: buildShardDependenciesFromSources(
+        baseSources,
+        await semanticStampsFor(providers)
+      ),
+    });
+
+    collectCalls.length = 0;
+    const incremental = await buildIncrementalRepoGraph({
+      root: '/fixture',
+      scope,
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+      providers,
+      policy: GRAPH_STANDARD_REPO_BUILD_POLICY,
+      ports: ports(files, { porcelain: '' }),
+      baseManifest,
+      baseGeneration: 'generation:base',
+      targetGeneration: 'generation:target',
+      baseSources,
+      providersToRecompute: [providerB],
+      scanProfileDigest,
+      referenceGenerationDigest: full.graph?.generation.reference.contentDigest,
+    });
+
+    expect(incremental.executionPath).toBe('full');
+    expect(collectCalls.sort()).toEqual([providerA, providerB].sort());
   });
 
   it('hashes a filesystem-only new file when Git porcelain is empty', async () => {

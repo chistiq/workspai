@@ -1,9 +1,7 @@
+import { referenceGraphNativeTraversal } from '../support/native-traversal-oracle.js';
 import { describe, expect, it } from 'vitest';
 
-import {
-  referenceGraphNativeTraversal,
-  routeGraphNativeTraversal,
-} from '../../src/application/route-native-traversal.js';
+import { routeGraphNativeTraversal } from '../../src/application/route-native-traversal.js';
 import type { GraphNativePort, GraphNativeTraversalRequest } from '../../src/ports/index.js';
 
 function port(
@@ -20,7 +18,7 @@ function port(
       userToolchain: 'not-required',
       maxNodes: 1_000_000,
       maxEdges: 5_000_000,
-      maxMemoryBytes: 268_435_456,
+      maxMemoryBytes: 805_306_368,
     },
     artifactDigest: { algorithm: 'sha256', value: 'a'.repeat(64) },
     traverseReachable: () => ({
@@ -53,30 +51,24 @@ describe('Graph native traversal routing', () => {
     maxDepth: 2,
   };
 
-  it('keeps TypeScript as the authority when native is unavailable or mismatched', () => {
-    const reference = referenceGraphNativeTraversal(request);
-    expect(routeGraphNativeTraversal(request, undefined)).toEqual({
-      engine: 'typescript',
-      reason: 'native-unavailable',
-      nodes: reference,
-    });
-    expect(routeGraphNativeTraversal(request, port([0], 'failed'))).toEqual({
-      engine: 'typescript',
-      reason: 'native-failed',
-      nodes: reference,
-    });
-    expect(routeGraphNativeTraversal(request, port([2, 1, 0]))).toEqual({
-      engine: 'typescript',
-      reason: 'native-mismatch',
-      nodes: reference,
-    });
+  it('rejects unavailable, failed and malformed native replies without a reference fallback', () => {
+    expect(() => routeGraphNativeTraversal(request, undefined)).toThrow(
+      'GRAPH_NATIVE_REACHABILITY_UNAVAILABLE'
+    );
+    expect(() => routeGraphNativeTraversal(request, port([0], 'failed'))).toThrow(
+      'GRAPH_NATIVE_REACHABILITY_FAILED'
+    );
+    for (const nodes of [[2, 1, 0], [0, 0], [0, 0.5], [0, 3], []])
+      expect(() => routeGraphNativeTraversal(request, port(nodes))).toThrow(
+        'GRAPH_NATIVE_REACHABILITY_RESPONSE'
+      );
   });
 
-  it('selects the bundled engine only when the node identity matches TypeScript', () => {
+  it('returns the single native execution result; parity is tested offline', () => {
     const reference = referenceGraphNativeTraversal(request);
     expect(routeGraphNativeTraversal(request, port(reference))).toEqual({
       engine: 'rust-wasm',
-      reason: 'parity-qualified',
+      reason: 'native-executed',
       nodes: reference,
     });
   });

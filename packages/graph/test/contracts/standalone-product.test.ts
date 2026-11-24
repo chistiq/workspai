@@ -128,7 +128,7 @@ describe('G7 standalone product contracts', () => {
     );
     expect(GRAPH_SBOM_SPEC.provenance).toBe('unattested');
     expect(GRAPH_PACKED_ARTIFACT_SECURITY_BOUNDARY).toEqual({
-      maxCompressedBytes: 294_912,
+      maxCompressedBytes: 8 * 1024 * 1024,
       sourceMaps: 'excluded',
       governance: 'excluded',
       machineLocalPaths: 'rejected',

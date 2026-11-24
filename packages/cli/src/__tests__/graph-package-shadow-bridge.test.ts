@@ -203,4 +203,35 @@ describe('prepared project Graph shadow bridge', () => {
     expect(built.status).not.toBe('failed');
     expect(built.comparison).toBeDefined();
   });
+
+  it('runs shadow comparisons through the package-primary Rust compact kernel when requested', async () => {
+    const input = await request();
+    const result = await runPreparedProjectGraphShadow({ ...input, primary: true });
+
+    expect(['complete', 'partial']).toContain(result.packageExecution.status);
+    expect(result.packageExecution.semanticBinding).toEqual({
+      sourceFixtureDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
+      providerProfileDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
+      graphPolicyDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
+    });
+    expect(result.comparison?.graph.nodes.length).toBeGreaterThan(0);
+    expect(result.comparison?.graph.edges.length).toBeGreaterThan(0);
+  });
+
+  it('retains native identity evidence across caller-owned warm builds', async () => {
+    const input = await request();
+    const { buildPreparedProjectPackageGraph } = await import('../graph-package-project-build.js');
+    const { createGraphProductBuildSession } = await import('../graph-package-runtime.js');
+    const session = createGraphProductBuildSession();
+    try {
+      const options = { context: input.context, session };
+      const cold = await buildPreparedProjectPackageGraph(options);
+      const warm = await buildPreparedProjectPackageGraph(options);
+      expect(cold.comparison?.graph.nodes.length).toBeGreaterThan(0);
+      expect(warm.status).toBe(cold.status);
+      expect(warm.comparison?.identityRenderings).toEqual(cold.comparison?.identityRenderings);
+    } finally {
+      session.dispose();
+    }
+  });
 });

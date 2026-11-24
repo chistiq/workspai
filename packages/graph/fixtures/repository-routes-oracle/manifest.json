@@ -1,0 +1,10 @@
+{
+  "schema": "workspai.graph.repository-routes-oracle.v1",
+  "frozenAt": "2026-10-04T20:29:43.665Z",
+  "openbotPin": "ba3ab6e4",
+  "openbotRoot": "/tmp/workspai-openbot-clean-ba3ab6e4",
+  "caseCount": 32,
+  "unitCount": 9,
+  "openbotCount": 23,
+  "note": "Observations are on syntaxView(source), matching product observeRoutes input."
+}

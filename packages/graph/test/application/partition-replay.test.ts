@@ -16,6 +16,10 @@ import {
   sliceFactPartitions,
 } from '../../src/application/partition-producer.js';
 import {
+  NATIVE_TRANSPORT_WINDOW,
+  sessionFailureCode,
+} from '../../src/application/native-partition-session.js';
+import {
   readReplayJournal,
   replayJournalRecords,
   ReplayJournal,
@@ -101,6 +105,32 @@ describe('partition window', () => {
   });
 });
 
+describe('windowed native transport', () => {
+  it('selects a credit window inside 16–64 partitions and 1–4 MiB', () => {
+    expect(NATIVE_TRANSPORT_WINDOW.partitions).toBeGreaterThanOrEqual(16);
+    expect(NATIVE_TRANSPORT_WINDOW.partitions).toBeLessThanOrEqual(64);
+    expect(NATIVE_TRANSPORT_WINDOW.bytes).toBeGreaterThanOrEqual(1024 * 1024);
+    expect(NATIVE_TRANSPORT_WINDOW.bytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+  });
+
+  it('keeps child rejection and transport faults out of stream-incomplete', () => {
+    for (const code of [
+      'native-rejection',
+      'native-rejection:15',
+      'GRAPH_SEMANTIC_RECORD_LIMIT',
+      'EPIPE',
+      'session-seq',
+      'session-ack',
+      'session-digest',
+    ]) {
+      expect(sessionFailureCode(code, true, false)).toBe(code);
+    }
+    expect(sessionFailureCode('session-exit', true, false)).toBe('stream-incomplete');
+    expect(sessionFailureCode('native-rejection', false, false)).toBe('native-rejection');
+    expect(sessionFailureCode('session-exit', true, true)).toBe('session-exit');
+  });
+});
+
 describe('replay journal', () => {
   it('rejects a truncated or reordered record', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'workspai-journal-'));
@@ -131,6 +161,66 @@ describe('replay journal', () => {
       const corrupted = Buffer.from(file);
       corrupted[corrupted.byteLength - 40] ^= 1;
       expect(() => readReplayJournal(corrupted)).toThrow(/journal-/);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('coalesces fsync while group deferral is active', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'workspai-journal-group-'));
+    try {
+      const journal = ReplayJournal.create(directory);
+      journal.beginGroupFsyncDeferral();
+      journal.append(2, Buffer.from('one'));
+      journal.append(2, Buffer.from('two'));
+      journal.flushGroupFsync();
+      journal.append(3, Buffer.from('three'));
+      journal.endGroupFsyncDeferral();
+      journal.finish();
+      journal.close();
+      const frames = readReplayJournal(
+        readFileSync(join(directory, 'journal.rjnl')),
+        journal.sessionId
+      );
+      expect(frames.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('persists content clock before build finalize in one deferred fsync group', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'workspai-journal-finalize-'));
+    try {
+      const journal = ReplayJournal.create(directory);
+      journal.beginGroupFsyncDeferral();
+      journal.append(7, Buffer.from('2026-09-26T00:00:00.000Z'));
+      journal.append(23, Buffer.alloc(0));
+      journal.flushGroupFsync();
+      journal.close();
+      const reopened = ReplayJournal.reopen(directory);
+      const frames = readReplayJournal(readFileSync(reopened.path), reopened.sessionId, {
+        requireFinish: false,
+      });
+      reopened.close();
+      const kinds = frames.map((frame) => frame.kind);
+      expect(kinds).toContain(7);
+      expect(kinds).toContain(23);
+      expect(kinds.indexOf(7)).toBeLessThan(kinds.indexOf(23));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a record above the journal byte quota before writing it', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'workspai-journal-quota-'));
+    try {
+      const journal = ReplayJournal.create(directory);
+      const before = readFileSync(join(directory, 'journal.rjnl')).byteLength;
+      expect(() => journal.append(2, Buffer.alloc(32 * 1024 * 1024 + 1))).toThrow(
+        'journal-record-quota'
+      );
+      expect(readFileSync(join(directory, 'journal.rjnl')).byteLength).toBe(before);
+      journal.close();
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

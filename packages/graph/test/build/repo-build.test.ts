@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { loadNodeBundledGraphNativePort } from '../../src/adapters/node/index.js';
 
 import {
   GRAPH_FACT_BATCH_CONTRACT,
@@ -34,6 +35,7 @@ import {
   disposeResidentSessions,
   residentBuildObservations,
 } from '../../src/application/native-partition-session.js';
+import { encodeGraphPartitionIdentity } from '../../src/conformance/portable-identifier-codec.js';
 import {
   createPackageJsonProvider,
   createRepositoryFilesProvider,
@@ -75,6 +77,7 @@ function ports(
   contents: Readonly<Record<string, string>> = { [input.locator]: 'export const ok = 1;' }
 ): GraphProductHostPorts {
   return {
+    loadNative: loadNodeBundledGraphNativePort,
     clock: { now: () => new Date('2026-09-09T12:00:00.000Z') },
     digest: {
       algorithm: 'sha256',
@@ -349,12 +352,19 @@ describe('buildRepoGraph', () => {
       const third = await build();
       const edited = residentBuildObservations().at(-1);
       expect(third.nativeSnapshot).toBeDefined();
-      expect(edited?.encodedPartitionIds.some((id) => id.endsWith(':src/b.ts'))).toBe(true);
-      expect(edited?.encodedPartitionIds.some((id) => id.endsWith(':src/a.ts'))).toBe(false);
+      const identitiesFor = (locator: string) =>
+        new Set(
+          third.providers.map((provider) =>
+            encodeGraphPartitionIdentity(provider.provider.id, provider.provider.version, [locator])
+          )
+        );
+      const changedFileIds = identitiesFor('src/b.ts');
+      const unchangedFileIds = identitiesFor('src/a.ts');
+      const receiptIds = identitiesFor('synthetic:receipt');
+      expect(edited?.encodedPartitionIds.some((id) => changedFileIds.has(id))).toBe(true);
+      expect(edited?.encodedPartitionIds.some((id) => unchangedFileIds.has(id))).toBe(false);
       expect(
-        edited?.encodedPartitionIds.every(
-          (id) => id.endsWith(':src/b.ts') || id.endsWith(':synthetic:receipt')
-        )
+        edited?.encodedPartitionIds.every((id) => changedFileIds.has(id) || receiptIds.has(id))
       ).toBe(true);
     } finally {
       await disposeResidentSessions();
@@ -537,6 +547,8 @@ describe('buildRepoGraph', () => {
         "import express from 'express';\nexpress().get('/express-chain', handler);\nexpress.Router().post('/express-router', handler);\nconst app = express();\napp.get('/fluent-get', handler).post('/fluent-post', handler);\n",
       'src/hono-chain.ts':
         "import { Hono } from 'hono';\nnew Hono().get('/hono-chain', handler);\n",
+      'src/hono-generic.ts':
+        "import { Hono } from 'hono';\nconst app = new Hono<{ Variables: { id: string } }>();\napp.get('/hono-generic', handler);\n",
       'src/cjs-chain.ts': "require('express')().get('/cjs-chain', handler);\n",
     };
     const inputs = Object.entries(contents).map(([locator, content]) => ({
@@ -554,9 +566,39 @@ describe('buildRepoGraph', () => {
     });
     expect(
       result.graph?.nodes.filter((node) => node.kind === 'endpoint').length
-    ).toBeGreaterThanOrEqual(6);
+    ).toBeGreaterThanOrEqual(7);
     expect(result.quality.unknownZones).not.toContainEqual(
       expect.objectContaining({ code: 'graph.route-receiver-unproven' })
+    );
+  });
+
+  it('keeps nested Hono generics proven without treating store calls as routes', async () => {
+    const contents = {
+      'src/hono-nested.ts':
+        "import { Hono } from 'hono';\n" +
+        'type Env<T> = { Variables: { value: T }; Bindings: Record<string, T> };\n' +
+        'const app = new Hono<Env<{ id: string; tags: string[] }>>();\n' +
+        "app.get('/nested', requireUser, nestedHandler);\n" +
+        "app.post('/inline', async (context) => context.json({ ok: true }));\n",
+      'src/store.ts': 'const store = createStore();\n' + 'store.get(routeFromConfig, value);\n',
+    };
+    const inputs = Object.entries(contents).map(([locator, content]) => ({
+      locator,
+      mediaType: 'text/typescript',
+      byteLength: new TextEncoder().encode(content).byteLength,
+      digest: {
+        algorithm: 'sha256' as const,
+        value: createHash('sha256').update(content).digest('hex'),
+      },
+    }));
+    const result = await buildRepoGraph({
+      ...request(createStandardRepositoryProviders(), ports(inputs, contents)),
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+    });
+
+    expect(result.graph?.nodes.filter((node) => node.kind === 'endpoint')).toHaveLength(2);
+    expect(result.quality.unknownZones).not.toContainEqual(
+      expect.objectContaining({ code: 'graph.route-receiver-unproven', scope: 'src/store.ts' })
     );
   });
 
@@ -824,7 +866,6 @@ describe('buildRepoGraph', () => {
       ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
     });
     if (!result.graph) throw new Error(JSON.stringify(result.diagnostics, null, 2));
-
     expect(result).toMatchObject({ status: 'complete', metrics: { providerFacts: 10 } });
     const importEdges = result.graph.edges.filter((edge) => edge.relation === 'imports');
     expect(importEdges).toHaveLength(2);
@@ -915,7 +956,7 @@ describe('buildRepoGraph', () => {
       request(createStandardRepositoryProviders(), ports([sourceInput], { 'src/index.ts': source }))
     );
 
-    expect(result.status).toBe('partial');
+    expect(result.status).toBe('complete');
     expect(result.quality.unknownZones).toContainEqual(
       expect.objectContaining({ code: 'graph.ecmascript-dynamic-import-unsupported' })
     );

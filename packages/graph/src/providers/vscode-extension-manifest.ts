@@ -9,8 +9,11 @@ import {
   type GraphProviderRuntime,
 } from '../contracts/index.js';
 import { isPackageJsonLocator } from './delivery-locators.js';
-import { createObservedEdgeFact } from './observed-edge-fact.js';
-import { decodeUtf8, isRecord, scalarString, warning } from './provider-support.js';
+import { warning } from './provider-support.js';
+import { encodeProviderCountBatchIdentity } from '../conformance/portable-identifier-codec.js';
+import type { GraphNativePort } from '../ports/index.js';
+import { materializeNativeCompactFacts } from './native-compact-materialized.js';
+import { projectVscodeManifestNative } from './vscode-manifest-native.js';
 
 export const VSCODE_EXTENSION_MANIFEST_PROVIDER_ID =
   'workspai.graph.provider.vscode-extension-manifest';
@@ -23,12 +26,19 @@ function manifestInputs(inputs: readonly GraphProviderInput[]): GraphProviderInp
     .sort((left, right) => left.locator.localeCompare(right.locator));
 }
 
-function isVscodeManifest(value: Record<string, unknown>): boolean {
-  const engines = isRecord(value.engines) ? value.engines : {};
-  return Boolean(scalarString(engines.vscode) || isRecord(value.contributes));
-}
-
-export function createVscodeExtensionManifestProvider(): GraphProviderRuntime {
+export function createVscodeExtensionManifestProvider(
+  options: {
+    readonly loadNative?: () => Promise<GraphNativePort | undefined>;
+    readonly native?: GraphNativePort;
+  } = {}
+): GraphProviderRuntime {
+  const loadNative = options.native
+    ? async () => options.native
+    : (options.loadNative ??
+      (async () => {
+        const { loadNodeBundledGraphNativePort } = await import('../adapters/node/index.js');
+        return loadNodeBundledGraphNativePort();
+      }));
   const manifest = {
     contract: GRAPH_PROVIDER_MANIFEST_CONTRACT,
     id: VSCODE_EXTENSION_MANIFEST_PROVIDER_ID,
@@ -74,94 +84,54 @@ export function createVscodeExtensionManifestProvider(): GraphProviderRuntime {
       const diagnostics: GraphDiagnostic[] = [];
       const unknownZones: GraphFactBatch['unknownZones'][number][] = [];
       const processing: GraphFactBatch['processing'][number][] = [];
-      const repository = await request.resolveIdentity({
-        namespace: 'workspai',
-        kind: 'repository',
-        relativeLocator: '.',
-        caseSensitivity: 'sensitive',
-        scope: request.scope,
-      });
-      if (!repository.accepted)
-        throw new Error('VS Code repository identity could not be resolved.');
+      const native = await loadNative();
+      if (!native?.sourcePipelineCommand || !native.canonicalizeFactBatch) {
+        throw new Error('vscode-manifest-native-unavailable');
+      }
 
       for (const [inputIndex, input] of inputs.entries()) {
         if (request.signal?.aborted) throw new Error('VS Code extension collection was cancelled.');
         let outcome: GraphFactBatch['processing'][number]['outcome'] = 'processed';
         const inputDiagnostics: GraphDiagnostic[] = [];
         try {
-          const value: unknown = JSON.parse(
-            decodeUtf8(
-              await request.readInput(input, { maxBytes: MAX_BYTES, signal: request.signal })
-            )
-          );
-          if (!isRecord(value) || !isVscodeManifest(value)) {
-            processing.push({
-              input: { locator: input.locator, digest: input.digest },
-              provider: { id: manifest.id, version: manifest.version },
-              stage: { id: 'vscode-extension-manifest', version: manifest.version },
-              outcome: 'processed',
-              outputDigest: input.digest,
-              diagnostics: [],
-            });
-            continue;
-          }
-          const extension = await request.resolveIdentity({
-            namespace: 'vscode-extension',
-            kind: 'package',
-            relativeLocator: input.locator,
-            caseSensitivity: 'sensitive',
-            scope: request.scope,
+          const source = await request.readInput(input, {
+            maxBytes: MAX_BYTES,
+            signal: request.signal,
           });
-          if (!extension.accepted)
-            throw new Error('VS Code extension identity could not be resolved.');
-          facts.push(
-            createObservedEdgeFact({
-              factId: `fact:vscode-extension:${String(inputIndex).padStart(8, '0')}:${input.digest.value}`,
-              factType: 'manifest.vscode-extension',
-              subject: repository.value.reference,
-              predicate: 'contains',
-              object: extension.value.reference,
-              request,
-              source: input,
-              provider: manifest,
-              evidenceId: `evidence:vscode:${String(inputIndex).padStart(8, '0')}`,
-              sourceKind: 'package-manifest',
-              derivation: 'declared',
-              authority: 'declared',
-              confidence: 1,
-            })
-          );
-          const contributes = isRecord(value.contributes) ? value.contributes : {};
-          const commands = Array.isArray(contributes.commands) ? contributes.commands : [];
-          for (const [commandIndex, rawCommand] of commands.entries()) {
-            const command = isRecord(rawCommand) ? rawCommand : {};
-            const commandId = scalarString(command.command);
-            if (!commandId) continue;
-            const api = await request.resolveIdentity({
-              namespace: 'vscode-command',
-              kind: 'api',
-              relativeLocator: `commands/${encodeURIComponent(commandId)}`,
-              caseSensitivity: 'sensitive',
-              scope: request.scope,
-            });
-            if (!api.accepted) throw new Error('VS Code command identity could not be resolved.');
+          const projected = projectVscodeManifestNative(native, source, {
+            locator: input.locator,
+            scope: request.scope,
+            providerId: manifest.id,
+            providerVersion: manifest.version,
+            digest: input.digest,
+            inputDigest: input.digest,
+            inputIndex,
+            remaining: manifest.limits.maxFacts - facts.length,
+          });
+          if (projected.compact) {
             facts.push(
-              createObservedEdgeFact({
-                factId: `fact:vscode-command:${String(inputIndex).padStart(8, '0')}:${String(commandIndex).padStart(8, '0')}:${input.digest.value}`,
-                factType: 'manifest.vscode-command',
-                subject: extension.value.reference,
-                predicate: 'exposes',
-                object: api.value.reference,
-                request,
-                source: input,
-                provider: manifest,
-                evidenceId: `evidence:vscode:${String(inputIndex).padStart(8, '0')}`,
-                sourceKind: 'package-manifest',
-                derivation: 'declared',
-                authority: 'declared',
-                confidence: 1,
-              })
+              ...materializeNativeCompactFacts(
+                native,
+                projected.compact,
+                input.locator,
+                request.observedAt
+              )
             );
+          }
+          if (projected.truncated) {
+            outcome = 'omitted';
+            const limit = warning(
+              'graph.vscode-command-limit-reached',
+              input.locator,
+              'VS Code commands exceeded the provider fact budget and were truncated.'
+            );
+            diagnostics.push(limit);
+            inputDiagnostics.push(limit);
+            unknownZones.push({
+              code: 'graph.vscode-commands-truncated',
+              scope: input.locator,
+              reason: 'Some declared commands were omitted by the provider resource policy.',
+            });
           }
         } catch {
           const failure = warning(
@@ -191,7 +161,7 @@ export function createVscodeExtensionManifestProvider(): GraphProviderRuntime {
       return {
         contract: GRAPH_FACT_BATCH_CONTRACT,
         provider: { id: manifest.id, version: manifest.version },
-        batchId: `batch:vscode-extension-manifest:${inputs.length}`,
+        batchId: encodeProviderCountBatchIdentity(manifest.id, inputs.length),
         scope: request.scope,
         inputs: inputs.map((input) => ({ locator: input.locator, digest: input.digest })),
         facts,

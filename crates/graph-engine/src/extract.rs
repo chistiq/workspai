@@ -54,6 +54,7 @@ pub enum ExtractError {
     InvalidLanguage,
     SourceTooLarge,
     TooManyDeclarations,
+    NestingLimit,
 }
 
 pub const MAX_DECLARATION_SOURCE_BYTES: usize = 8 * 1024 * 1024;
@@ -151,8 +152,14 @@ impl ExtractError {
             Self::InvalidLanguage => -11,
             Self::SourceTooLarge => -12,
             Self::TooManyDeclarations => -13,
+            Self::NestingLimit => -19,
         }
     }
+}
+
+/// Line-oriented declaration scan matching the TypeScript matrix extractor.
+pub fn matrix_structural_code_view(source: &str, language: Language) -> String {
+    mask_non_code(source, language)
 }
 
 /// Line-oriented declaration scan matching the TypeScript matrix extractor.
@@ -163,7 +170,8 @@ pub fn extract_declarations(
     if source.len() > MAX_DECLARATION_SOURCE_BYTES {
         return Err(ExtractError::SourceTooLarge);
     }
-    let masked = mask_non_code(source, language);
+    let masked = matrix_structural_code_view_checked(source, language)
+        .map_err(|_| ExtractError::NestingLimit)?;
     let mut findings = Vec::new();
     for (index, line) in masked.split('\n').enumerate() {
         let line_number = u32::try_from(index + 1).unwrap_or(u32::MAX);
@@ -188,6 +196,85 @@ pub fn extract_declarations(
     }
     Ok(findings)
 }
+
+pub(crate) fn match_line_declaration(
+    line: &str,
+    language: Language,
+) -> Option<(String, DeclarationKind)> {
+    if let Some((name, kind)) = match_keyword_declaration(line) {
+        return Some((name, kind));
+    }
+    if language.uses_typed_functions() {
+        return match_typed_function(line).map(|name| (name, DeclarationKind::Function));
+    }
+    None
+}
+
+/// First identifier tokens that can begin any keyword-declaration pattern.
+/// Negative filter only: missing ⇒ cannot match; present ⇒ full cascade (TS parity).
+const DECL_LINE_STARTERS: &[&str] = &[
+    "abstract",
+    "actor",
+    "async",
+    "class",
+    "const",
+    "data",
+    "declare",
+    "def",
+    "default",
+    "defmodule",
+    "enum",
+    "export",
+    "final",
+    "fn",
+    "fun",
+    "func",
+    "function",
+    "interface",
+    "internal",
+    "let",
+    "mixin",
+    "module",
+    "object",
+    "open",
+    "override",
+    "private",
+    "protected",
+    "protocol",
+    "pub",
+    "public",
+    "record",
+    "sealed",
+    "struct",
+    "trait",
+    "type",
+    "value",
+    "var",
+];
+
+#[inline]
+fn decl_line_may_match_keyword(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    match bytes[0] {
+        b'@' | b'-' | b'+' => true,
+        b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'$' => {
+            let Some((first, _)) = take_ident_dollar(rest) else {
+                return false;
+            };
+            DECL_LINE_STARTERS.binary_search(&first).is_ok()
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn mask_for_structural_pass(source: &str, language: Language) -> String {
+    mask_non_code(source, language)
+}
+
+pub(crate) use crate::matrix_lex::{scan_matrix_lex, MatrixLexSink, ScanStats};
 
 #[cfg(test)]
 fn strip_c_block_comments(source: &str) -> Cow<'_, str> {
@@ -221,388 +308,66 @@ fn strip_c_block_comments(source: &str) -> Cow<'_, str> {
     Cow::Owned(output)
 }
 
-#[derive(Clone, Copy)]
-enum QuoteMode {
-    Js,
-    Go,
-    CLike,
-    Hash,
-}
-
 fn mask_non_code(source: &str, language: Language) -> String {
-    match language {
-        Language::Python => mask_python(source),
-        Language::Ruby | Language::Elixir => mask_quoted(source, QuoteMode::Hash),
-        Language::Go => mask_quoted(source, QuoteMode::Go),
-        Language::Node | Language::Unspecified => mask_quoted(source, QuoteMode::Js),
-        _ => mask_quoted(source, QuoteMode::CLike),
-    }
+    matrix_structural_code_view_checked(source, language).expect("matrix lex")
 }
 
-fn blank_span(out: &mut [char], from: usize, to: usize) {
-    for slot in out.iter_mut().take(to).skip(from) {
-        if *slot != '\n' && *slot != '\r' {
-            *slot = ' ';
-        }
+pub(crate) fn matrix_structural_code_view_checked(
+    source: &str,
+    language: Language,
+) -> Result<String, crate::matrix_lex::LexError> {
+    struct MaskStringSink {
+        output: String,
+        allocated: u64,
     }
-}
-
-fn mask_quoted(source: &str, mode: QuoteMode) -> String {
-    if !source.as_bytes().iter().any(|byte| match mode {
-        QuoteMode::Hash => matches!(*byte, b'#' | b'"' | b'\''),
-        QuoteMode::Go => matches!(*byte, b'/' | b'"' | b'\'' | b'`'),
-        QuoteMode::Js => matches!(*byte, b'/' | b'"' | b'\'' | b'`'),
-        QuoteMode::CLike => matches!(*byte, b'/' | b'"' | b'\''),
-    }) {
-        return source.to_string();
-    }
-    let mut chars: Vec<char> = source.chars().collect();
-    let n = chars.len();
-    let mut i = 0;
-    fn mask_line_comment(chars: &[char], out: &mut [char], i: &mut usize, n: usize) {
-        let start = *i;
-        while *i < n && chars[*i] != '\n' && chars[*i] != '\r' {
-            *i += 1;
+    impl MatrixLexSink for MaskStringSink {
+        fn code_span(
+            &mut self,
+            source: &str,
+            start: usize,
+            end: usize,
+            _utf16_start: u32,
+            _line_start: u32,
+        ) {
+            self.output.push_str(&source[start..end]);
+            self.allocated = self.allocated.saturating_add((end - start) as u64);
         }
-        blank_span(out, start, *i);
-    }
-    fn mask_block_comment(chars: &[char], out: &mut [char], i: &mut usize, n: usize) {
-        let start = *i;
-        *i += 2;
-        while *i < n && !(chars[*i] == '*' && *i + 1 < n && chars[*i + 1] == '/') {
-            *i += 1;
-        }
-        if *i < n {
-            *i += 2;
-        }
-        blank_span(out, start, *i);
-    }
-    fn mask_simple_string(
-        chars: &[char],
-        out: &mut [char],
-        i: &mut usize,
-        n: usize,
-        quote: char,
-        raw: bool,
-    ) {
-        let start = *i;
-        *i += 1;
-        while *i < n {
-            let current = chars[*i];
-            if !raw && current == '\\' {
-                *i += 2;
-                continue;
-            }
-            if current == quote {
-                *i += 1;
-                break;
-            }
-            if quote != '`' && (current == '\n' || current == '\r') {
-                break;
-            }
-            *i += 1;
-        }
-        blank_span(out, start, *i);
-    }
-    fn can_begin_js_regex(chars: &[char], index: usize) -> bool {
-        let mut cursor = index;
-        while cursor > 0 {
-            let previous = chars[cursor - 1];
-            if matches!(previous, ' ' | '\t' | '\u{000b}' | '\u{000c}') {
-                cursor -= 1;
-                continue;
-            }
-            if (previous == '+' || previous == '-') && cursor > 1 && chars[cursor - 2] == previous {
-                return false;
-            }
-            if matches!(previous, ')' | '\'' | '"' | '`' | ']') {
-                return false;
-            }
-            if previous.is_ascii_alphanumeric() || previous == '_' || previous == '$' {
-                let mut start = cursor - 1;
-                while start > 0 {
-                    let before = chars[start - 1];
-                    if before.is_ascii_alphanumeric() || before == '_' || before == '$' {
-                        start -= 1;
-                        continue;
+        fn masked_span(
+            &mut self,
+            source: &str,
+            start: usize,
+            end: usize,
+            _utf16_start: u32,
+            _line_start: u32,
+        ) {
+            // Blank one UTF-16 code unit per space (TypeScript `maskQuoted` parity).
+            for ch in source[start..end].chars() {
+                if ch == '\n' || ch == '\r' {
+                    self.output.push(ch);
+                } else {
+                    let units = ch.len_utf16();
+                    for _ in 0..units {
+                        self.output.push(' ');
                     }
-                    break;
                 }
-                return [
-                    "return",
-                    "throw",
-                    "case",
-                    "else",
-                    "do",
-                    "in",
-                    "typeof",
-                    "void",
-                    "delete",
-                    "new",
-                    "await",
-                    "yield",
-                    "instanceof",
-                ]
-                .iter()
-                .any(|keyword| chars[start..cursor].iter().copied().eq(keyword.chars()));
             }
-            return true;
+            self.allocated = self.allocated.saturating_add((end - start) as u64);
         }
-        true
+        fn newline(&mut self, _byte_offset: usize, _utf16_offset: u32, _line: u32) {}
     }
-    fn mask_regex(chars: &[char], out: &mut [char], i: &mut usize, n: usize) {
-        let start = *i;
-        *i += 1;
-        let mut in_class = false;
-        while *i < n {
-            let current = chars[*i];
-            if current == '\\' {
-                *i += 2;
-                continue;
-            }
-            if current == '[' && !in_class {
-                in_class = true;
-                *i += 1;
-                continue;
-            }
-            if current == ']' && in_class {
-                in_class = false;
-                *i += 1;
-                continue;
-            }
-            if !in_class && (current == '\n' || current == '\r') {
-                break;
-            }
-            if current == '/' && !in_class {
-                *i += 1;
-                while *i < n && chars[*i].is_ascii_alphabetic() {
-                    *i += 1;
-                }
-                break;
-            }
-            *i += 1;
-        }
-        blank_span(out, start, *i);
-    }
-    fn scan_code(
-        chars: &[char],
-        out: &mut [char],
-        i: &mut usize,
-        n: usize,
-        mode: QuoteMode,
-        until: Option<char>,
-    ) {
-        let mut depth = 0usize;
-        while *i < n {
-            let current = chars[*i];
-            if until == Some('}') && current == '}' && depth == 0 {
-                if current != '\n' && current != '\r' {
-                    out[*i] = ' ';
-                }
-                *i += 1;
-                return;
-            }
-            if until == Some('}') && current == '{' {
-                depth += 1;
-            } else if until == Some('}') && current == '}' && depth > 0 {
-                depth -= 1;
-            }
-            if current == '/'
-                && *i + 1 < n
-                && chars[*i + 1] == '/'
-                && !matches!(mode, QuoteMode::Hash)
-            {
-                mask_line_comment(chars, out, i, n);
-                continue;
-            }
-            if current == '#' && matches!(mode, QuoteMode::Hash) {
-                mask_line_comment(chars, out, i, n);
-                continue;
-            }
-            if current == '/'
-                && *i + 1 < n
-                && chars[*i + 1] == '*'
-                && !matches!(mode, QuoteMode::Hash)
-            {
-                mask_block_comment(chars, out, i, n);
-                continue;
-            }
-            if current == '/'
-                && matches!(mode, QuoteMode::Js)
-                && (*i + 1 >= n || (chars[*i + 1] != '/' && chars[*i + 1] != '*'))
-                && can_begin_js_regex(chars, *i)
-            {
-                mask_regex(chars, out, i, n);
-                continue;
-            }
-            if current == '\'' || current == '"' {
-                mask_simple_string(chars, out, i, n, current, false);
-                continue;
-            }
-            if current == '`' && matches!(mode, QuoteMode::Js) {
-                mask_template(chars, out, i, n, mode);
-                continue;
-            }
-            if current == '`' && matches!(mode, QuoteMode::Go) {
-                mask_simple_string(chars, out, i, n, '`', true);
-                continue;
-            }
-            *i += 1;
-        }
-    }
-    fn mask_template(chars: &[char], out: &mut [char], i: &mut usize, n: usize, mode: QuoteMode) {
-        if chars[*i] != '\n' && chars[*i] != '\r' {
-            out[*i] = ' ';
-        }
-        *i += 1;
-        while *i < n {
-            let current = chars[*i];
-            if current == '\\' {
-                if current != '\n' && current != '\r' {
-                    out[*i] = ' ';
-                }
-                *i += 1;
-                if *i < n && chars[*i] != '\n' && chars[*i] != '\r' {
-                    out[*i] = ' ';
-                }
-                *i += 1;
-                continue;
-            }
-            if current == '`' {
-                out[*i] = ' ';
-                *i += 1;
-                return;
-            }
-            if current == '$' && *i + 1 < n && chars[*i + 1] == '{' {
-                out[*i] = ' ';
-                out[*i + 1] = ' ';
-                *i += 2;
-                scan_code(chars, out, i, n, mode, Some('}'));
-                continue;
-            }
-            if current != '\n' && current != '\r' {
-                out[*i] = ' ';
-            }
-            *i += 1;
-        }
-    }
-    scan_code(&chars.clone(), &mut chars, &mut i, n, mode, None);
-    chars.into_iter().collect()
-}
-
-fn mask_python(source: &str) -> String {
-    if !source
-        .as_bytes()
-        .iter()
-        .any(|byte| matches!(*byte, b'#' | b'"' | b'\''))
-    {
-        return source.to_string();
-    }
-    let mut chars: Vec<char> = source.chars().collect();
-    let n = chars.len();
-    let mut i = 0;
-    fn prefix_at(chars: &[char], quote_index: usize) -> String {
-        let mut cursor = quote_index;
-        let mut prefix = String::new();
-        while cursor > 0 {
-            let previous = chars[cursor - 1];
-            if !"rRuUfFbB".contains(previous) {
-                break;
-            }
-            prefix.insert(0, previous);
-            cursor -= 1;
-        }
-        prefix
-    }
-    fn mask_string(
-        chars: &[char],
-        out: &mut [char],
-        i: &mut usize,
-        n: usize,
-        triple: bool,
-        quote: char,
-        interpolating: bool,
-    ) {
-        let mut start = *i;
-        *i += if triple { 3 } else { 1 };
-        while *i < n {
-            let current = chars[*i];
-            if current == '\\' {
-                *i += 2;
-                continue;
-            }
-            if triple
-                && current == quote
-                && *i + 2 < n
-                && chars[*i + 1] == quote
-                && chars[*i + 2] == quote
-            {
-                *i += 3;
-                break;
-            }
-            if !triple && current == quote {
-                *i += 1;
-                break;
-            }
-            if !triple && (current == '\n' || current == '\r') {
-                break;
-            }
-            if interpolating && current == '{' && *i + 1 < n && chars[*i + 1] == '{' {
-                *i += 2;
-                continue;
-            }
-            if interpolating && current == '{' {
-                blank_span(out, start, *i);
-                out[*i] = ' ';
-                *i += 1;
-                scan_python(chars, out, i, n, Some('}'));
-                start = *i;
-                continue;
-            }
-            *i += 1;
-        }
-        blank_span(out, start, *i);
-    }
-    fn scan_python(chars: &[char], out: &mut [char], i: &mut usize, n: usize, until: Option<char>) {
-        let mut depth = 0usize;
-        while *i < n {
-            let current = chars[*i];
-            if until == Some('}') && current == '}' && depth == 0 {
-                out[*i] = ' ';
-                *i += 1;
-                return;
-            }
-            if until == Some('}') && current == '{' {
-                depth += 1;
-            } else if until == Some('}') && current == '}' && depth > 0 {
-                depth -= 1;
-            }
-            if current == '#' {
-                let start = *i;
-                while *i < n && chars[*i] != '\n' && chars[*i] != '\r' {
-                    *i += 1;
-                }
-                blank_span(out, start, *i);
-                continue;
-            }
-            if current == '\'' || current == '"' {
-                let triple = *i + 2 < n && chars[*i + 1] == current && chars[*i + 2] == current;
-                let interpolating = prefix_at(chars, *i)
-                    .chars()
-                    .any(|item| item == 'f' || item == 'F');
-                mask_string(chars, out, i, n, triple, current, interpolating);
-                continue;
-            }
-            *i += 1;
-        }
-    }
-    let snapshot = chars.clone();
-    scan_python(&snapshot, &mut chars, &mut i, n, None);
-    chars.into_iter().collect()
+    let mut sink = MaskStringSink {
+        output: String::with_capacity(source.len()),
+        allocated: 0,
+    };
+    let _stats = scan_matrix_lex(source, language, &mut sink)?;
+    Ok(sink.output)
 }
 
 fn match_keyword_declaration(line: &str) -> Option<(String, DeclarationKind)> {
     let rest = ltrim_js(line);
+    if !decl_line_may_match_keyword(rest) {
+        return None;
+    }
     if let Some(name) = match_export_async_function(rest) {
         return Some((last_identifier(&name), DeclarationKind::Function));
     }
@@ -1066,6 +831,24 @@ mod tests {
     }
 
     #[test]
+    fn nested_literals_use_explicit_frames_and_checked_limits() {
+        for (open, close, language) in [
+            ("`x${", "}`", Language::Node),
+            ("f'{", "}'", Language::Python),
+        ] {
+            let source = format!("{}target(){}", open.repeat(1000), close.repeat(1000));
+            let masked = matrix_structural_code_view_checked(&source, language).unwrap();
+            assert!(masked.contains("target()"));
+            assert_eq!(masked.encode_utf16().count(), source.encode_utf16().count());
+            let too_deep = format!("{}target(){}", open.repeat(4100), close.repeat(4100));
+            assert_eq!(
+                extract_declarations(&too_deep, language),
+                Err(ExtractError::NestingLimit)
+            );
+        }
+    }
+
+    #[test]
     fn extracts_one_declaration_per_official_offline_language() {
         assert!(
             names("export function listItems(): void {}\n", Language::Node)
@@ -1214,6 +997,112 @@ mod tests {
             extract_declarations(&source, Language::Node),
             Err(ExtractError::SourceTooLarge)
         );
+    }
+
+    #[test]
+    fn mask_preserves_calls_after_template_interpolation() {
+        let source = "function wrap() { const _ = `${42}`; c0(); }\n";
+        let masked = matrix_structural_code_view(source, Language::Node);
+        assert!(masked.contains("c0"), "masked={masked:?}");
+    }
+
+    fn js_utf16_code_unit_count(text: &str) -> usize {
+        text.chars().map(|ch| ch.len_utf16()).sum()
+    }
+
+    #[test]
+    fn matrix_code_view_preserves_js_utf16_length_for_supplementary_chars() {
+        let source = "const s = \"🎉\";\nfoo();\n";
+        let masked = matrix_structural_code_view(source, Language::Node);
+        assert_eq!(
+            js_utf16_code_unit_count(&masked),
+            js_utf16_code_unit_count(source),
+            "masked={masked:?}"
+        );
+        assert!(masked.contains("foo"), "masked={masked:?}");
+    }
+
+    #[test]
+    fn matrix_lex_decodes_full_source_for_template_smoke() {
+        struct FullSink {
+            decoded: u64,
+        }
+        impl MatrixLexSink for FullSink {
+            fn code_span(
+                &mut self,
+                _source: &str,
+                start: usize,
+                end: usize,
+                _utf16_start: u32,
+                _line_start: u32,
+            ) {
+                self.decoded = self.decoded.saturating_add((end - start) as u64);
+            }
+            fn masked_span(
+                &mut self,
+                _source: &str,
+                start: usize,
+                end: usize,
+                _utf16_start: u32,
+                _line_start: u32,
+            ) {
+                self.decoded = self.decoded.saturating_add((end - start) as u64);
+            }
+            fn newline(&mut self, _byte_offset: usize, _utf16_offset: u32, _line: u32) {}
+        }
+        let source = "function wrap() { const _ = `${42}`; c0(); }\n";
+        let mut sink = FullSink { decoded: 0 };
+        let stats = scan_matrix_lex(source, Language::Node, &mut sink).expect("scan");
+        assert_eq!(
+            stats.lexical_bytes_decoded,
+            source.len() as u64,
+            "sink decoded={}",
+            sink.decoded
+        );
+    }
+
+    #[test]
+    fn decl_line_starter_prefilter_preserves_keyword_hits() {
+        assert!(DECL_LINE_STARTERS.windows(2).all(|w| w[0] < w[1]));
+        let hits = [
+            "export function foo() {}",
+            "  async function bar() {}",
+            "export default function baz() {}",
+            "const x = 1;",
+            "def hello():",
+            "defmodule Foo do",
+            "func (r *T) Method() {}",
+            "pub(crate) fn inner() {}",
+            "pub struct S;",
+            "@interface Foo",
+            "-(void)doThing",
+            "public function phpFn() {}",
+            "default function bareDefault() {}",
+        ];
+        for line in hits {
+            assert!(
+                match_keyword_declaration(line).is_some(),
+                "expected hit for {line:?}"
+            );
+        }
+        let misses = [
+            "return x;",
+            "if (x) {}",
+            "foo();",
+            "  .map(x => x)",
+            "{",
+            "",
+            "    // comment-like but code channel",
+            "this.x = 1;",
+            "await bar();",
+            "import x from 'y';",
+        ];
+        for line in misses {
+            assert!(
+                match_keyword_declaration(line).is_none(),
+                "expected miss for {line:?}"
+            );
+        }
     }
 
     #[test]

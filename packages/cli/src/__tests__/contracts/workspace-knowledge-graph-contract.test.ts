@@ -15,6 +15,11 @@ import {
 } from '../../contracts/workspace-knowledge-graph-contract.js';
 import { WORKSPACE_KNOWLEDGE_SEARCH_SCHEMA_VERSION } from '../../workspace-knowledge-graph-query.js';
 import { WORKSPACE_GRAPH_TOKEN_EFFICIENCY_SCHEMA_VERSION } from '../../workspace-graph-token-efficiency.js';
+import {
+  createWorkspaceKnowledgeGraphGeneration,
+  sealWorkspaceKnowledgeGraph,
+} from '../../workspace-knowledge-graph-generation.js';
+import type { WorkspaceKnowledgeGraph } from '../../contracts/workspace-knowledge-graph-contract.js';
 
 type Schema = {
   properties?: Record<string, any>;
@@ -109,6 +114,20 @@ describe('workspace-knowledge-graph.v1 contract', () => {
       diagnostics: [],
     };
     expect(validate(minimal), JSON.stringify(validate.errors)).toBe(true);
+    const current = sealWorkspaceKnowledgeGraph({
+      ...minimal,
+      generation: createWorkspaceKnowledgeGraphGeneration([
+        {
+          scopeId: 'workspace',
+          graphContractId: 'workspai.graph.canonical-graph',
+          graphContractVersion: '0.1.0-candidate',
+          inputsDigest: 'a'.repeat(64),
+          providerSetDigest: 'b'.repeat(64),
+          compositionPolicyDigest: 'c'.repeat(64),
+        },
+      ]),
+    } as WorkspaceKnowledgeGraph);
+    expect(validate(current), JSON.stringify(validate.errors)).toBe(true);
 
     const sourceKindsThatBypassTheModel = ['workspace-contract', 'workspace-sources'];
     for (const kind of sourceKindsThatBypassTheModel) {

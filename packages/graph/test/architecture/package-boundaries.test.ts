@@ -60,7 +60,7 @@ describe('Graph architecture boundaries', () => {
     expect(engineManifest).toMatch(/\[dependencies\]\s*$/m);
     expect(fs.existsSync(path.join(repositoryRoot, 'Cargo.lock'))).toBe(true);
     expect(packageManifest.files).not.toContain('crates');
-    expect(packageManifest.scripts?.['native:build']).toBe('node scripts/build-rust-wasm.mjs');
+    expect(packageManifest.scripts?.['native:build']).toBe('node scripts/build-rust-native.mjs');
     expect(ci).toContain('toolchain: "1.85.1"');
     expect(ci).toContain('targets: wasm32-unknown-unknown');
   });

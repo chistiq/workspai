@@ -69,10 +69,11 @@ function hashFile(path: string): string {
 
 function copyVerified(source: string, destination: string): number {
   const input = openSync(source, 'r');
-  const output = openSync(destination, 'w', 0o600);
-  const buffer = Buffer.alloc(1024 * 1024);
+  let output: number | undefined;
   let total = 0;
   try {
+    output = openSync(destination, 'w', 0o600);
+    const buffer = Buffer.alloc(1024 * 1024);
     let read = 0;
     do {
       read = readSync(input, buffer, 0, buffer.length, null);
@@ -88,8 +89,11 @@ function copyVerified(source: string, destination: string): number {
     } while (read > 0);
     fsyncSync(output);
   } finally {
-    closeSync(input);
-    closeSync(output);
+    try {
+      if (output !== undefined) closeSync(output);
+    } finally {
+      closeSync(input);
+    }
   }
   return total;
 }
@@ -224,31 +228,6 @@ export function snapshotFormat(path: string): 'WGP1' | 'WGP2' {
     closeSync(source);
   }
   return magic.toString('ascii') === 'WGP2' ? 'WGP2' : 'WGP1';
-}
-
-export function snapshotBytesForDecode(packed: Buffer): Buffer {
-  if (packed.subarray(0, 4).toString('ascii') !== 'WGP2') return packed;
-  if (packed.readUInt32LE(4) !== 1) throw new Error('snapshot-segment');
-  const count = packed.readUInt32LE(8);
-  if (packed.byteLength !== 12 + count * 41) throw new Error('snapshot-segment');
-  const parts = new Map<number, Buffer>();
-  for (let index = 0; index < count; index += 1) {
-    const at = 12 + index * 41;
-    const kind = packed[at] ?? 0;
-    const digest = packed.subarray(at + 9, at + 41).toString('hex');
-    parts.set(kind, readFileSync(join(nativeSnapshotRoot(), 'segments', digest)));
-  }
-  const header = Buffer.alloc(8);
-  header.write('WGP1', 0, 'ascii');
-  header.writeUInt32LE(1, 4);
-  return Buffer.concat([
-    header,
-    parts.get(1) ?? Buffer.alloc(0),
-    parts.get(2) ?? Buffer.alloc(0),
-    parts.get(3) ?? Buffer.alloc(0),
-    parts.get(5) ?? Buffer.alloc(0),
-    parts.get(6) ?? Buffer.alloc(0),
-  ]);
 }
 
 function linkPublishedSegments(sourcePath: string): void {
@@ -420,6 +399,46 @@ export function openNativeSnapshot(id: string): {
       throw new Error('snapshot-corrupt');
     }
     return { manifest, packed, release };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+/**
+ * Validates snapshot metadata without copying the packed graph into Node.
+ * The resident Rust query process verifies the packed file and every segment
+ * before serving materialized pages.
+ */
+export function openNativeSnapshotManifest(id: string): {
+  readonly manifest: NativeSnapshotManifest;
+  release(): void;
+} {
+  if (!/^[a-f0-9]{64}$/u.test(id)) throw new Error('snapshot-id');
+  const path = snapshotPath(id);
+  const release = retainReader(id);
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath(id), 'utf8')) as NativeSnapshotManifest;
+    if (
+      manifest.schema !== SNAPSHOT_SCHEMA ||
+      manifest.lifecycle !== 'published' ||
+      manifest.packedDigest !== id ||
+      !Number.isSafeInteger(manifest.packedBytes) ||
+      manifest.packedBytes < 12 ||
+      statSync(path).size !== manifest.packedBytes ||
+      !/^[a-f0-9]{64}$/u.test(manifest.factDigest) ||
+      !/^[a-f0-9]{64}$/u.test(manifest.contentDigest) ||
+      ![
+        manifest.factCount,
+        manifest.nodeCount,
+        manifest.edgeCount,
+        manifest.decisionCount,
+        manifest.unresolvedCount,
+      ].every((value) => Number.isSafeInteger(value) && value >= 0)
+    ) {
+      throw new Error('snapshot-corrupt');
+    }
+    return { manifest, release };
   } catch (error) {
     release();
     throw error;

@@ -1,16 +1,15 @@
 import {
-  GraphNativeAdapterLoadError,
   createNodeRustWasmGraphNativePort,
   routeGraphNativeTraversal,
   type GraphNativePort,
   type GraphNativeTraversalRequest,
-  type GraphNativeTraversalRoute,
 } from './graph-package-runtime.js';
+import { requireWorkspaceNativePort } from './graph-package-workspace-algorithms.js';
 
 import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
 
 export const GRAPH_NATIVE_HOST_USER_SELECTABLE = false as const;
-export const GRAPH_NATIVE_HOST_SEMANTIC_AUTHORITY = 'typescript' as const;
+export const GRAPH_NATIVE_HOST_SEMANTIC_AUTHORITY = 'rust' as const;
 export const GRAPH_NATIVE_HOST_DYNAMIC_DOWNLOAD = 'prohibited' as const;
 
 export interface HostGraphNativeReachabilityRequest {
@@ -21,11 +20,11 @@ export interface HostGraphNativeReachabilityRequest {
 }
 
 export interface HostGraphNativeReachabilityRoute {
-  readonly engine: GraphNativeTraversalRoute['engine'];
-  readonly reason: GraphNativeTraversalRoute['reason'];
+  readonly engine: 'rust-wasm';
+  readonly reason: 'native-executed';
   readonly entityIds: readonly string[];
   readonly userSelectable: false;
-  readonly semanticAuthority: 'typescript';
+  readonly semanticAuthority: 'rust';
   readonly dynamicDownload: 'prohibited';
 }
 
@@ -60,34 +59,28 @@ export function encodeWorkspaceGraphNativeRequest(
       nodeCount: entityIds.length,
       edges,
       start,
-      maxDepth: Number.isInteger(maxDepth) && maxDepth >= 0 ? maxDepth : entityIds.length,
+      maxDepth:
+        Number.isInteger(maxDepth) && maxDepth >= 0
+          ? Math.min(maxDepth, entityIds.length)
+          : entityIds.length,
     },
     entityIds,
   };
 }
 
 /**
- * Loads the product-bundled engine when the artifact is present. Missing or
- * invalid artifacts stay TypeScript-only; they never download, prompt, or
- * become Graph authority.
+ * Loads the verified product-bundled engine. Missing/invalid artifacts fail
+ * closed; this boundary has no TypeScript traversal or download fallback.
  */
-export async function loadHostGraphNativePort(
-  engineUrl?: URL
-): Promise<GraphNativePort | undefined> {
-  try {
-    return engineUrl
-      ? await createNodeRustWasmGraphNativePort(engineUrl)
-      : await createNodeRustWasmGraphNativePort();
-  } catch (error) {
-    if (error instanceof GraphNativeAdapterLoadError) return undefined;
-    throw error;
-  }
+export async function loadHostGraphNativePort(engineUrl?: URL): Promise<GraphNativePort> {
+  return engineUrl
+    ? await createNodeRustWasmGraphNativePort(engineUrl)
+    : await createNodeRustWasmGraphNativePort();
 }
 
 /**
- * Routes reachability through the bundled engine only when it matches
- * TypeScript. Users never select an engine and a mismatch never silently
- * weakens the returned entity set.
+ * Executes reachability once in Rust. Host validates returned integer handles
+ * and maps them to the request's entity IDs without rerunning traversal.
  */
 export function routeHostGraphReachability(
   input: HostGraphNativeReachabilityRequest
@@ -98,10 +91,13 @@ export function routeHostGraphReachability(
     input.maxDepth
   );
   if (!encoded) return undefined;
-  const routed = routeGraphNativeTraversal(encoded.request, input.native);
+  const routed = routeGraphNativeTraversal(
+    encoded.request,
+    input.native ?? requireWorkspaceNativePort()
+  );
   return {
-    engine: routed.engine,
-    reason: routed.reason,
+    engine: 'rust-wasm',
+    reason: 'native-executed',
     entityIds: routed.nodes.flatMap((index) => {
       const id = encoded.entityIds[index];
       return id ? [id] : [];

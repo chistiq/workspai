@@ -185,7 +185,7 @@ describe('workspai-graph CLI', () => {
     expect(test.output.join('')).toContain('workspai.graph.cli-result.v1');
     expect(test.output.join('')).toContain('3 rejected');
     expect(test.output.join('')).toContain(
-      'CLI authority remains prohibited during G8 shadow comparison'
+      'Results report unsupported inputs and resource limits explicitly'
     );
     expect(test.output.join('')).toContain('Query presets:');
     expect(test.output.join('')).toContain('entryPoints');

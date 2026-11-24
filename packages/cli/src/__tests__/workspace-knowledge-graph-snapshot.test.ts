@@ -1,3 +1,8 @@
+import {
+  createWorkspaceKnowledgeGraphGeneration,
+  sealWorkspaceKnowledgeGraph,
+} from '../workspace-knowledge-graph-generation.js';
+import { GRAPH_PACKAGE_COMPATIBILITY_RENDERER_VERSION } from '../graph-package-compatibility-renderer.js';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -5,6 +10,7 @@ import { promisify } from 'node:util';
 
 import fsExtra from 'fs-extra';
 import { afterEach, describe, expect, it } from 'vitest';
+import * as generationModule from '../workspace-knowledge-graph-generation.js';
 
 import {
   WORKSPACE_INTELLIGENCE_ARTIFACTS,
@@ -16,6 +22,7 @@ import { hashWorkspaceModel } from '../workspace-model-hash.js';
 import { readWorkspaceKnowledgeGraphSnapshot } from '../workspace-knowledge-graph-snapshot.js';
 import { computeWorkspaceKnowledgeGraphInputFingerprint } from '../workspace-knowledge-graph.js';
 import { buildCleanGitEnv } from '../utils/git-worktree.js';
+import { isAdmissibleWorkspaceKnowledgeGraph } from '../workspace-knowledge-graph-admission.js';
 
 describe('workspace knowledge graph snapshot', () => {
   const roots: string[] = [];
@@ -38,6 +45,13 @@ describe('workspace knowledge graph snapshot', () => {
     await Promise.all(roots.splice(0).map((root) => fsExtra.remove(root)));
   });
 
+  async function saveGraph(root: string, graph: WorkspaceKnowledgeGraph): Promise<void> {
+    await fsExtra.outputJson(
+      path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph),
+      sealWorkspaceKnowledgeGraph(graph)
+    );
+  }
+
   async function fixture(options: { git?: boolean; nestedGitProject?: boolean } = {}): Promise<{
     root: string;
     model: WorkspaceModel;
@@ -48,9 +62,24 @@ describe('workspace knowledge graph snapshot', () => {
     const topology = {
       schemaVersion: 'workspace-dependency-graph.v1',
       generatedAt: '2026-08-10T00:00:00.000Z',
-      nodes: [],
+      nodes: options.nestedGitProject ? [{ id: 'app', path: 'app' }] : [],
       edges: [],
-      stats: { nodeCount: 0, edgeCount: 0, inferredEdges: 0, contractEdges: 0, manualEdges: 0 },
+      stats: {
+        nodeCount: options.nestedGitProject ? 1 : 0,
+        edgeCount: 0,
+        inferredEdges: 0,
+        contractEdges: 0,
+        manualEdges: 0,
+        authoritativeEdges: 0,
+        lowConfidenceEdges: 0,
+        orphanCount: options.nestedGitProject ? 1 : 0,
+        connectedNodeCount: 0,
+        density: 0,
+        edgeCoverageRatio: options.nestedGitProject ? 0 : 1,
+        evidenceCoverageRatio: 1,
+        hotspotCount: 0,
+        hasCycle: false,
+      },
     };
     const projects = options.nestedGitProject
       ? [{ name: 'app', path: 'app', runtime: 'rust', framework: 'rust' }]
@@ -75,6 +104,16 @@ describe('workspace knowledge graph snapshot', () => {
     const graph = {
       schemaVersion: WORKSPACE_INTELLIGENCE_ARTIFACT_SCHEMAS.knowledgeGraph,
       generatedAt: '2026-08-10T00:00:00.000Z',
+      generation: createWorkspaceKnowledgeGraphGeneration([
+        {
+          scopeId: projects[0]?.name ?? 'workspace',
+          graphContractId: 'fixture.graph',
+          graphContractVersion: '1',
+          inputsDigest: 'a'.repeat(64),
+          providerSetDigest: 'b'.repeat(64),
+          compositionPolicyDigest: 'c'.repeat(64),
+        },
+      ]),
       source: {
         kind: 'workspace-model',
         artifact: WORKSPACE_INTELLIGENCE_ARTIFACTS.model,
@@ -120,10 +159,7 @@ describe('workspace knowledge graph snapshot', () => {
       workspaceFileLimit: 100,
     });
     await fsExtra.outputJson(path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS.model), model);
-    await fsExtra.outputJson(
-      path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph),
-      graph
-    );
+    await saveGraph(root, graph);
     return { root, model, graph };
   }
 
@@ -133,6 +169,112 @@ describe('workspace knowledge graph snapshot', () => {
       status: 'hit',
       model: { workspace: { name: 'snapshot' } },
       graph: { workspace: { name: 'snapshot' } },
+    });
+    const result = await readWorkspaceKnowledgeGraphSnapshot(root);
+    if (result.status !== 'hit') throw new Error('Expected snapshot hit.');
+    expect(Object.isFrozen(result.graph)).toBe(true);
+    expect(Object.isFrozen(result.graph.entities)).toBe(true);
+    expect(Object.isFrozen(result.graph.generation?.scopes)).toBe(true);
+  });
+
+  it('uses Rust integrity and has no legacy integrity checker in the product module', async () => {
+    const { root } = await fixture();
+    expect(generationModule).not.toHaveProperty('workspaceKnowledgeGraphIntegrityMatches');
+    expect(await readWorkspaceKnowledgeGraphSnapshot(root)).toMatchObject({
+      status: 'hit',
+      integrityAuthority: 'rust',
+    });
+  });
+
+  it.each([3, 4])('reuses topology ratios published with %i decimal places', async (digits) => {
+    const { root, model, graph } = await fixture();
+    const projects = Array.from({ length: 6 }, (_, i) => ({
+      name: `app-${i}`,
+      path: `app-${i}`,
+      runtime: 'rust',
+      framework: 'rust',
+    }));
+    for (const project of projects)
+      await fsExtra.outputFile(path.join(root, project.path, 'main.rs'), 'fn main() {}');
+    model.projects = projects as WorkspaceModel['projects'];
+    const topology = graph.projectTopology;
+    topology.nodes = projects.map((p) => ({ id: p.name, path: p.path }));
+    topology.edges = [
+      {
+        from: 'app-0',
+        to: 'app-1',
+        kind: 'package-dep',
+        source: 'inferred',
+        confidence: 'high',
+        evidence: [],
+      },
+    ];
+    const round = (n: number) => Math.round(n * 10 ** digits) / 10 ** digits;
+    Object.assign(topology.stats, {
+      nodeCount: 6,
+      edgeCount: 1,
+      inferredEdges: 1,
+      connectedNodeCount: 2,
+      orphanCount: 4,
+      density: round(1 / 30),
+      edgeCoverageRatio: round(2 / 6),
+      evidenceCoverageRatio: 0,
+    });
+    model.projectTopology = topology;
+    model.graph = topology;
+    graph.source.hash = hashWorkspaceModel(model);
+    graph.source.inputs = await computeWorkspaceKnowledgeGraphInputFingerprint({
+      workspacePath: root,
+      projects: projects.map((p) => ({ id: p.name, path: p.path })),
+      projectFileLimit: 100,
+      workspaceFileLimit: 100,
+    });
+    await fsExtra.outputJson(path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS.model), model);
+    await saveGraph(root, graph);
+    expect(await readWorkspaceKnowledgeGraphSnapshot(root)).toMatchObject({ status: 'hit' });
+    // A value between the two published representations is still invalid.
+    topology.stats.density = 0.0332;
+    await saveGraph(root, graph);
+    expect(await readWorkspaceKnowledgeGraphSnapshot(root)).toEqual({
+      status: 'miss',
+      reason: 'invalid-graph',
+    });
+  });
+
+  it('invalidates a pre-cutover provider result even when its model and inputs still match', async () => {
+    const { root, graph } = await fixture();
+    graph.providers = [
+      {
+        id: 'workspai.legacy.source',
+        version: '1',
+        status: 'passed',
+        permission: 'filesystem-read',
+        discoveredEntities: 0,
+        discoveredRelations: 0,
+        proofCount: 0,
+        diagnostics: [],
+      },
+    ] as WorkspaceKnowledgeGraph['providers'];
+    await saveGraph(root, graph);
+    await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+      status: 'miss',
+      reason: 'source-mismatch',
+    });
+    graph.providers = [
+      {
+        id: 'scope:workspai.graph.package',
+        version: GRAPH_PACKAGE_COMPATIBILITY_RENDERER_VERSION,
+        status: 'passed',
+        permission: 'filesystem-read',
+        discoveredEntities: 0,
+        discoveredRelations: 0,
+        proofCount: 0,
+        diagnostics: [],
+      },
+    ] as WorkspaceKnowledgeGraph['providers'];
+    await saveGraph(root, graph);
+    await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toMatchObject({
+      status: 'hit',
     });
   });
 
@@ -282,10 +424,7 @@ describe('workspace knowledge graph snapshot', () => {
   it('rejects a graph whose source hash does not match the model', async () => {
     const { root, graph } = await fixture();
     graph.source.hash = '0'.repeat(64);
-    await fsExtra.outputJson(
-      path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph),
-      graph
-    );
+    await saveGraph(root, graph);
     await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
       status: 'miss',
       reason: 'source-mismatch',
@@ -319,10 +458,7 @@ describe('workspace knowledge graph snapshot', () => {
   it('rejects legacy graph snapshots without a live-input fingerprint', async () => {
     const { root, graph } = await fixture();
     delete graph.source.inputs;
-    await fsExtra.outputJson(
-      path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph),
-      graph
-    );
+    await saveGraph(root, graph);
     await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
       status: 'miss',
       reason: 'missing-input-fingerprint',
@@ -333,10 +469,7 @@ describe('workspace knowledge graph snapshot', () => {
     const { root, graph } = await fixture({ git: true });
     if (!graph.source.inputs) throw new Error('Expected graph input fingerprint.');
     graph.source.inputs.hash = 'f'.repeat(64);
-    await fsExtra.outputJson(
-      path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph),
-      graph
-    );
+    await saveGraph(root, graph);
     await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
       status: 'miss',
       reason: 'live-input-mismatch',
@@ -345,14 +478,130 @@ describe('workspace knowledge graph snapshot', () => {
 
   it('rejects snapshots containing explicitly stale proof evidence', async () => {
     const { root, graph } = await fixture();
-    graph.proofs.push({ freshness: 'stale' } as WorkspaceKnowledgeGraph['proofs'][number]);
-    await fsExtra.outputJson(
-      path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph),
-      graph
-    );
+    graph.proofs.push({
+      id: 'stale',
+      provider: 'workspai.graph.package',
+      artifact: 'src/main.rs',
+      observedAt: graph.generatedAt,
+      derivation: 'extracted',
+      trust: 'observed',
+      confidence: 'high',
+      freshness: 'stale',
+    });
+    graph.quality.proofCount = 1;
+    await saveGraph(root, graph);
     await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
       status: 'miss',
       reason: 'stale-proof',
     });
+  });
+  it.each(['entities', 'relations', 'proofs', 'providers', 'diagnostics'] as const)(
+    'rejects malformed %s without throwing',
+    async (collection) => {
+      const { root, graph } = await fixture();
+      (graph[collection] as unknown[]).push(null);
+      await saveGraph(root, graph);
+      await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+        status: 'miss',
+        reason: 'invalid-graph',
+      });
+    }
+  );
+  it('invalidates an incompatible renderer epoch', async () => {
+    const { root, graph } = await fixture();
+    graph.providers.push({
+      id: 'workspai.graph.package',
+      version: 'unsupported-renderer-epoch',
+      status: 'passed',
+      permission: 'filesystem-read',
+      discoveredEntities: 0,
+      discoveredRelations: 0,
+      proofCount: 0,
+      diagnostics: [],
+    });
+    await saveGraph(root, graph);
+    await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+      status: 'miss',
+      reason: 'source-mismatch',
+    });
+  });
+
+  it('rejects valid-looking body edits whose artifact integrity seal is stale', async () => {
+    const { root, graph } = await fixture();
+    const sealed = sealWorkspaceKnowledgeGraph(graph);
+    sealed.entities.push({
+      id: 'unbound',
+      kind: 'file',
+      label: 'x',
+      identity: { key: 'x', scope: 'workspace', aliases: [], fingerprint: 'f'.repeat(64) },
+      attributes: {},
+      proofIds: [],
+    });
+    sealed.quality.entityCount = 1;
+    await fsExtra.outputJson(
+      path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph),
+      sealed
+    );
+    await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+      status: 'miss',
+      reason: 'integrity-mismatch',
+    });
+  });
+  it('rejects duplicate and dangling project topology records', async () => {
+    const { root, graph } = await fixture();
+    graph.projectTopology.nodes.push(
+      { id: 'duplicate', path: 'one' },
+      { id: 'duplicate', path: 'two' }
+    );
+    graph.projectTopology.stats.nodeCount = 2;
+    await saveGraph(root, graph);
+    await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+      status: 'miss',
+      reason: 'invalid-graph',
+    });
+  });
+
+  it.each(['completeness', 'bindingCoverage', 'entityProofCoverageRatio'] as const)(
+    'rejects malformed optional quality %s before returning a graph',
+    async (field) => {
+      const { root, graph } = await fixture();
+      (graph.quality as unknown as Record<string, unknown>)[field] = null;
+      await saveGraph(root, graph);
+      await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+        status: 'miss',
+        reason: 'invalid-graph',
+      });
+    }
+  );
+
+  it('rejects dangling proof memberships and foreign project ownership', async () => {
+    const { root, graph } = await fixture();
+    graph.entities.push({
+      id: 'file',
+      kind: 'file',
+      label: 'file',
+      identity: { key: 'file', scope: 'workspace', aliases: [], fingerprint: 'f'.repeat(64) },
+      attributes: {},
+      proofIds: ['missing'],
+    });
+    graph.quality.entityCount = 1;
+    await saveGraph(root, graph);
+    await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+      status: 'miss',
+      reason: 'invalid-graph',
+    });
+    graph.entities[0]!.proofIds = [];
+    graph.entities[0]!.projectId = 'foreign';
+    await saveGraph(root, graph);
+    await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+      status: 'miss',
+      reason: 'invalid-graph',
+    });
+  });
+
+  it('bounds oversized collections before inspecting their records', async () => {
+    const { graph } = await fixture();
+    graph.entities = new Array(1_000_001);
+    expect(isAdmissibleWorkspaceKnowledgeGraph(graph)).toBe(false);
   });
 });

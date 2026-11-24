@@ -19,7 +19,7 @@ import {
   summarizeGraphShadowStructuralDeltas,
   summarizeGraphShadowUnknownCauses,
 } from '../src/graph-shadow-parity.js';
-import { buildWorkspaceKnowledgeGraph } from '../src/workspace-knowledge-graph.js';
+import { buildWorkspaceKnowledgeGraph } from '../src/__tests__/support/workspace-knowledge-graph-oracle.js';
 import { WORKSPACE_INTELLIGENCE_ARTIFACTS } from '../src/contracts/workspace-intelligence-runtime-registry.js';
 import { hashCanonicalJson } from '../src/workspace-model-hash.js';
 

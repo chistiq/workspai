@@ -10,6 +10,7 @@ import {
   contentAddressedFactCacheStats,
   contentAddressedFactKey,
   contentAddressedGet,
+  contentAddressedPutTrustedFrozenIfAbsent,
   createContentAddressedFactSession,
   disposeContentAddressedFactSession,
   runWithContentAddressedFactSession,
@@ -25,6 +26,31 @@ function inSession<T>(fn: () => T): T {
 }
 
 describe('content-addressed fact memo', () => {
+  it('accepts only deeply frozen snapshots on the zero-copy store path', () => {
+    inSession(() => {
+      const mutableKey = contentAddressedFactKey({
+        extractorId: 'test.trusted-frozen',
+        extractorVersion: 'v1',
+        contentDigest: 'mutable',
+      });
+      expect(contentAddressedPutTrustedFrozenIfAbsent(mutableKey, { nested: { ok: true } })).toBe(
+        false
+      );
+      expect(contentAddressedGet(mutableKey)).toBeUndefined();
+
+      const frozenKey = contentAddressedFactKey({
+        extractorId: 'test.trusted-frozen',
+        extractorVersion: 'v1',
+        contentDigest: 'frozen',
+      });
+      const frozen = Object.freeze({ nested: Object.freeze({ ok: true }) });
+      expect(contentAddressedPutTrustedFrozenIfAbsent(frozenKey, frozen)).toBe(true);
+      const hit = contentAddressedGet<typeof frozen>(frozenKey);
+      expect(hit).toEqual(frozen);
+      expect(hit).not.toBe(frozen);
+    });
+  });
+
   it('does not fall back to a process-global cache outside a session', () => {
     const key = contentAddressedFactKey({
       extractorId: 'test.unbound',

@@ -1,3 +1,4 @@
+import { referenceGraphNativeTraversal } from '../support/native-traversal-oracle.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,10 +19,7 @@ import {
   normalizeGraphEntityIdentity,
   resolveGraphEntityIdentity,
 } from '../../src/conformance/index.js';
-import {
-  referenceGraphNativeTraversal,
-  routeGraphNativeTraversal,
-} from '../../src/application/route-native-traversal.js';
+import { routeGraphNativeTraversal } from '../../src/application/route-native-traversal.js';
 import type { GraphNativePort, GraphNativeTraversalRequest } from '../../src/ports/index.js';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -223,11 +221,9 @@ describe('Graph locator-identity public contract', () => {
       maxDepth: 2,
     };
     const reference = referenceGraphNativeTraversal(request);
-    expect(routeGraphNativeTraversal(request, undefined)).toEqual({
-      engine: 'typescript',
-      reason: 'native-unavailable',
-      nodes: reference,
-    });
+    expect(() => routeGraphNativeTraversal(request, undefined)).toThrow(
+      'GRAPH_NATIVE_REACHABILITY_UNAVAILABLE'
+    );
 
     const native: GraphNativePort = {
       descriptor: {
@@ -239,7 +235,7 @@ describe('Graph locator-identity public contract', () => {
         userToolchain: 'not-required',
         maxNodes: 1_000_000,
         maxEdges: 5_000_000,
-        maxMemoryBytes: 268_435_456,
+        maxMemoryBytes: 805_306_368,
       },
       artifactDigest: { algorithm: 'sha256', value: 'a'.repeat(64) },
       traverseReachable: () => ({
@@ -251,7 +247,7 @@ describe('Graph locator-identity public contract', () => {
     };
     expect(routeGraphNativeTraversal(request, native)).toEqual({
       engine: 'rust-wasm',
-      reason: 'parity-qualified',
+      reason: 'native-executed',
       nodes: reference,
     });
 

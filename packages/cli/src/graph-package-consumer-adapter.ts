@@ -18,8 +18,8 @@ import {
   type WorkspaceKnowledgeEvidenceQuery,
   type WorkspaceKnowledgePathQuery,
   type WorkspaceKnowledgeSearchResult,
-} from './workspace-knowledge-graph-query.js';
-import { buildWorkspaceKnowledgeGraph } from './workspace-knowledge-graph.js';
+} from './graph-package-query-adapter.js';
+import { buildWorkspaceKnowledgeGraph } from './graph-package-primary.js';
 import type { BuildWorkspaceKnowledgeGraphOptions } from './workspace-knowledge-graph.js';
 import {
   routeHostGraphReachability,
@@ -28,11 +28,11 @@ import {
 import type { WorkspaceKnowledgeGraphChangeOverlay } from './contracts/workspace-knowledge-graph-change-overlay-contract.js';
 
 /**
- * G8 production authority remains the released CLI composer. Package-primary
- * cutover is a later governed decision and must never happen by silent fallback.
+ * Local production authority is the independent Rust graph. Package-primary
+ * replacement is explicitly authorized for this worktree; silent fallback is prohibited.
  */
-export const GRAPH_CONSUMER_RUNTIME_AUTHORITY = 'official-internal-graph-capability' as const;
-export const GRAPH_CONSUMER_PACKAGE_PRIMARY = false as const;
+export const GRAPH_CONSUMER_RUNTIME_AUTHORITY = 'independent-rust-graph' as const;
+export const GRAPH_CONSUMER_PACKAGE_PRIMARY = true as const;
 export const GRAPH_CONSUMER_SILENT_FALLBACK = 'prohibited' as const;
 export const GRAPH_PACKAGE_PRIMARY_NOT_ADMITTED = 'GRAPH_PACKAGE_PRIMARY_NOT_ADMITTED' as const;
 export const GRAPH_PACKAGE_PRIMARY_COMPARE_OVERLAY =
@@ -65,8 +65,8 @@ export type GraphConsumerSurfaceId = (typeof GRAPH_CONSUMER_SURFACE_IDS)[number]
 
 export interface GraphConsumerParityStatus {
   readonly id: GraphConsumerSurfaceId;
-  readonly authority: 'legacy-cli-composer' | 'released-cli-with-package-shadow';
-  readonly packagePrimary: false;
+  readonly authority: 'independent-rust-graph';
+  readonly packagePrimary: true;
   readonly fallback: 'prohibited';
   readonly adapter: 'implemented-local-candidate';
   readonly shadowReady: true;
@@ -116,16 +116,15 @@ export interface PackageIntelligenceConsumerParity {
 export function graphConsumerParityStatuses(): readonly GraphConsumerParityStatus[] {
   return GRAPH_CONSUMER_SURFACE_IDS.map((id) => ({
     id,
-    authority:
-      id === 'g8-shadow-bridge' ? 'released-cli-with-package-shadow' : 'legacy-cli-composer',
-    packagePrimary: false,
+    authority: 'independent-rust-graph',
+    packagePrimary: true,
     fallback: 'prohibited',
     adapter: 'implemented-local-candidate',
     shadowReady: true,
   }));
 }
 
-/** Production consumer path. Remains the released CLI composer during G8. */
+/** Production consumer path: independent package only, without legacy fallback. */
 export async function resolveWorkspaceKnowledgeGraphForConsumer(
   options: BuildWorkspaceKnowledgeGraphOptions
 ): Promise<WorkspaceKnowledgeGraph> {
@@ -137,7 +136,7 @@ export class GraphPackagePrimaryNotAdmittedError extends Error {
 
   constructor() {
     super(
-      'Package-primary Graph execution is not admitted. G8 remains shadow-only and silent fallback is prohibited.'
+      'This historical comparison entry is not a production producer. Use the explicitly authorized package-primary producer; silent fallback is prohibited.'
     );
     this.name = 'GraphPackagePrimaryNotAdmittedError';
   }
@@ -159,7 +158,7 @@ export class GraphPackagePrimaryCompareOverlayError extends Error {
  *
  * Production consumers must not call executePackagePrimaryWithCompare. That
  * function is a fail-closed comparison receipt only and never publishes package
- * graph truth while GRAPH_CONSUMER_PACKAGE_PRIMARY remains false.
+ * graph truth; the production producer is a separate explicitly authorized path.
  */
 export async function refuseUnadmittedPackagePrimaryExecution(): Promise<never> {
   throw new GraphPackagePrimaryNotAdmittedError();

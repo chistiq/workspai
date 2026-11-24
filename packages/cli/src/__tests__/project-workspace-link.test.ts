@@ -22,7 +22,14 @@ import {
   selectBoundedProjectLensEntities,
   syncProjectIntelligenceLens,
 } from '../project-intelligence-lens.js';
-import type { WorkspaceKnowledgeEntity } from '../contracts/workspace-knowledge-graph-contract.js';
+import type {
+  WorkspaceKnowledgeEntity,
+  WorkspaceKnowledgeGraph,
+} from '../contracts/workspace-knowledge-graph-contract.js';
+import {
+  createWorkspaceKnowledgeGraphGeneration,
+  sealWorkspaceKnowledgeGraph,
+} from '../workspace-knowledge-graph-generation.js';
 import {
   buildAgentBootstrapReceipt,
   PROJECT_AGENT_ENTRY_RELATIVE_PATH,
@@ -30,6 +37,9 @@ import {
   WORKSPAI_AGENT_ENTRY_START,
 } from '../project-agent-entry.js';
 import { hashWorkspaceModel } from '../workspace-model-hash.js';
+import { inferWorkspaceDependencyGraph } from '../workspace-dependency-graph.js';
+import { computeWorkspaceKnowledgeGraphInputFingerprint } from '../workspace-knowledge-graph.js';
+import { readWorkspaceKnowledgeGraphSnapshot } from '../workspace-knowledge-graph-snapshot.js';
 import type { WorkspaceModel } from '../workspace-model.js';
 import { normalizeRegistryPath } from '../utils/registry-path.js';
 import { resolveRepositoryLocalSymlinkFile } from '../utils/repository-local-symlink.js';
@@ -399,14 +409,30 @@ describe('project workspace binding', () => {
   it('writes a portable project lens and preserves user-authored AGENTS content', async () => {
     const { workspacePath, projectPath } = await fixture();
     await fsp.writeFile(path.join(projectPath, 'AGENTS.md'), '# Team rules\n\nKeep this text.\n');
+    // Establish managed entry files and ignore policy before binding the
+    // snapshot to live inputs. A first-time policy change invalidates a graph.
+    await syncProjectIntelligenceLens({
+      workspacePath,
+      projectPath,
+      projectName: 'web',
+      relationship: 'adopted',
+      mode: 'managed',
+      now: new Date('2026-07-27T00:00:00.000Z'),
+    });
     const model = {
       schemaVersion: 'workspace-model.v1',
       generatedAt: '2026-07-27T00:00:00.000Z',
       workspace: { name: 'workspace', root: '.', profile: 'polyglot' },
+      projectTopology: await inferWorkspaceDependencyGraph({
+        workspacePath,
+        model: { projects: [{ name: 'web', path: 'external/web', absolutePath: projectPath }] },
+        now: new Date('2026-07-27T00:00:00.000Z'),
+      }),
       projects: [
         {
           name: 'web',
           path: 'external/web',
+          absolutePath: projectPath,
           kind: 'frontend',
           runtime: 'node',
           runtimeCandidates: ['node', 'python'],
@@ -427,178 +453,194 @@ describe('project workspace binding', () => {
     );
     await fsp.writeFile(
       path.join(workspacePath, '.workspai', 'reports', 'workspace-knowledge-graph.json'),
-      `${JSON.stringify({
-        schemaVersion: 'workspace-knowledge-graph.v1',
-        generatedAt: '2026-07-27T00:00:00.000Z',
-        source: {
-          kind: 'workspace-model',
-          artifact: '.workspai/reports/workspace-model.json',
-          hashAlgorithm: 'sha256',
-          hash: hashWorkspaceModel(model),
-        },
-        workspace: { name: 'workspace' },
-        projectTopology: {
-          schemaVersion: 'workspace-dependency-graph.v1',
+      `${JSON.stringify(
+        sealWorkspaceKnowledgeGraph({
+          schemaVersion: 'workspace-knowledge-graph.v1',
           generatedAt: '2026-07-27T00:00:00.000Z',
-          nodes: [],
-          edges: [],
-          diagnostics: [],
-          summary: {},
-        },
-        entities: [
-          {
-            id: 'project:web',
-            kind: 'project',
-            label: 'web',
-            projectId: 'web',
-            identity: { key: 'web', scope: 'project', aliases: [], fingerprint: 'b'.repeat(64) },
-            attributes: {},
-            proofIds: ['proof:web'],
-          },
-          {
-            id: 'service:web:dashboard',
-            kind: 'service',
-            label: 'web dashboard',
-            projectId: 'web',
-            identity: {
-              key: 'web dashboard',
-              scope: 'project',
-              aliases: [],
-              fingerprint: 'a'.repeat(64),
+          generation: createWorkspaceKnowledgeGraphGeneration([
+            {
+              scopeId: 'web',
+              graphContractId: 'workspace-knowledge-graph',
+              graphContractVersion: 'v1',
+              inputsDigest: 'a'.repeat(64),
+              providerSetDigest: 'b'.repeat(64),
+              compositionPolicyDigest: 'c'.repeat(64),
             },
-            attributes: { surface: 'webview' },
-            proofIds: ['proof:web'],
+          ]),
+          source: {
+            kind: 'workspace-model',
+            artifact: '.workspai/reports/workspace-model.json',
+            hashAlgorithm: 'sha256',
+            hash: hashWorkspaceModel(model),
+            inputs: await computeWorkspaceKnowledgeGraphInputFingerprint({
+              workspacePath,
+              projects: [{ id: 'web', path: 'external/web', absolutePath: projectPath }],
+              projectFileLimit: 100_000,
+              workspaceFileLimit: 100_000,
+            }),
           },
-          {
-            id: 'package:web:npm',
-            kind: 'package',
-            label: '@example/web',
-            projectId: 'web',
-            identity: {
-              key: 'package:web:npm',
-              scope: 'project',
-              aliases: [],
-              fingerprint: '1'.repeat(64),
+          workspace: { name: 'workspace', profile: 'polyglot' },
+          projectTopology: model.projectTopology,
+          entities: [
+            {
+              id: 'project:web',
+              kind: 'project',
+              label: 'web',
+              projectId: 'web',
+              identity: { key: 'web', scope: 'project', aliases: [], fingerprint: 'b'.repeat(64) },
+              attributes: {},
+              proofIds: ['proof:web'],
             },
-            attributes: { ecosystem: 'npm', manifest: 'external/web/package.json' },
-            proofIds: ['proof:web'],
+            {
+              id: 'service:web:dashboard',
+              kind: 'service',
+              label: 'web dashboard',
+              projectId: 'web',
+              identity: {
+                key: 'web dashboard',
+                scope: 'project',
+                aliases: [],
+                fingerprint: 'a'.repeat(64),
+              },
+              attributes: { surface: 'webview' },
+              proofIds: ['proof:web'],
+            },
+            {
+              id: 'package:web:npm',
+              kind: 'package',
+              label: '@example/web',
+              projectId: 'web',
+              identity: {
+                key: 'package:web:npm',
+                scope: 'project',
+                aliases: [],
+                fingerprint: '1'.repeat(64),
+              },
+              attributes: { ecosystem: 'npm', manifest: 'external/web/package.json' },
+              proofIds: ['proof:web'],
+            },
+            {
+              id: 'file:web:generated',
+              kind: 'file',
+              label: 'external/web/src/generated/client.ts',
+              projectId: 'web',
+              identity: {
+                key: 'file:web:generated',
+                scope: 'project',
+                aliases: [],
+                fingerprint: '2'.repeat(64),
+              },
+              attributes: { language: 'typescript', generated: true },
+              proofIds: ['proof:web'],
+            },
+            ...Array.from({ length: 100 }, (_, index) => ({
+              id: `symbol:web:${index.toString().padStart(3, '0')}`,
+              kind: 'symbol',
+              label: `symbol-${index}`,
+              projectId: 'web',
+              identity: {
+                key: `symbol-${index}`,
+                scope: 'project',
+                aliases: [],
+                fingerprint: 'f'.repeat(64),
+              },
+              attributes: { symbolKind: 'function' },
+              proofIds: ['proof:web'],
+            })),
+            {
+              id: 'endpoint:web:users',
+              kind: 'endpoint',
+              label: 'GET /users',
+              projectId: 'web',
+              identity: {
+                key: 'GET /users',
+                scope: 'project',
+                aliases: [],
+                fingerprint: 'c'.repeat(64),
+              },
+              attributes: { method: 'GET', path: '/users' },
+              proofIds: ['proof:web'],
+            },
+            {
+              id: 'deployment:web',
+              kind: 'deployment',
+              label: 'web deployment',
+              projectId: 'web',
+              identity: {
+                key: 'web deployment',
+                scope: 'project',
+                aliases: [],
+                fingerprint: 'd'.repeat(64),
+              },
+              attributes: { environment: 'production' },
+              proofIds: ['proof:web'],
+            },
+            {
+              id: 'test:web',
+              kind: 'test-suite',
+              label: 'web contract tests',
+              projectId: 'web',
+              identity: {
+                key: 'web contract tests',
+                scope: 'project',
+                aliases: [],
+                fingerprint: 'e'.repeat(64),
+              },
+              attributes: { command: 'npm test' },
+              proofIds: ['proof:web'],
+            },
+          ],
+          relations: [
+            {
+              id: 'relation:web:users',
+              from: 'project:web',
+              to: 'endpoint:web:users',
+              kind: 'exposes',
+              derivation: 'extracted',
+              trust: 'observed',
+              confidence: 'high',
+              proofIds: ['proof:web'],
+            },
+          ],
+          proofs: [
+            {
+              id: 'proof:web',
+              provider: 'metadata',
+              artifact: '.workspai/project.json',
+              observedAt: '2026-07-27T00:00:00.000Z',
+              derivation: 'authored',
+              trust: 'authoritative',
+              confidence: 'high',
+              freshness: 'fresh',
+            },
+          ],
+          providers: [],
+          quality: {
+            entityCount: 107,
+            relationCount: 1,
+            proofCount: 1,
+            entityProofCoverageRatio: 1,
+            relationProofCoverageRatio: 1,
+            providerSuccessRatio: 1,
+            conflictCount: 0,
+            unknownCount: 0,
+            portable: true,
+            secretValuesEmitted: false,
           },
-          {
-            id: 'file:web:generated',
-            kind: 'file',
-            label: 'external/web/src/generated/client.ts',
-            projectId: 'web',
-            identity: {
-              key: 'file:web:generated',
-              scope: 'project',
-              aliases: [],
-              fingerprint: '2'.repeat(64),
-            },
-            attributes: { language: 'typescript', generated: true },
-            proofIds: ['proof:web'],
-          },
-          ...Array.from({ length: 100 }, (_, index) => ({
-            id: `symbol:web:${index.toString().padStart(3, '0')}`,
-            kind: 'symbol',
-            label: `symbol-${index}`,
-            projectId: 'web',
-            identity: {
-              key: `symbol-${index}`,
-              scope: 'project',
-              aliases: [],
-              fingerprint: 'f'.repeat(64),
-            },
-            attributes: { symbolKind: 'function' },
-            proofIds: ['proof:web'],
+          diagnostics: Array.from({ length: 24 }, (_, index) => ({
+            code: `graph.large-repository-${index.toString().padStart(2, '0')}`,
+            severity: 'warning',
+            message: `Large repository diagnostic ${index}`,
           })),
-          {
-            id: 'endpoint:web:users',
-            kind: 'endpoint',
-            label: 'GET /users',
-            projectId: 'web',
-            identity: {
-              key: 'GET /users',
-              scope: 'project',
-              aliases: [],
-              fingerprint: 'c'.repeat(64),
-            },
-            attributes: { method: 'GET', path: '/users' },
-            proofIds: ['proof:web'],
-          },
-          {
-            id: 'deployment:web',
-            kind: 'deployment',
-            label: 'web deployment',
-            projectId: 'web',
-            identity: {
-              key: 'web deployment',
-              scope: 'project',
-              aliases: [],
-              fingerprint: 'd'.repeat(64),
-            },
-            attributes: { environment: 'production' },
-            proofIds: ['proof:web'],
-          },
-          {
-            id: 'test:web',
-            kind: 'test-suite',
-            label: 'web contract tests',
-            projectId: 'web',
-            identity: {
-              key: 'web contract tests',
-              scope: 'project',
-              aliases: [],
-              fingerprint: 'e'.repeat(64),
-            },
-            attributes: { command: 'npm test' },
-            proofIds: ['proof:web'],
-          },
-        ],
-        relations: [
-          {
-            id: 'relation:web:users',
-            from: 'project:web',
-            to: 'endpoint:web:users',
-            kind: 'exposes',
-            derivation: 'extracted',
-            trust: 'observed',
-            confidence: 'high',
-            proofIds: ['proof:web'],
-          },
-        ],
-        proofs: [
-          {
-            id: 'proof:web',
-            provider: 'metadata',
-            artifact: '.workspai/project.json',
-            observedAt: '2026-07-27T00:00:00.000Z',
-            derivation: 'authored',
-            trust: 'authoritative',
-            confidence: 'high',
-            freshness: 'fresh',
-          },
-        ],
-        providers: [],
-        quality: {
-          entityCount: 105,
-          relationCount: 1,
-          proofCount: 1,
-          entityProofCoverageRatio: 1,
-          relationProofCoverageRatio: 1,
-          providerSuccessRatio: 1,
-          conflictCount: 0,
-          unknownCount: 0,
-          portable: true,
-          secretValuesEmitted: false,
-        },
-        diagnostics: Array.from({ length: 24 }, (_, index) => ({
-          code: `graph.large-repository-${index.toString().padStart(2, '0')}`,
-          severity: 'warning',
-          message: `Large repository diagnostic ${index}`,
-        })),
-      })}\n`
+        } as WorkspaceKnowledgeGraph)
+      )}\n`
     );
 
+    const admittedSnapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath);
+    expect(
+      admittedSnapshot,
+      admittedSnapshot.status === 'miss' ? admittedSnapshot.reason : undefined
+    ).toMatchObject({ status: 'hit' });
     const result = await syncProjectIntelligenceLens({
       workspacePath,
       projectPath,
@@ -644,7 +686,7 @@ describe('project workspace binding', () => {
         graph: 'fresh',
         graphMatchesModel: true,
       },
-      topology: { status: 'unavailable' },
+      topology: { status: 'unproven' },
     });
     expect(context.project.runtimeCandidates).toEqual(['node', 'python']);
     expect(context.intelligence.languages).toEqual({
@@ -862,6 +904,18 @@ describe('project workspace binding', () => {
       relationship: 'adopted',
     });
     expect(staleContext.intelligence.entityCount).toBe(0);
+    const staleReceipt = await buildAgentBootstrapReceipt({
+      startPath: projectPath,
+      forAgent: 'claude',
+      validateLiveInputs: false,
+    });
+    expect(staleReceipt.checks).toContainEqual(
+      expect.objectContaining({ id: 'canonical-graph-binding', status: 'failed' })
+    );
+    expect(staleReceipt.checks).toContainEqual(
+      expect.objectContaining({ id: 'live-inputs', status: 'warning' })
+    );
+
     expect(staleContext.intelligence.diagnostics).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ code: 'project.context.graph-model-mismatch' }),

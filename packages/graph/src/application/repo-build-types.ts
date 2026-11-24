@@ -63,11 +63,70 @@ export interface GraphRepoBuildRequest {
     readonly quality?: GraphQualityReport;
     readonly receipt?: GraphCompositionReceipt;
   };
+  /**
+   * Internal proof from the incremental planner that all inventory leaves and
+   * semantic stamps are unchanged. Allows reuse of the receipt-bound graph
+   * when bounded stream payloads were deliberately not retained.
+   */
+  readonly verifiedIncrementalCanonicalReuse?: boolean;
+  /** Prior provider statuses to preserve when the planner proves a true no-op. */
+  readonly verifiedIncrementalProviderSummaries?: readonly GraphProviderRunSummary[];
   /** Pre-admitted inventory; when set the host file source is not reread. */
   readonly admittedInputs?: readonly GraphProviderInput[];
+  /** Materialize the native snapshot when a caller needs a graph object for incremental reuse. */
+  readonly materializeNativeSnapshot?: boolean;
+  readonly nativeInput?: import('./native-input-configuration.js').GraphNativeInputConfiguration;
+  /**
+   * Request-scoped Rust structural source batch flag. When omitted, the product
+   * boundary reads env once; mid-build env mutation must not affect this call.
+   */
+  readonly rustStructuralSource?: boolean;
+  /**
+   * Request-scoped `source.file` native projection flag. When omitted, the
+   * product boundary reads env once; providers must not re-read live env.
+   */
+  /** @deprecated source.file always uses Rust; this flag cannot restore TS projection. */
+  readonly rustSourceFileNative?: boolean;
+  /** Experimental compact source-edge projection; resolved once per build. */
+  readonly rustSourceEdgesNative?: boolean;
+  readonly rustCallGraphNative?: boolean;
+  /** @deprecated Product identity is Rust-owned for every build; this flag is ignored. */
+  readonly rustIdentityNative?: boolean;
+  /**
+   * Experimental retained Rust source pipeline (analyze→index→identity→compact).
+   * Default off. Requires compact source-edge ingest.
+   */
+  /** @deprecated Source-declarations always runs SP1; false no longer restores TS compute. */
+  readonly rustSourcePipelineNative?: boolean;
+  readonly sourcePipelineReadConcurrency?: number;
+  /**
+   * Opt-in Rust repository-routes observation (RRBR/RRBB). Default off.
+   */
+  readonly rustRepositoryRoutesNative?: boolean;
 }
 
 export interface GraphRepoBuildMetrics {
+  readonly nativeIdentity?: Readonly<{
+    nativeUniqueInputs: number;
+    nativeConsumers: number;
+    rejectedConsumers: number;
+    typescriptFallbackConsumers: number;
+    batchCalls: number;
+    cacheHits: number;
+    /** Scalar compatibility consumers; may hit the legacy memoizer. Not hash count. */
+    typescriptScalarResolverConsumers: number;
+    readonly typescriptScalarResolverByKind?: Readonly<Record<string, number>>;
+    /** Actual legacy identity digest invocations, excluding memoizer hits. */
+    readonly typescriptIdentityDigestCalls?: number;
+  }>;
+  readonly nativeCallGraph?: import('./native-call-graph-telemetry.js').NativeCallGraphCounts;
+  readonly nativeSourceEdgeProjection?: readonly Readonly<
+    import('./native-source-edge-telemetry.js').NativeSourceEdgeCounts
+  >[];
+  /** Opt-in SP1 retained pipeline; absent when flag off. */
+  readonly nativeSourcePipeline?: import('./native-source-pipeline-telemetry.js').NativeSourcePipelineCounts;
+  /** Opt-in Rust repository-routes observation; absent when flag off. */
+  readonly nativeRepositoryRoutes?: import('./native-repository-routes-telemetry.js').NativeRepositoryRoutesCounts;
   readonly inputFiles: number;
   readonly inputBytes: number;
   readonly providerFacts: number;
@@ -103,6 +162,7 @@ export interface GraphRepoBuildMetrics {
   readonly cacheMisses?: number;
   readonly phaseTimings?: readonly GraphRepoPhaseTiming[];
   readonly compositionTimings?: GraphCompositionTimings;
+  readonly nativeAttempt?: import('./composition-types.js').GraphCompositionNativeAttempt;
   readonly providerTimings?: readonly {
     readonly providerId: string;
     readonly detectionMs: number;
@@ -121,6 +181,8 @@ export interface GraphRepoBuildMetrics {
    * and is not estimated retained bytes.
    */
   readonly processLifetimePeakRssBytes?: number;
+  /** Source-declarations Rust structural batch product telemetry when the batch path ran. */
+  readonly sourceDeclarationsStructuralBatch?: import('./structural-source-batch-product-telemetry.js').SourceDeclarationsStructuralBatchProductSnapshot;
 }
 
 export interface GraphRepoBuildQuality {

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -8,6 +9,33 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const SCRIPT_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPOSITORY_ROOT = path.resolve(SCRIPT_DIRECTORY, "..");
 const ALLOWED_LETTERLIKE_SYMBOLS = new Set([0x2139]);
+const UNICODE_TEST_VECTOR_LINES = JSON.parse(
+  fs.readFileSync(
+    new URL("./english-unicode-test-vectors.v1.json", import.meta.url),
+    "utf8",
+  ),
+).lines;
+
+// Exact, reviewed test-vector lines only. New or edited Unicode text still fails;
+// this is not an exemption for a directory, language or complete source file.
+export function filterApprovedUnicodeTestVectors(
+  content,
+  file,
+  violations,
+  approved = UNICODE_TEST_VECTOR_LINES,
+) {
+  const hashes = new Set(approved[file] ?? []);
+  if (!hashes.size) return violations;
+  const lines = content.split("\n");
+  return violations.filter(
+    (violation) =>
+      !hashes.has(
+        createHash("sha256")
+          .update(lines[violation.line - 1] ?? "")
+          .digest("hex"),
+      ),
+  );
+}
 
 function lineNumberAt(content, index) {
   let line = 1;
@@ -101,8 +129,13 @@ export function scanRepository(options = {}) {
     violations.push(...findNonEnglishTextViolations(file, file));
     const buffer = readCandidate(repositoryRoot, file, mode);
     if (!buffer || looksBinary(buffer)) continue;
+    const content = buffer.toString("utf8");
     violations.push(
-      ...findNonEnglishTextViolations(buffer.toString("utf8"), file),
+      ...filterApprovedUnicodeTestVectors(
+        content,
+        file,
+        findNonEnglishTextViolations(content, file),
+      ),
     );
   }
 

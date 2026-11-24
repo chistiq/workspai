@@ -25,7 +25,7 @@ function port(
       userToolchain: 'not-required',
       maxNodes: 1_000_000,
       maxEdges: 5_000_000,
-      maxMemoryBytes: 268_435_456,
+      maxMemoryBytes: 805_306_368,
     },
     artifactDigest: { algorithm: 'sha256', value: 'a'.repeat(64) },
     traverseReachable: () => ({

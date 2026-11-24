@@ -1,6 +1,13 @@
 import type { WisDigestReference, WisScopeReference } from '@workspai/shared/contracts';
 
+import {
+  detachUint8Array,
+  packCompactAdmitRequest,
+  unpackCompactAdmitReceipt,
+} from '../application/compact-admit-wire.js';
+import { canonicalizeGraphValue } from './canonical-value.js';
 import { isGraphFactAdmitted } from '../domain/admitted-graph-facts.js';
+import type { GraphNativeCompactAdmitResult } from '../ports/index.js';
 
 import {
   GRAPH_CLAIM_AUTHORITIES,
@@ -19,6 +26,16 @@ import {
   type GraphWorkspaceFact,
 } from '../contracts/index.js';
 
+export type GraphProviderAdmitOptions = Readonly<{
+  /**
+   * Required when the batch carries `nativeCompactBatch`. Runs Rust semantic
+   * admission (CA1) and binds a receipt to detached bytes.
+   */
+  readonly admitCompactBatch?: (request: Uint8Array) => GraphNativeCompactAdmitResult;
+  /** Exclusive compact-admission stages; semantic validation remains mandatory. */
+  readonly noteCompactAdmitPhase?: (phase: 'pack' | 'execute' | 'decode' | 'detach') => void;
+}>;
+
 export type GraphProviderOutputAdmission =
   | {
       readonly accepted: true;
@@ -31,12 +48,36 @@ export type GraphProviderOutputAdmission =
       readonly issues: readonly GraphValidationIssue[];
     };
 
+export interface GraphProviderAdmissionContext {
+  readonly provider?: { readonly id: string; readonly version: string };
+  readonly batchId?: string;
+  readonly locator?: string;
+  readonly partitionId?: string;
+}
+
+export class GraphProviderAdmissionError extends Error {
+  readonly issues: readonly GraphValidationIssue[];
+  readonly context: GraphProviderAdmissionContext;
+
+  constructor(
+    issues: readonly GraphValidationIssue[],
+    context: GraphProviderAdmissionContext = {}
+  ) {
+    super(issues[0]?.code ?? 'GRAPH_FACT_BATCH_INVALID');
+    this.name = 'GraphProviderAdmissionError';
+    this.issues = issues;
+    this.context = context;
+  }
+}
+
 const IDENTIFIER = /^[a-z0-9][a-z0-9._:/#@+-]{0,511}$/u;
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u;
 const DIGEST_VALUE = /^[a-f0-9]{32,256}$/u;
 const MAX_VALIDATION_ISSUES = 100;
 const MAX_BATCH_INPUTS = 1_000_000;
 const MAX_PROVIDER_FACTS = 10_000_000;
+const CLAIM_DERIVATIONS = new Set<string>(GRAPH_CLAIM_DERIVATIONS);
+const CLAIM_AUTHORITIES = new Set<string>(GRAPH_CLAIM_AUTHORITIES);
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -44,6 +85,32 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function issue(issues: GraphValidationIssue[], code: string, path: string, message: string): void {
   if (issues.length < MAX_VALIDATION_ISSUES) issues.push({ code, path, message });
+}
+
+function scopesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (!record(left) || !record(right) || left.kind !== right.kind) return false;
+  if (left.kind === 'workspace') return left.workspaceId === right.workspaceId;
+  if (left.kind === 'organization') return left.organizationId === right.organizationId;
+  if (left.kind === 'project') {
+    const leftIds = left.projectIds;
+    const rightIds = right.projectIds;
+    if (!Array.isArray(leftIds) || !Array.isArray(rightIds) || leftIds.length !== rightIds.length) {
+      return false;
+    }
+    for (let index = 0; index < leftIds.length; index += 1) {
+      if (leftIds[index] !== rightIds[index]) return false;
+    }
+    return true;
+  }
+  if (left.kind === 'selection') {
+    return (
+      JSON.stringify(left.projectIds ?? null) === JSON.stringify(right.projectIds ?? null) &&
+      JSON.stringify(left.entityIds ?? null) === JSON.stringify(right.entityIds ?? null) &&
+      left.selector === right.selector
+    );
+  }
+  return false;
 }
 
 function validIdentifier(value: unknown): value is string {
@@ -170,7 +237,12 @@ function validateFact(
   value: unknown,
   path: string,
   manifest: GraphProviderManifest,
-  issues: GraphValidationIssue[]
+  issues: GraphValidationIssue[],
+  capabilitySets: {
+    readonly factFamilies: ReadonlySet<string>;
+    readonly relationKinds: ReadonlySet<string>;
+    readonly entityKinds: ReadonlySet<string>;
+  }
 ): value is GraphWorkspaceFact {
   if (record(value) && isGraphFactAdmitted(value)) {
     return true;
@@ -193,10 +265,7 @@ function validateFact(
     );
     valid = false;
   }
-  if (
-    typeof value.factType === 'string' &&
-    !manifest.capabilities.factFamilies.includes(value.factType)
-  ) {
+  if (typeof value.factType === 'string' && !capabilitySets.factFamilies.has(value.factType)) {
     issue(
       issues,
       'GRAPH_FACT_FAMILY_NOT_DECLARED',
@@ -205,10 +274,7 @@ function validateFact(
     );
     valid = false;
   }
-  if (
-    typeof value.predicate === 'string' &&
-    !manifest.capabilities.relationKinds.includes(value.predicate)
-  ) {
+  if (typeof value.predicate === 'string' && !capabilitySets.relationKinds.has(value.predicate)) {
     issue(
       issues,
       'GRAPH_RELATION_NOT_DECLARED',
@@ -220,7 +286,7 @@ function validateFact(
   if (
     record(value.subject) &&
     typeof value.subject.kind === 'string' &&
-    !manifest.capabilities.entityKinds.includes(value.subject.kind)
+    !capabilitySets.entityKinds.has(value.subject.kind)
   ) {
     issue(
       issues,
@@ -245,7 +311,7 @@ function validateFact(
     valid = validateEntity(value.object, `${path}/object`, issues) && valid;
     if (
       typeof value.object.kind === 'string' &&
-      !manifest.capabilities.entityKinds.includes(value.object.kind)
+      !capabilitySets.entityKinds.has(value.object.kind)
     ) {
       issue(
         issues,
@@ -277,8 +343,7 @@ function validateFact(
   }
   if (
     !validScope(value.scope) ||
-    JSON.stringify(value.scope) !==
-      JSON.stringify((value.subject as Record<string, unknown> | undefined)?.scope)
+    !scopesEqual(value.scope, (value.subject as Record<string, unknown> | undefined)?.scope)
   ) {
     issue(
       issues,
@@ -341,8 +406,8 @@ function validateFact(
     valid = false;
   }
   if (
-    !GRAPH_CLAIM_DERIVATIONS.includes(value.derivation as never) ||
-    !GRAPH_CLAIM_AUTHORITIES.includes(value.authority as never)
+    !CLAIM_DERIVATIONS.has(String(value.derivation)) ||
+    !CLAIM_AUTHORITIES.has(String(value.authority))
   ) {
     issue(
       issues,
@@ -580,8 +645,15 @@ export function validateGraphProviderManifest(
         'Provider must declare the current canonical identity scheme.'
       );
   }
-  return issues.length === 0
-    ? { accepted: true, value: Object.freeze(input as GraphProviderManifest), issues: [] }
+  return issues.length === 0 && record(input)
+    ? {
+        accepted: true,
+        // Owned shallow freeze — do not freeze the caller object identity.
+        value: Object.freeze({
+          ...(input as unknown as GraphProviderManifest),
+        }),
+        issues: [],
+      }
     : { accepted: false, issues };
 }
 
@@ -716,11 +788,321 @@ export function validateGraphProviderDetectionResult(
     : { accepted: false, issues };
 }
 
+const COMPACT_FACT_MAGIC0 = 0x57; // W
+const COMPACT_FACT_MAGIC1 = 0x47; // G
+const COMPACT_FACT_MAGIC2 = 0x46; // F
+const COMPACT_FACT_MAGIC3 = 0x31; // 1
+const COMPACT_FACT_BATCH_LIMIT = 8_192;
+const COMPACT_FACT_MAX_INPUT_BYTES = 24 * 1024 * 1024;
+
+/** Header-only WGF1/WGF2 fact count (no full decode). */
+function readCompactFactBatchCount(bytes: Uint8Array): number | undefined {
+  if (bytes.byteLength < 12 || bytes.byteLength > COMPACT_FACT_MAX_INPUT_BYTES) return undefined;
+  if (
+    bytes[0] !== COMPACT_FACT_MAGIC0 ||
+    bytes[1] !== COMPACT_FACT_MAGIC1 ||
+    bytes[2] !== COMPACT_FACT_MAGIC2 ||
+    bytes[3] !== COMPACT_FACT_MAGIC3
+  ) {
+    return undefined;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const version = view.getUint32(4, true);
+  let offset = 8;
+  let count: number | undefined;
+  if (version === 1) {
+    if (offset + 4 > bytes.byteLength) return undefined;
+    count = view.getUint32(offset, true);
+  } else if (version === 2) {
+    let value = 0;
+    for (let shift = 0; shift <= 28; shift += 7) {
+      if (offset >= bytes.byteLength) return undefined;
+      const byte = bytes[offset++]!;
+      if (shift === 28 && (byte & 0xf0) !== 0) return undefined;
+      value |= (byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) {
+        count = value >>> 0;
+        break;
+      }
+    }
+  }
+  if (count === undefined || count === 0 || count > COMPACT_FACT_BATCH_LIMIT) return undefined;
+  return count;
+}
+
+function compactAdmitIssueCode(rejectionCode: string | undefined): string {
+  switch (rejectionCode) {
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_FAMILY':
+      return 'GRAPH_FACT_FAMILY_NOT_DECLARED';
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_RELATION':
+      return 'GRAPH_RELATION_NOT_DECLARED';
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_ENTITY':
+      return 'GRAPH_ENTITY_KIND_NOT_DECLARED';
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_FACT_ID':
+      return 'GRAPH_FACT_BATCH_NATIVE_COMPACT_ID_MISMATCH';
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_PROVIDER':
+      return 'GRAPH_FACT_PROVENANCE_MISMATCH';
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_CLAIM':
+      return 'GRAPH_FACT_CLAIM_SEMANTICS_INVALID';
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_OWNERSHIP':
+      return 'GRAPH_FACT_BATCH_NATIVE_COMPACT_OWNERSHIP';
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_SCOPE':
+      return 'GRAPH_FACT_SCOPE_MISMATCH';
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_DUPLICATE':
+      return 'GRAPH_FACT_ID_DUPLICATE';
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_COUNT':
+      return 'GRAPH_FACT_BATCH_LIMIT_EXCEEDED';
+    case 'GRAPH_NATIVE_COMPACT_ADMIT_SEMANTIC':
+      return 'GRAPH_FACT_BATCH_NATIVE_COMPACT_SEMANTIC';
+    default:
+      return 'GRAPH_FACT_BATCH_NATIVE_COMPACT_INVALID';
+  }
+}
+
+type OwnedNativeCompactBatch = NonNullable<GraphFactBatch['nativeCompactBatch']>;
+
+/**
+ * Validate + semantically admit compact bytes. Returns an owned frozen compact
+ * envelope; never assigns onto the caller batch (frozen re-admission safe).
+ */
+function admitOwnedNativeCompactBatch(
+  compact: unknown,
+  batch: Record<string, unknown>,
+  manifest: GraphProviderManifest,
+  issues: GraphValidationIssue[],
+  options: GraphProviderAdmitOptions | undefined
+): OwnedNativeCompactBatch | undefined {
+  if (!record(compact)) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_INVALID',
+      '/nativeCompactBatch',
+      'nativeCompactBatch must be an object.'
+    );
+    return undefined;
+  }
+  const factCount = compact.factCount;
+  const factIds = compact.factIds;
+  const bytes = compact.bytes;
+  if (!Number.isSafeInteger(factCount) || (factCount as number) <= 0) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_INVALID',
+      '/nativeCompactBatch/factCount',
+      'nativeCompactBatch.factCount must be a positive safe integer.'
+    );
+    return undefined;
+  }
+  if ((factCount as number) > manifest.limits.maxFacts) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_LIMIT_EXCEEDED',
+      '/nativeCompactBatch/factCount',
+      'nativeCompactBatch fact count exceeds provider limits.'
+    );
+    return undefined;
+  }
+  if (!Array.isArray(factIds) || factIds.length !== factCount) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_INVALID',
+      '/nativeCompactBatch/factIds',
+      'nativeCompactBatch.factIds must match factCount.'
+    );
+    return undefined;
+  }
+  if (
+    !(bytes instanceof Uint8Array) ||
+    bytes.byteLength === 0 ||
+    bytes.byteLength > COMPACT_FACT_MAX_INPUT_BYTES
+  ) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_INVALID',
+      '/nativeCompactBatch/bytes',
+      'nativeCompactBatch.bytes must be a bounded WGF1 payload.'
+    );
+    return undefined;
+  }
+  const wireCount = readCompactFactBatchCount(bytes);
+  if (wireCount === undefined) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_INVALID',
+      '/nativeCompactBatch/bytes',
+      'nativeCompactBatch.bytes is not a valid compact-fact header.'
+    );
+    return undefined;
+  }
+  if (wireCount !== factCount) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_COUNT_MISMATCH',
+      '/nativeCompactBatch/factCount',
+      'Declared nativeCompactBatch.factCount does not match the WGF header count.'
+    );
+    return undefined;
+  }
+  const ids = new Set<string>();
+  const declaredFactIds: string[] = [];
+  for (let index = 0; index < factIds.length; index += 1) {
+    if (issues.length >= MAX_VALIDATION_ISSUES) break;
+    const factId = factIds[index];
+    if (typeof factId !== 'string' || !validIdentifier(factId)) {
+      issue(
+        issues,
+        'GRAPH_FACT_BATCH_NATIVE_COMPACT_INVALID',
+        `/nativeCompactBatch/factIds/${index}`,
+        'nativeCompactBatch fact ids must be valid identifiers.'
+      );
+      continue;
+    }
+    if (ids.has(factId)) {
+      issue(
+        issues,
+        'GRAPH_FACT_ID_DUPLICATE',
+        `/nativeCompactBatch/factIds/${index}`,
+        'nativeCompactBatch fact ids must be unique within a batch.'
+      );
+    }
+    ids.add(factId);
+    declaredFactIds.push(factId);
+  }
+  if (Array.isArray(batch.facts) && batch.facts.length > 0) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_MIXED',
+      '/nativeCompactBatch',
+      'A batch cannot carry both JS facts and nativeCompactBatch.'
+    );
+    return undefined;
+  }
+  // Compact admission is family-agnostic: each encoded fact.factType must be in
+  // the manifest capabilities (enforced by Rust CA1). Host only requires that
+  // the provider declares at least one fact family.
+  if (manifest.capabilities.factFamilies.length === 0) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_FAMILY',
+      '/nativeCompactBatch',
+      'nativeCompactBatch requires at least one declared fact family.'
+    );
+    return undefined;
+  }
+  if (issues.length > 0) return undefined;
+
+  // Never trust caller-supplied admissionReceipt metadata. SHA-256 of bytes alone
+  // is not proof of admission under the current manifest/scope/ownership context.
+  // Snapshotted sources skip via WeakSet; all other compact batches re-admit in Rust.
+
+  const admit = options?.admitCompactBatch;
+  if (!admit) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_ADMIT_UNAVAILABLE',
+      '/nativeCompactBatch',
+      'nativeCompactBatch requires Rust semantic admission.'
+    );
+    return undefined;
+  }
+  options?.noteCompactAdmitPhase?.('pack');
+  const scopeCanonical = canonicalizeGraphValue(batch.scope);
+  const batchScopeJson = scopeCanonical.accepted ? scopeCanonical.value : '';
+  const inputLocators = Array.isArray(batch.inputs)
+    ? batch.inputs
+        .filter(record)
+        .map((entry) => entry.locator)
+        .filter((locator): locator is string => typeof locator === 'string')
+    : [];
+  let packed: Uint8Array;
+  try {
+    packed = packCompactAdmitRequest({
+      providerId: manifest.id,
+      providerVersion: manifest.version,
+      maxFacts: manifest.limits.maxFacts,
+      batchScopeJson,
+      declaredFactIds,
+      factFamilies: manifest.capabilities.factFamilies,
+      relationKinds: manifest.capabilities.relationKinds,
+      entityKinds: manifest.capabilities.entityKinds,
+      allowedClaims: manifest.capabilities.allowedClaims,
+      inputLocators,
+      bytes,
+    });
+  } catch (error) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_INVALID',
+      '/nativeCompactBatch',
+      error instanceof Error ? error.message : 'compact admit request pack failed'
+    );
+    return undefined;
+  }
+  options?.noteCompactAdmitPhase?.('execute');
+  const admitted = admit(packed);
+  if (admitted.status !== 'complete' || !admitted.receiptBytes) {
+    issue(
+      issues,
+      compactAdmitIssueCode(admitted.rejectionCode),
+      '/nativeCompactBatch',
+      admitted.diagnostics?.[0]?.message ?? 'Rust semantic admission rejected the compact batch.'
+    );
+    return undefined;
+  }
+  options?.noteCompactAdmitPhase?.('decode');
+  let receipt;
+  try {
+    receipt = unpackCompactAdmitReceipt(admitted.receiptBytes);
+  } catch (error) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_INVALID',
+      '/nativeCompactBatch',
+      error instanceof Error ? error.message : 'compact admit receipt invalid'
+    );
+    return undefined;
+  }
+  if (receipt.factCount !== factCount) {
+    issue(
+      issues,
+      'GRAPH_FACT_BATCH_NATIVE_COMPACT_COUNT_MISMATCH',
+      '/nativeCompactBatch/factCount',
+      'Admission receipt fact count does not match the declared count.'
+    );
+    return undefined;
+  }
+  options?.noteCompactAdmitPhase?.('detach');
+  return Object.freeze({
+    bytes: detachUint8Array(bytes),
+    factCount,
+    factIds: Object.freeze([...declaredFactIds]),
+    admissionReceipt: Object.freeze({
+      contentDigestHex: receipt.contentDigestHex,
+      factCount: receipt.factCount,
+      factIds: receipt.factIds,
+    }),
+  });
+}
+
+function ownAdmittedFactBatch(
+  input: Record<string, unknown>,
+  ownedNativeCompact: OwnedNativeCompactBatch | undefined
+): GraphFactBatch {
+  // Shallow-owned envelope: freeze the returned object only. Caller input stays
+  // mutable/unfrozen; compact bytes are detached into the owned payload.
+  return Object.freeze({
+    ...input,
+    ...(ownedNativeCompact !== undefined ? { nativeCompactBatch: ownedNativeCompact } : {}),
+  }) as GraphFactBatch;
+}
+
 export function validateGraphFactBatch(
   input: unknown,
-  manifest: GraphProviderManifest
+  manifest: GraphProviderManifest,
+  options?: GraphProviderAdmitOptions
 ): GraphValidationResult<GraphFactBatch> {
   const issues: GraphValidationIssue[] = [];
+  let ownedNativeCompact: OwnedNativeCompactBatch | undefined;
   if (!record(input))
     issue(issues, 'GRAPH_FACT_BATCH_INVALID', '', 'Fact batch must be an object.');
   else {
@@ -787,17 +1169,42 @@ export function validateGraphFactBatch(
     if (!Array.isArray(input.facts))
       issue(issues, 'GRAPH_FACT_BATCH_FACTS_INVALID', '/facts', 'Facts must be an array.');
     else {
-      if (input.facts.length > manifest.limits.maxFacts)
+      const compact = input.nativeCompactBatch;
+      const compactCount =
+        compact && typeof compact === 'object'
+          ? Number((compact as { factCount?: unknown }).factCount)
+          : 0;
+      const admittedFactCount = Math.max(
+        input.facts.length,
+        Number.isFinite(compactCount) ? compactCount : 0
+      );
+      if (admittedFactCount > manifest.limits.maxFacts)
         issue(
           issues,
           'GRAPH_FACT_BATCH_LIMIT_EXCEEDED',
-          '/facts',
+          compact && compactCount > input.facts.length ? '/nativeCompactBatch/factCount' : '/facts',
           'Fact count exceeds provider limits.'
         );
+      if (compact !== undefined) {
+        ownedNativeCompact = admitOwnedNativeCompactBatch(
+          compact,
+          input,
+          manifest,
+          issues,
+          options
+        );
+      }
+      const capabilitySets = {
+        factFamilies: new Set(manifest.capabilities.factFamilies),
+        relationKinds: new Set(manifest.capabilities.relationKinds),
+        entityKinds: new Set(manifest.capabilities.entityKinds),
+      };
       const ids = new Set<string>();
-      for (const [index, fact] of input.facts.slice(0, manifest.limits.maxFacts).entries()) {
+      const factLimit = Math.min(input.facts.length, manifest.limits.maxFacts);
+      for (let index = 0; index < factLimit; index += 1) {
         if (issues.length >= MAX_VALIDATION_ISSUES) break;
-        validateFact(fact, `/facts/${index}`, manifest, issues);
+        const fact = input.facts[index];
+        validateFact(fact, `/facts/${index}`, manifest, issues, capabilitySets);
         if (record(fact) && typeof fact.factId === 'string') {
           if (ids.has(fact.factId))
             issue(
@@ -901,18 +1308,32 @@ export function validateGraphFactBatch(
       );
     else {
       const expectedInputs = new Map(
-        input.inputs
-          .filter(record)
-          .map((candidate) => [candidate.locator, JSON.stringify(candidate.digest)])
+        input.inputs.filter(record).map((candidate) => {
+          const digest = candidate.digest;
+          const digestKey =
+            record(digest) &&
+            typeof digest.algorithm === 'string' &&
+            typeof digest.value === 'string'
+              ? `${digest.algorithm}\0${digest.value}`
+              : '';
+          return [candidate.locator, digestKey] as const;
+        })
       );
       const accounted = new Set<string>();
       for (const [index, processing] of input.processing.entries()) {
+        const processingDigest =
+          record(processing) && record(processing.input) ? processing.input.digest : undefined;
+        const processingDigestKey =
+          record(processingDigest) &&
+          typeof processingDigest.algorithm === 'string' &&
+          typeof processingDigest.value === 'string'
+            ? `${processingDigest.algorithm}\0${processingDigest.value}`
+            : '';
         if (
           !record(processing) ||
           !record(processing.input) ||
           typeof processing.input.locator !== 'string' ||
-          expectedInputs.get(processing.input.locator) !==
-            JSON.stringify(processing.input.digest) ||
+          expectedInputs.get(processing.input.locator) !== processingDigestKey ||
           accounted.has(processing.input.locator) ||
           !record(processing.provider) ||
           processing.provider.id !== manifest.id ||
@@ -957,19 +1378,27 @@ export function validateGraphFactBatch(
         'A complete batch cannot contain failed or omitted inputs.'
       );
   }
-  return issues.length === 0
-    ? { accepted: true, value: Object.freeze(input as GraphFactBatch), issues: [] }
-    : { accepted: false, issues };
+  if (issues.length > 0) return { accepted: false, issues };
+  if (!record(input)) return { accepted: false, issues };
+  if (input.nativeCompactBatch !== undefined && ownedNativeCompact === undefined) {
+    return { accepted: false, issues };
+  }
+  return {
+    accepted: true,
+    value: ownAdmittedFactBatch(input, ownedNativeCompact),
+    issues: [],
+  };
 }
 
 /** The only supported provider-to-composer boundary: manifest and facts are admitted together. */
 export function admitGraphProviderOutput(
   manifestInput: unknown,
-  batchInput: unknown
+  batchInput: unknown,
+  options?: GraphProviderAdmitOptions
 ): GraphProviderOutputAdmission {
   const manifestResult = validateGraphProviderManifest(manifestInput);
   if (!manifestResult.accepted) return { accepted: false, issues: manifestResult.issues };
-  const batchResult = validateGraphFactBatch(batchInput, manifestResult.value);
+  const batchResult = validateGraphFactBatch(batchInput, manifestResult.value, options);
   if (!batchResult.accepted) return { accepted: false, issues: batchResult.issues };
   return {
     accepted: true,

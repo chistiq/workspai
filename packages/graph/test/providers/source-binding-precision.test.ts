@@ -1,6 +1,12 @@
+import {
+  runWithNativeSourcePipelineTelemetry,
+  nativeSourcePipelineTelemetry,
+} from '../../src/application/native-source-pipeline-telemetry.js';
+import { readableSourceFacts } from '../support/readable-source-facts.js';
 import { createHash } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
+import { loadNodeBundledGraphNativePort } from '../../src/adapters/node/index.js';
 
 import {
   GRAPH_STANDARD_REPO_BUILD_POLICY,
@@ -23,11 +29,6 @@ import {
   createOpenApiContractsProvider,
   createSourceDeclarationsProvider,
   createStandardRepositoryProviders,
-  consumeContentAddressedFactCacheStats,
-  contentAddressedFactCacheStats,
-  createContentAddressedFactSession,
-  disposeContentAddressedFactSession,
-  runWithContentAddressedFactSession,
 } from '../../src/providers/index.js';
 
 const scope = { kind: 'project' as const, projectIds: ['binding-precision'] as [string] };
@@ -52,6 +53,7 @@ function input(locator: string, content: string): GraphProviderInput {
 function ports(contents: Readonly<Record<string, string>>): GraphProductHostPorts {
   const inputs = Object.entries(contents).map(([locator, content]) => input(locator, content));
   return {
+    loadNative: loadNodeBundledGraphNativePort,
     clock: { now: () => new Date('2026-09-13T12:00:00.000Z') },
     digest: {
       algorithm: 'sha256',
@@ -105,25 +107,27 @@ async function collectDeclarations(
 ): Promise<GraphFactBatch> {
   const provider = createSourceDeclarationsProvider();
   const inputs = Object.entries(contents).map(([locator, content]) => input(locator, content));
-  return (await provider.collect({
-    scope,
-    inputs,
-    observedAt: '2026-09-13T12:00:00.000Z',
-    resolveIdentity: async (identity) => ({
-      accepted: true as const,
-      issues: [] as const,
-      value: {
-        reference: {
-          id: `entity:${identity.kind}:${identity.relativeLocator}`,
-          identityScheme: { id: 'workspai.graph.portable-entity', version: '1' },
-          kind: identity.kind,
-          scope,
+  return readableSourceFacts(
+    (await provider.collect({
+      scope,
+      inputs,
+      observedAt: '2026-09-13T12:00:00.000Z',
+      resolveIdentity: async (identity) => ({
+        accepted: true as const,
+        issues: [] as const,
+        value: {
+          reference: {
+            id: `entity:${identity.kind}:${identity.relativeLocator}`,
+            identityScheme: { id: 'workspai.graph.portable-entity', version: '1' },
+            kind: identity.kind,
+            scope,
+          },
+          normalizedLocator: identity.relativeLocator,
         },
-        normalizedLocator: identity.relativeLocator,
-      },
-    }),
-    readInput: async (requested) => new TextEncoder().encode(contents[requested.locator] ?? ''),
-  })) as GraphFactBatch;
+      }),
+      readInput: async (requested) => new TextEncoder().encode(contents[requested.locator] ?? ''),
+    })) as GraphFactBatch
+  );
 }
 
 function objectId(batch: GraphFactBatch, predicate: string): string[] {
@@ -503,21 +507,20 @@ describe('source binding precision', () => {
     ).toBe(false);
   });
 
-  it('reuses per-file syntax extracts for identical content digests', async () => {
-    const session = createContentAddressedFactSession();
-    const contents = {
-      'src/cache-reuse.ts': 'export function cacheReuseTarget(): void {}\n',
-    };
-    await runWithContentAddressedFactSession(session, async () => {
-      const first = await collectDeclarations(contents);
-      consumeContentAddressedFactCacheStats();
-      const second = await collectDeclarations(contents);
-      expect(second.facts.map((fact) => fact.factId)).toEqual(
-        first.facts.map((fact) => fact.factId)
-      );
-      expect(contentAddressedFactCacheStats().hits).toBeGreaterThan(0);
+  it('analyzes duplicate content once in Rust while retaining two locator consumers', async () => {
+    await runWithNativeSourcePipelineTelemetry(async () => {
+      const source = 'export function cacheReuseTarget(): void {}\n';
+      const batch = await collectDeclarations({ 'src/first.ts': source, 'src/second.ts': source });
+      expect(batch.facts.filter((fact) => fact.factType === 'source.declaration')).toHaveLength(2);
+      expect(nativeSourcePipelineTelemetry()).toMatchObject({
+        eligibleInputs: 2,
+        uniqueInputs: 1,
+        nativeExecution: 1,
+        consumers: 2,
+        projectedLocators: 2,
+        explicitFallback: 0,
+      });
     });
-    disposeContentAddressedFactSession(session);
   });
 
   it('keeps identical contents at different locators as distinct identities', async () => {

@@ -9,20 +9,16 @@ import type {
   GraphProviderInput,
   GraphProviderRuntime,
 } from '../../src/contracts/index.js';
+import { loadNodeBundledGraphNativePort } from '../../src/adapters/node/index.js';
 import { createArchitectureDecisionsProvider } from '../../src/providers/architecture-decisions.js';
 import { createCiWorkflowProvider } from '../../src/providers/ci-workflow.js';
 import { createDocumentationSurfacesProvider } from '../../src/providers/documentation-surfaces.js';
-import {
-  createGraphqlContractsProvider,
-  graphqlDefinitions,
-} from '../../src/providers/graphql-contracts.js';
+import { createGraphqlContractsProvider } from '../../src/providers/graphql-contracts.js';
 import { createInfrastructureAsCodeProvider } from '../../src/providers/infrastructure-as-code.js';
 import { createKubernetesTopologyProvider } from '../../src/providers/kubernetes-topology.js';
-import {
-  createOpenApiContractsProvider,
-  openApiOperationIds,
-} from '../../src/providers/openapi-contracts.js';
-import { parseStructuredDocuments } from '../../src/providers/structured-documents.js';
+import { createOpenApiContractsProvider } from '../../src/providers/openapi-contracts.js';
+import { parseOpenApiContractNative } from '../../src/providers/openapi-contract-native.js';
+import { parseStructuredDocuments } from '../support/structured-documents-oracle.js';
 import { stripComments } from '../../src/providers/observed-edge-fact.js';
 
 const scope = {
@@ -46,7 +42,20 @@ function providerInput(locator: string, source: string): GraphProviderInput {
 async function collect(
   provider: GraphProviderRuntime,
   contents: Readonly<Record<string, string>>,
-  unreadable: ReadonlySet<string> = new Set()
+  unreadable: ReadonlySet<string> = new Set(),
+  resolveIdentity: GraphProviderCollectionRequest['resolveIdentity'] = async (identity) => ({
+    accepted: true as const,
+    issues: [] as const,
+    value: {
+      reference: {
+        id: `entity:${identity.namespace}:${identity.kind}:${identity.relativeLocator}`,
+        identityScheme: { id: 'workspai.graph.portable-entity', version: '1' },
+        kind: identity.kind,
+        scope,
+      },
+      normalizedLocator: identity.relativeLocator,
+    },
+  })
 ): Promise<GraphFactBatch> {
   const inputs = Object.entries(contents).map(([locator, source]) =>
     providerInput(locator, source)
@@ -55,19 +64,7 @@ async function collect(
     scope,
     inputs,
     observedAt: '2026-09-17T12:00:00.000Z',
-    resolveIdentity: async (identity) => ({
-      accepted: true as const,
-      issues: [] as const,
-      value: {
-        reference: {
-          id: `entity:${identity.namespace}:${identity.kind}:${identity.relativeLocator}`,
-          identityScheme: { id: 'workspai.graph.portable-entity', version: '1' },
-          kind: identity.kind,
-          scope,
-        },
-        normalizedLocator: identity.relativeLocator,
-      },
-    }),
+    resolveIdentity,
     readInput: async (input) => {
       if (unreadable.has(input.locator)) throw new Error('fixture read failure');
       return new TextEncoder().encode(contents[input.locator] ?? '');
@@ -75,16 +72,16 @@ async function collect(
   } satisfies GraphProviderCollectionRequest)) as GraphFactBatch;
 }
 
-function detectStatus(
+async function detectStatus(
   provider: GraphProviderRuntime,
   availableInputs: readonly string[]
-): GraphProviderDetectionResult['status'] {
+): Promise<GraphProviderDetectionResult['status']> {
   return (
-    provider.detect({
+    (await provider.detect({
       availableInputs,
       scopeKind: 'project',
       networkAllowed: false,
-    }) as GraphProviderDetectionResult
+    })) as GraphProviderDetectionResult
   ).status;
 }
 
@@ -110,35 +107,10 @@ describe('delivery contract provider branches', () => {
   });
 
   it('extracts GraphQL schema and executable definition variants', async () => {
-    const definitions = graphqlDefinitions(
-      [
-        '"""type Hidden { ignored: Boolean }"""',
-        'schema { query: Query }',
-        'extend type Query { extra: String }',
-        'scalar Date',
-        'interface Node { id: ID! }',
-        'union Search = Item',
-        'enum State { READY }',
-        'input Filter { term: String }',
-        'directive @auth on FIELD_DEFINITION',
-        'query ListItems { items { id } }',
-        'mutation CreateItem { createItem { id } }',
-        'subscription Events { events { id } }',
-        'fragment ItemFields on Item { id }',
-      ].join('\n')
-    );
-    expect(definitions).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'schema', name: 'schema', extended: false }),
-        expect.objectContaining({ kind: 'type', name: 'Query', extended: true }),
-        expect.objectContaining({ kind: 'query', name: 'ListItems' }),
-        expect.objectContaining({ kind: 'fragment', name: 'ItemFields' }),
-      ])
-    );
-
-    const provider = createGraphqlContractsProvider();
-    expect(detectStatus(provider, ['README.md'])).toBe('not-applicable');
-    expect(detectStatus(provider, ['schema.gql'])).toBe('applicable');
+    const native = await loadNodeBundledGraphNativePort();
+    const provider = createGraphqlContractsProvider({ native });
+    expect(await detectStatus(provider, ['README.md'])).toBe('not-applicable');
+    expect(await detectStatus(provider, ['schema.gql'])).toBe('applicable');
     const batch = await collect(
       provider,
       {
@@ -150,9 +122,13 @@ describe('delivery contract provider branches', () => {
         ].join('\n'),
         'broken.graphql': 'query Broken { value }',
       },
-      new Set(['broken.graphql'])
+      new Set(['broken.graphql']),
+      async () => {
+        throw new Error('graphql-must-not-resolve-identity-in-typescript');
+      }
     );
     expect(batch.status).toBe('partial');
+    expect(batch.facts).toHaveLength(7);
     expect(batch.facts.some((fact) => fact.factType === 'contract.graphql-operation')).toBe(true);
     expect(predicates(batch)).toEqual(expect.arrayContaining(['contains', 'exposes', 'consumes']));
     expect(batch.unknownZones).toEqual([
@@ -161,26 +137,37 @@ describe('delivery contract provider branches', () => {
   });
 
   it('covers OpenAPI, Swagger, AsyncAPI, schema references and invalid documents', async () => {
+    const native = await loadNodeBundledGraphNativePort();
+    if (!native) throw new Error('bundled Rust engine unavailable');
     expect(
-      openApiOperationIds(
-        JSON.stringify({
-          swagger: '2.0',
-          paths: {
-            '/items': {
-              parameters: [],
-              get: { operationId: 'listItems' },
-              post: { operationId: 'createItem' },
+      parseOpenApiContractNative(
+        native,
+        'swagger.json',
+        new TextEncoder().encode(
+          JSON.stringify({
+            swagger: '2.0',
+            paths: {
+              '/items': {
+                parameters: [],
+                get: { operationId: 'listItems' },
+                post: { operationId: 'createItem' },
+              },
+              '/ignored': 'not-an-object',
             },
-            '/ignored': 'not-an-object',
-          },
-        }),
-        'swagger.json'
-      )
+          })
+        )
+      ).operations.map((operation) => operation.operationId)
     ).toEqual(['createItem', 'listItems']);
-    expect(openApiOperationIds('title: unrelated\n', 'openapi.yaml')).toEqual([]);
+    expect(
+      parseOpenApiContractNative(
+        native,
+        'openapi.yaml',
+        new TextEncoder().encode('title: unrelated\n')
+      ).operations
+    ).toEqual([]);
 
     const provider = createOpenApiContractsProvider();
-    expect(detectStatus(provider, ['README.md'])).toBe('not-applicable');
+    expect(await detectStatus(provider, ['README.md'])).toBe('not-applicable');
     const batch = await collect(provider, {
       'openapi.json': JSON.stringify({
         openapi: '3.1.0',
@@ -222,7 +209,7 @@ describe('delivery contract provider branches', () => {
 
   it('extracts CI variants and keeps malformed workflows partial', async () => {
     const provider = createCiWorkflowProvider();
-    expect(detectStatus(provider, ['README.md'])).toBe('not-applicable');
+    expect(await detectStatus(provider, ['README.md'])).toBe('not-applicable');
     const batch = await collect(provider, {
       Jenkinsfile: 'stage(\'Build\')\nstage("Test")\n',
       'prow/verify.sh': '#!/bin/sh\n',
@@ -245,17 +232,8 @@ describe('delivery contract provider branches', () => {
       '.buildkite/bad.yml': 'jobs: [\n',
     });
     expect(batch.status).toBe('partial');
-    expect(objectIds(batch)).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('Jenkinsfile#Build'),
-        expect.stringContaining('prow/verify.sh#verify'),
-        expect.stringContaining('.gitlab-ci.yml#deploy'),
-        expect.stringContaining('.github/workflows/ci.yml#release'),
-        expect.stringContaining('.circleci/empty.yml#pipeline'),
-        expect.stringContaining('.drone.yml#deploy'),
-        expect.stringContaining('.travis.yml#build'),
-      ])
-    );
+    expect(batch.facts.filter((fact) => fact.factType === 'delivery.ci-pipeline')).toHaveLength(7);
+    expect(batch.facts.filter((fact) => fact.factType === 'delivery.ci-job')).toHaveLength(11);
     expect(batch.unknownZones).toEqual([
       expect.objectContaining({ code: 'graph.ci-workflow-unreadable' }),
     ]);
@@ -263,7 +241,7 @@ describe('delivery contract provider branches', () => {
 
   it('extracts Docker, Terraform and Helm variants while exposing invalid IaC', async () => {
     const provider = createInfrastructureAsCodeProvider();
-    expect(detectStatus(provider, ['README.md'])).toBe('not-applicable');
+    expect(await detectStatus(provider, ['README.md'])).toBe('not-applicable');
     const batch = await collect(provider, {
       Dockerfile: 'FROM node:24 AS builder\nFROM nginx:stable\n',
       'infra.tf': [
@@ -280,10 +258,10 @@ describe('delivery contract provider branches', () => {
     );
     expect(objectIds(batch)).toEqual(
       expect.arrayContaining([
-        expect.stringContaining('database:terraform/aws_db_instance/primary'),
-        expect.stringContaining('queue:terraform/aws_sqs_queue/events'),
-        expect.stringContaining('deployment:terraform/aws_ecs_service/api'),
-        expect.stringContaining('deployment:helm/checkout'),
+        expect.stringContaining('entity:infrastructure:database:sha256:'),
+        expect.stringContaining('entity:infrastructure:queue:sha256:'),
+        expect.stringContaining('entity:infrastructure:deployment:sha256:'),
+        expect.stringContaining('entity:infrastructure:deployment:sha256:'),
       ])
     );
     expect(batch.unknownZones).toEqual([
@@ -293,7 +271,7 @@ describe('delivery contract provider branches', () => {
 
   it('classifies Kubernetes workloads, services, namespaces and malformed input', async () => {
     const provider = createKubernetesTopologyProvider();
-    expect(detectStatus(provider, ['README.md'])).toBe('not-applicable');
+    expect(await detectStatus(provider, ['README.md'])).toBe('not-applicable');
     const batch = await collect(provider, {
       'k8s/resources.yaml': [
         'apiVersion: apps/v1',
@@ -316,13 +294,12 @@ describe('delivery contract provider branches', () => {
     expect(predicates(batch)).toEqual(
       expect.arrayContaining(['deployed-as', 'contains', 'runs-on'])
     );
-    expect(objectIds(batch)).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('deployment:StatefulSet/prod/database'),
-        expect.stringContaining('service:Service/default/database'),
-        expect.stringContaining('environment:ConfigMap/default/settings'),
-      ])
-    );
+    expect(
+      batch.facts.filter((fact) => fact.factType === 'runtime.kubernetes-resource')
+    ).toHaveLength(3);
+    expect(
+      batch.facts.filter((fact) => fact.factType === 'runtime.kubernetes-namespace')
+    ).toHaveLength(3);
     expect(batch.unknownZones).toEqual([
       expect.objectContaining({ code: 'graph.kubernetes-unreadable' }),
     ]);
@@ -336,7 +313,7 @@ describe('delivery contract provider branches', () => {
       'const value = 1; \n\nconst next = 2;\n'
     );
     const decisions = createArchitectureDecisionsProvider();
-    expect(detectStatus(decisions, ['README.md'])).toBe('not-applicable');
+    expect(await detectStatus(decisions, ['README.md'])).toBe('not-applicable');
     const decisionBatch = await collect(
       decisions,
       {
@@ -355,7 +332,7 @@ describe('delivery contract provider branches', () => {
     ]);
 
     const documents = createDocumentationSurfacesProvider();
-    expect(detectStatus(documents, ['src/index.ts'])).toBe('not-applicable');
+    expect(await detectStatus(documents, ['src/index.ts'])).toBe('not-applicable');
     const documentBatch = await collect(
       documents,
       {

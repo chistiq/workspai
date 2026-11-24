@@ -1,3 +1,7 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { GRAPH_IDENTITY_SCHEME, type GraphWorkspaceFact } from '../../src/contracts/index.js';
@@ -68,6 +72,48 @@ describe('owned fact-set digest', () => {
       expect(forward.digest.value).toBe(expected);
       expect(backward.digest.value).toBe(expected);
       expect(forward.facts).toBe(facts.length);
+    }
+  });
+
+  it('keeps the child rejection when a later write reaches a closed pipe', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'workspai-reject-'));
+    const binary = join(directory, 'reject-child.mjs');
+    writeFileSync(
+      binary,
+      [
+        'let pending = Buffer.alloc(0);',
+        'process.stdin.on("data", (chunk) => {',
+        '  pending = Buffer.concat([pending, chunk]);',
+        '  if (pending.length < 4) return;',
+        '  const length = pending.readUInt32LE(0);',
+        '  if (pending.length < 4 + length) return;',
+        '  const payload = Buffer.alloc(96);',
+        '  payload.writeUInt32LE(1, 0);',
+        '  payload.writeUInt32LE(10, 4);',
+        '  payload.fill(0x30, 8, 72);',
+        '  const frame = Buffer.alloc(4 + payload.byteLength);',
+        '  frame.writeUInt32LE(payload.byteLength, 0);',
+        '  payload.copy(frame, 4);',
+        '  process.stdout.write(frame, () => process.exit(0));',
+        '});',
+        '',
+      ].join('\n'),
+      { mode: 0o700 }
+    );
+    chmodSync(binary, 0o700);
+    const wrapper = join(directory, 'reject-child');
+    writeFileSync(wrapper, `#!/bin/sh\nexec node ${JSON.stringify(binary)}\n`, { mode: 0o700 });
+    chmodSync(wrapper, 0o700);
+    const previous = process.env.WORKSPAI_GRAPH_COMPOSE_BIN;
+    process.env.WORKSPAI_GRAPH_COMPOSE_BIN = wrapper;
+    try {
+      const owned = await digestOwnedFactSet([fact()], semanticFactCanonical);
+      expect(owned.status).toBe('fallback');
+      if (owned.status === 'fallback') expect(owned.reason).toBe('rejected-10');
+    } finally {
+      if (previous === undefined) delete process.env.WORKSPAI_GRAPH_COMPOSE_BIN;
+      else process.env.WORKSPAI_GRAPH_COMPOSE_BIN = previous;
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 

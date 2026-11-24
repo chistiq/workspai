@@ -47,6 +47,9 @@ process.on('message', (message: IsolatedQualifyMessage) => {
             ? { packageExecution: observation.packageExecution }
             : {}),
           ...(observation.comparison ? { comparison: observation.comparison } : {}),
+          ...(observation.differenceSummary
+            ? { differenceSummary: observation.differenceSummary }
+            : {}),
         },
         cwd: process.cwd(),
       });

@@ -123,7 +123,7 @@ const components = [
       { name: 'workspai:abiVersion', value: '1' },
       { name: 'workspai:maxNodes', value: '1000000' },
       { name: 'workspai:maxEdges', value: '5000000' },
-      { name: 'workspai:maxMemoryBytes', value: '268435456' },
+      { name: 'workspai:maxMemoryBytes', value: '805306368' },
       { name: 'workspai:semanticAuthority', value: 'typescript' },
       { name: 'workspai:userToolchain', value: 'not-required' },
       { name: 'workspai:dynamicDownload', value: 'prohibited' },

@@ -34,11 +34,40 @@ export interface GraphCompositionSource {
   readonly manifest: GraphProviderManifest;
   readonly batch: GraphFactBatch;
   /**
+   * Number of facts delivered through `streamSources` for this source during
+   * the build that produced this snapshot. Stream payloads are intentionally
+   * not retained in ordinary results; incremental reuse must detect that the
+   * source cannot be replayed from this metadata alone.
+   */
+  readonly streamedFactCount?: number;
+  /**
    * Native transport ownership. This is deliberately outside semantic facts:
    * locator ownership and clock provenance describe extraction partitions,
    * not graph truth.
    */
   readonly partitionOwnership?: readonly GraphCompositionPartitionOwnership[];
+  /** Transport label for partitions produced by a bounded provider stream. */
+  readonly streaming?: 'bounded' | 'legacy-array';
+  /**
+   * Semantic subpartition of the source locator. Absent and zero keep the
+   * historical partition identity. A positive value is a bounded slice.
+   */
+  readonly semanticSubpartition?: number;
+  /**
+   * Transport alias for pre-encoded WGF2 compact facts. Composition admission
+   * collapses this into `batch.nativeCompactBatch` before validation/ingest;
+   * conflicting dual payloads are rejected.
+   */
+  readonly nativeCompactBatch?: Readonly<{
+    readonly bytes: Uint8Array;
+    readonly factCount: number;
+    readonly factIds: readonly string[];
+    readonly admissionReceipt?: Readonly<{
+      readonly contentDigestHex: string;
+      readonly factCount: number;
+      readonly factIds: readonly string[];
+    }>;
+  }>;
 }
 
 export interface GraphCompositionPartitionOwnership {
@@ -72,6 +101,18 @@ export interface GraphCompositionRequest {
    * Fact arrays on those sources may be empty.
    */
   readonly streamSources?: () => AsyncIterable<GraphCompositionSource>;
+  /**
+   * When true with a live resident session, keep existing partitions instead of
+   * syncing membership to `sources` alone. Used when session extraction reuse
+   * supplies receipt-only sources and must not re-pull partition streams.
+   */
+  readonly retainResidentPartitions?: boolean;
+  /** Invocation-scoped native kernel/compact qualification; not read from ambient env mid-build. */
+  readonly nativeInput?: import('./native-input-configuration.js').GraphNativeInputConfiguration;
+  /** Materialize the Rust-published snapshot for callers that need an in-process graph base. */
+  readonly materializeNativeSnapshot?: boolean;
+  readonly pullTelemetry?: import('./provider-stream-pull-telemetry.js').ProviderStreamPullTelemetry;
+  readonly sharedSourceAnalysis?: import('../contracts/shared-source-analysis.js').SharedMatrixSourceAnalysisSession;
 }
 
 export interface NativeGraphProofCounts {
@@ -150,6 +191,89 @@ export interface GraphReferenceCompositionTaskOutput {
   readonly unresolved: readonly { readonly id: string; readonly candidates: readonly string[] }[];
 }
 
+export interface GraphCompositionNativeRejection {
+  readonly phase: 'none' | 'provider-admission' | 'infrastructure' | 'validation';
+  readonly code?: string;
+  readonly issues?: readonly GraphValidationIssue[];
+}
+
+/**
+ * Evidence retained when a native attempt fails before normal composition
+ * timings can be published. This keeps fail-closed admission and transport
+ * failures observable without converting them into a successful fallback.
+ */
+export interface GraphCompositionNativeAttempt {
+  readonly rejection: GraphCompositionNativeRejection;
+  /** Original stream failure retained for local diagnosis without enabling fallback. */
+  readonly causeCode?: string;
+  readonly boundaryBytes: number;
+  readonly rustFacts: number;
+  readonly typescriptFacts: number;
+  readonly transport?: GraphCompositionNativeTransportStats;
+  readonly hostIo?: import('./native-host-io-metrics.js').GraphCompositionNativeHostIoStats;
+}
+
+/** Per-build Node↔Rust transport counters surfaced in measurement artifacts. */
+export interface GraphCompositionNativeTransportStats {
+  readonly generationCount: number;
+  readonly controlFrameCount: number;
+  readonly dataFrameCount: number;
+  readonly ackCount: number;
+  /** Frames released from the transport window (single + batch ACK payloads). */
+  readonly acknowledgedLogicalFrames: number;
+  /** ACK packets read from Rust (one batch ACK counts as one wire frame). */
+  readonly ackWireFrameCount: number;
+  readonly transportFlushFrameCount: number;
+  readonly ackLatencyMs: number;
+  readonly ackLatencyP95Ms: number;
+  /** Time blocked in acquireTransportCredit waiting for window capacity. */
+  readonly blockedMs: number;
+  readonly creditBlockedMs: number;
+  /** Time spent in drainTransportWindow outside BUILD_PREPARE (should stay near zero). */
+  readonly scopeDrainMs: number;
+  /** Time spent draining the transport window immediately before BUILD_PREPARE. */
+  readonly prepareDrainMs: number;
+  readonly peakBytesInFlight: number;
+  readonly payloadBytes: number;
+  readonly framedBytes: number;
+  readonly sentBytes: number;
+  readonly transportDurationMs: number;
+  readonly throughputBytesPerSec: number;
+}
+
+export function graphNativeUnaccountedCompositionMs(
+  compositionMs: number,
+  ingestMs: number,
+  digestMs: number,
+  edgeMs: number,
+  publishMs: number,
+  providerStreamPullMs = 0,
+  providerStreamHandleMs = 0
+): number {
+  if (
+    ![
+      compositionMs,
+      ingestMs,
+      digestMs,
+      edgeMs,
+      publishMs,
+      providerStreamPullMs,
+      providerStreamHandleMs,
+    ].every((value) => Number.isFinite(value))
+  ) {
+    return Number.NaN;
+  }
+  return Math.round(
+    compositionMs -
+      providerStreamPullMs -
+      providerStreamHandleMs -
+      ingestMs -
+      digestMs -
+      edgeMs -
+      publishMs
+  );
+}
+
 export interface GraphCompositionTimings {
   readonly admitMs: number;
   readonly workerMs: number;
@@ -169,14 +293,30 @@ export interface GraphCompositionTimings {
   readonly ownedRustRssBytes: number;
   readonly ownedBoundaryBytes: number;
   readonly ownedFallbackReason: string;
+  readonly ownedNativeRejection: GraphCompositionNativeRejection;
+  readonly ownedIngestMs: number;
+  readonly ownedDigestMs: number;
+  readonly ownedEdgeMs: number;
+  readonly ownedPublishMs: number;
+  readonly ownedPartitionCount: number;
+  readonly ownedIncrementalStatsKnown: boolean;
+  readonly ownedEncodedPartitions: number;
+  readonly ownedTouchedPartitions: number;
+  readonly ownedAffectedFacts: number;
+  readonly ownedParsedFacts: number;
   readonly ownedPublicationBytes: number;
   readonly ownedNodeCount: number;
   readonly ownedEdgeCount: number;
   readonly ownedRustFacts: number;
   readonly ownedTypescriptFacts: number;
   readonly ownedRssKnown: boolean;
+  readonly ownedSimultaneousRssKnown: boolean;
   readonly ownedRetainedCanonicalBytes: number;
   readonly ownedSimultaneousRssBytes: number;
+  readonly ownedTransport?: GraphCompositionNativeTransportStats;
+  readonly ownedHostIo?: import('./native-host-io-metrics.js').GraphCompositionNativeHostIoStats;
+  readonly ownedNativeUnaccountedCompositionMs?: number;
+  readonly ownedComposeDiagnostic?: import('./native-compose-diagnostic.js').NativeComposeDiagnosticRecord;
   readonly probes: readonly {
     readonly at: string;
     readonly rssBytes: number;
@@ -239,6 +379,7 @@ export type GraphCompositionOutput = GraphCompositionShared &
         readonly representation: 'materialized';
         readonly graph: GraphCanonicalGraph;
         readonly decisions: readonly GraphCompositionDecision[];
+        readonly snapshot?: NativeGraphSnapshot;
       }
     | {
         readonly representation: 'native-snapshot';
@@ -348,6 +489,7 @@ export type GraphCompositionResult =
       readonly accepted: false;
       readonly code: 'invalid-input' | 'cancelled' | 'resource-limit' | 'composition-failed';
       readonly issues: readonly GraphValidationIssue[];
+      readonly nativeAttempt?: GraphCompositionNativeAttempt;
     };
 
 export const GRAPH_STANDARD_COMPOSITION_POLICY: Readonly<GraphCompositionPolicy> = Object.freeze({

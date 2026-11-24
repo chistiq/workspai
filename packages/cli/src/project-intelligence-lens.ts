@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { resolveGraphProjectScopeId } from './graph-project-identity.js';
 import { execa } from 'execa';
 import fsExtra from 'fs-extra';
 
@@ -20,6 +21,7 @@ import {
 import { listCanonicalDoctorFindings } from './utils/doctor-diagnosis-consumer.js';
 import type { WorkspaceModel, WorkspaceModelProject } from './workspace-model.js';
 import { hashWorkspaceModel } from './workspace-model-hash.js';
+import { readWorkspaceKnowledgeGraphSnapshot } from './workspace-knowledge-graph-snapshot.js';
 import {
   PROJECT_CONTEXT_AGENT_REPORT_RELATIVE_PATH,
   PROJECT_GROUNDING_RELATIVE_PATH,
@@ -390,13 +392,13 @@ function modelProjectFor(input: {
 }): WorkspaceModelProject | null {
   if (!input.model) return null;
   const normalizedRelative = normalizedPortablePath(input.relativePath);
-  return (
-    input.model.projects.find(
-      (project) =>
-        project.name === input.projectName ||
-        normalizedPortablePath(project.path) === normalizedRelative
-    ) ?? null
+  const byPath = input.model.projects.filter(
+    (project) => normalizedPortablePath(project.path) === normalizedRelative
   );
+  if (byPath.length === 1) return byPath[0]!;
+  const byName = input.model.projects.filter((project) => project.name === input.projectName);
+  if (byName.length > 1) throw new Error(`GRAPH_PROJECT_NAME_AMBIGUOUS: ${input.projectName}`);
+  return byName[0] ?? null;
 }
 
 function increment(target: Record<string, number>, key: string): void {
@@ -1004,25 +1006,34 @@ export async function buildProjectContextAgent(
       const relative = normalizedPortablePath(path.relative(workspacePath, projectPath));
       return !relative || relative.startsWith('..') ? `external/${projectName}` : relative;
     })();
-  const model = await readJsonIfPresent<WorkspaceModel>(
-    path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model)
-  );
-  const graph = await readJsonIfPresent<WorkspaceKnowledgeGraph>(
-    path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph)
-  );
+  const graphSnapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath);
+  const model =
+    graphSnapshot.status === 'hit'
+      ? graphSnapshot.model
+      : await readJsonIfPresent<WorkspaceModel>(
+          path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model)
+        );
+  const graph = graphSnapshot.status === 'hit' ? graphSnapshot.graph : null;
+  const graphArtifactPresent =
+    graphSnapshot.status === 'hit' || graphSnapshot.reason !== 'missing-graph';
   const modelHash = model ? hashWorkspaceModel(model) : undefined;
-  const graphMatchesModel = Boolean(modelHash && graph?.source.hash === modelHash);
+  const graphMatchesModel = graphSnapshot.status === 'hit';
   const modelProject = modelProjectFor({ model, projectName, relativePath });
-  const graphProjection = relatedGraphProjection(graphMatchesModel ? graph : null, projectName);
+  const graphScopeId =
+    graph && graphMatchesModel
+      ? resolveGraphProjectScopeId(graph, projectName, modelProject?.path ?? relativePath)
+      : projectName;
+  const graphProjection = relatedGraphProjection(graphMatchesModel ? graph : null, graphScopeId);
   const blockers = await readProjectBlockers(workspacePath, projectPath, projectName);
   const proofFreshness = graphProjection.proofs.map((proof) => proof.freshness);
-  const graphFreshness: ProjectContextAgent['intelligence']['freshness']['graph'] = !graph
-    ? 'missing'
-    : !graphMatchesModel || proofFreshness.includes('stale')
-      ? 'stale'
-      : proofFreshness.includes('unknown')
-        ? 'unknown'
-        : 'fresh';
+  const graphFreshness: ProjectContextAgent['intelligence']['freshness']['graph'] =
+    !graphArtifactPresent
+      ? 'missing'
+      : !graphMatchesModel || proofFreshness.includes('stale')
+        ? 'stale'
+        : proofFreshness.includes('unknown')
+          ? 'unknown'
+          : 'fresh';
   const modelFreshness: ProjectContextAgent['intelligence']['freshness']['model'] = !model
     ? 'missing'
     : (model.factFreshness?.status ?? 'unknown');
@@ -1047,7 +1058,7 @@ export async function buildProjectContextAgent(
           },
         ]
       : []),
-    ...(!graph
+    ...(!graphArtifactPresent
       ? [
           {
             code: 'project.context.graph-missing',
@@ -1057,7 +1068,7 @@ export async function buildProjectContextAgent(
           },
         ]
       : []),
-    ...(graph && !graphMatchesModel
+    ...(graphArtifactPresent && !graphMatchesModel
       ? [
           {
             code: 'project.context.graph-model-mismatch',

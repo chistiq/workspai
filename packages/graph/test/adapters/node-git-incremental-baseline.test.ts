@@ -107,6 +107,29 @@ describe('Node incremental Git baseline skip-reread', { timeout: 120_000 }, () =
     );
   });
 
+  it('recomputes providers when the native execution profile differs from the captured base', async () => {
+    const { graphRoot } = await initRepo();
+    const base = await buildNodeRepoGraph({
+      root: graphRoot,
+      captureContentStateManifest: true,
+      rustStructuralSource: false,
+      rustSourcePipelineNative: false,
+    });
+    expect(base.contentStateManifest).toBeDefined();
+    expect(base.graph).toBeDefined();
+
+    const incremental = await buildNodeIncrementalRepoGraph({
+      root: graphRoot,
+      base,
+      rustStructuralSource: true,
+      rustSourcePipelineNative: true,
+    });
+
+    expect(incremental.executionPath).toBe('skip-reread');
+    expect(incremental.graph).not.toBe(base.graph);
+    expect(incremental.plan.providersToRecompute.length).toBeGreaterThan(0);
+  });
+
   it('rereads one modified file from a clean base', async () => {
     const { graphRoot } = await initRepo();
     const base = await buildNodeRepoGraph({ root: graphRoot });

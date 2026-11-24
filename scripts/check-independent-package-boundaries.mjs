@@ -188,7 +188,9 @@ for (const entry of registeredPackages) {
     entry.currentStage === "G8" &&
     entry.stageStatus === "in-progress" &&
     entry.standaloneStability === "admitted" &&
-    entry.cliRuntimeIntegration === "g8-shadow-comparison-only";
+    ["g8-shadow-comparison-only", "package-primary-local"].includes(
+      entry.cliRuntimeIntegration,
+    );
   if (!admittedGraphShadow && entry.standaloneStability !== "not-admitted") {
     fail(`${entry.name} has no admitted standalone transition`);
   }
@@ -199,6 +201,18 @@ for (const entry of registeredPackages) {
     fail(
       `${entry.name} must explicitly prohibit premature CLI runtime integration`,
     );
+  }
+  if (entry.cliRuntimeIntegration === "package-primary-local") {
+    const local = readJson(
+      `${entry.directory}/governance/g8-local-replacement.v1.json`,
+    );
+    if (
+      local.authorization !== "explicit-user-instruction" ||
+      local.packagePrimary !== true ||
+      local.remoteMatrixAdmission !== false ||
+      local.npmPublication !== "prohibited"
+    )
+      fail(`${entry.name} local cutover authority is invalid`);
   }
   if (admittedGraphShadow) {
     const admissionPath = `${entry.directory}/governance/g7-retained-admission.v1.json`;
@@ -545,23 +559,29 @@ for (const packageName of ["@workspai/shared", "@workspai/graph"]) {
   }
 }
 if (
-  graphRegistryEntry?.cliRuntimeIntegration === "g8-shadow-comparison-only" &&
+  ["g8-shadow-comparison-only", "package-primary-local"].includes(
+    graphRegistryEntry?.cliRuntimeIntegration,
+  ) &&
   cli.devDependencies?.["@workspai/graph"] !== graph.version
 ) {
-  fail("central CLI G8 bundle must pin the exact admitted Graph development version");
+  fail(
+    "central CLI G8 bundle must pin the exact admitted Graph development version",
+  );
 }
 
 const sourcePolicies = [
   {
     directory: "packages/cli/src",
-    forbidden:
-      graphRegistryEntry?.cliRuntimeIntegration === "g8-shadow-comparison-only"
-        ? /^@workspai\/shared(?:\/|$)/
-        : /^@workspai\/(?:shared|graph)(?:\/|$)/,
-    reason:
-      graphRegistryEntry?.cliRuntimeIntegration === "g8-shadow-comparison-only"
-        ? "CLI may consume Graph only; Shared remains an internal transitive bundle detail"
-        : "CLI package consumption is forbidden before standalone stability",
+    forbidden: ["g8-shadow-comparison-only", "package-primary-local"].includes(
+      graphRegistryEntry?.cliRuntimeIntegration,
+    )
+      ? /^@workspai\/shared(?:\/|$)/
+      : /^@workspai\/(?:shared|graph)(?:\/|$)/,
+    reason: ["g8-shadow-comparison-only", "package-primary-local"].includes(
+      graphRegistryEntry?.cliRuntimeIntegration,
+    )
+      ? "CLI may consume Graph only; Shared remains an internal transitive bundle detail"
+      : "CLI package consumption is forbidden before standalone stability",
   },
   {
     directory: "packages/shared/src",

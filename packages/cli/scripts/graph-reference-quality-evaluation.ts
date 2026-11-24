@@ -11,7 +11,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { buildNodeIncrementalRepoGraph, buildNodeRepoGraph } from '@workspai/graph/adapters/node';
+import {
+  buildNodeIncrementalRepoGraph,
+  buildNodeRepoGraph,
+  GRAPH_NATIVE_INPUT_KERNEL_COMPACT_STRICT,
+  disposeResidentSessions,
+} from '@workspai/graph/adapters/node';
 
 import {
   inventoryOmissionIsResourceTruncation,
@@ -25,7 +30,7 @@ import {
   createGraphShadowReadOnlyAuthorizationDigest,
   createGraphShadowResourceBudgetDigest,
 } from '../src/graph-shadow-parity.js';
-import { buildWorkspaceKnowledgeGraph } from '../src/workspace-knowledge-graph.js';
+import { buildWorkspaceKnowledgeGraph } from '../src/__tests__/support/workspace-knowledge-graph-oracle.js';
 import { WORKSPACE_INTELLIGENCE_ARTIFACTS } from '../src/contracts/workspace-intelligence-runtime-registry.js';
 import { replaceFileAtomically } from '../src/utils/atomic-file-replace.js';
 import { hashCanonicalJson } from '../src/workspace-model-hash.js';
@@ -119,6 +124,21 @@ function graphDigestComparison(
     typeof leftProviders !== 'string' ||
     typeof rightProviders !== 'string'
   ) {
+    const leftSnapshot = left.nativeSnapshot;
+    const rightSnapshot = right.nativeSnapshot;
+    if (
+      leftSnapshot &&
+      rightSnapshot &&
+      typeof leftSnapshot.factDigest.value === 'string' &&
+      typeof rightSnapshot.factDigest.value === 'string' &&
+      typeof leftSnapshot.contentDigest.value === 'string' &&
+      typeof rightSnapshot.contentDigest.value === 'string'
+    ) {
+      return leftSnapshot.factDigest.value === rightSnapshot.factDigest.value &&
+        leftSnapshot.contentDigest.value === rightSnapshot.contentDigest.value
+        ? 'equal'
+        : 'different';
+    }
     return 'not-assessed';
   }
   return leftInputs === rightInputs && leftProviders === rightProviders ? 'equal' : 'different';
@@ -127,10 +147,16 @@ function graphDigestComparison(
 function incrementalDigestComparison(
   base: Awaited<ReturnType<typeof buildNodeRepoGraph>>,
   incremental: {
+    readonly nativeSnapshot?: {
+      readonly factDigest: { readonly value?: string };
+      readonly contentDigest: { readonly value?: string };
+    };
     readonly graph?: {
       readonly generation: {
         readonly inputsDigest: { readonly value?: string };
         readonly providerSetDigest: { readonly value?: string };
+        readonly factSetDigest: { readonly value?: string };
+        readonly reference: { readonly contentDigest: { readonly value?: string } };
       };
     };
   }
@@ -145,9 +171,44 @@ function incrementalDigestComparison(
     typeof leftProviders !== 'string' ||
     typeof rightProviders !== 'string'
   ) {
-    return 'not-assessed';
+    return crossRepresentationDigestComparison(base, incremental);
   }
   return leftInputs === rightInputs && leftProviders === rightProviders ? 'equal' : 'different';
+}
+
+function graphContentIdentity(value: {
+  readonly nativeSnapshot?: {
+    readonly factDigest: { readonly value?: string };
+    readonly contentDigest: { readonly value?: string };
+  };
+  readonly graph?: {
+    readonly generation: {
+      readonly factSetDigest: { readonly value?: string };
+      readonly reference: { readonly contentDigest: { readonly value?: string } };
+    };
+  };
+}): { readonly factDigest: string; readonly contentDigest: string } | undefined {
+  const factDigest =
+    value.nativeSnapshot?.factDigest.value ?? value.graph?.generation.factSetDigest.value;
+  const contentDigest =
+    value.nativeSnapshot?.contentDigest.value ??
+    value.graph?.generation.reference.contentDigest.value;
+  return typeof factDigest === 'string' && typeof contentDigest === 'string'
+    ? { factDigest, contentDigest }
+    : undefined;
+}
+
+export function crossRepresentationDigestComparison(
+  left: Parameters<typeof graphContentIdentity>[0],
+  right: Parameters<typeof graphContentIdentity>[0]
+): GraphDigestComparison {
+  const leftIdentity = graphContentIdentity(left);
+  const rightIdentity = graphContentIdentity(right);
+  if (!leftIdentity || !rightIdentity) return 'not-assessed';
+  return leftIdentity.factDigest === rightIdentity.factDigest &&
+    leftIdentity.contentDigest === rightIdentity.contentDigest
+    ? 'equal'
+    : 'different';
 }
 
 function pinnedCheckout(
@@ -235,6 +296,7 @@ async function directionalDelta(project: string, root: string): Promise<unknown>
     profile: 'g8-reference-quality.v1',
     binding: placeholder,
     limits: GRAPH_SHADOW_DEFAULT_LIMITS,
+    primary: true,
     legacy,
   };
   const discovery = await runPreparedProjectGraphShadow(request);
@@ -278,6 +340,24 @@ function portableSample(sample: string): string {
     .replace(/[A-Za-z]:[\\/]/g, '<drive>')
     .replace(/\\\\/g, '/');
   return PATH_LEAK.test(stripped) ? 'redacted-machine-path' : stripped;
+}
+
+function findPathLeak(value: unknown, pointer = ''): string | undefined {
+  if (typeof value === 'string') return PATH_LEAK.test(value) ? pointer || '/' : undefined;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      const leaked = findPathLeak(value[index], `${pointer}/${index}`);
+      if (leaked) return leaked;
+    }
+    return undefined;
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value)) {
+      const leaked = findPathLeak(item, `${pointer}/${key}`);
+      if (leaked) return leaked;
+    }
+  }
+  return undefined;
 }
 
 function sideSummary(value: unknown): { count: number; sample?: string } {
@@ -341,17 +421,22 @@ async function evaluateOne(referenceRoot: string, project: string): Promise<unkn
     const first = await buildNodeRepoGraph({
       root: checkout.root,
       scope: { kind: 'project', projectIds: [projectId] },
+      nativeInput: GRAPH_NATIVE_INPUT_KERNEL_COMPACT_STRICT,
+      captureContentStateManifest: true,
+      materializeNativeSnapshot: true,
     });
     const coldMs = Math.round(performance.now() - started);
     const warmStarted = performance.now();
     const second = await buildNodeRepoGraph({
       root: checkout.root,
       scope: { kind: 'project', projectIds: [projectId] },
+      nativeInput: GRAPH_NATIVE_INPUT_KERNEL_COMPACT_STRICT,
     });
     const warmMs = Math.round(performance.now() - warmStarted);
     const third = await buildNodeRepoGraph({
       root: checkout.root,
       scope: { kind: 'project', projectIds: [projectId] },
+      nativeInput: GRAPH_NATIVE_INPUT_KERNEL_COMPACT_STRICT,
     });
     const cancelledController = new AbortController();
     cancelledController.abort();
@@ -359,12 +444,14 @@ async function evaluateOne(referenceRoot: string, project: string): Promise<unkn
       root: checkout.root,
       scope: { kind: 'project', projectIds: [projectId] },
       signal: cancelledController.signal,
+      nativeInput: GRAPH_NATIVE_INPUT_KERNEL_COMPACT_STRICT,
     });
     const timed = AbortSignal.timeout(1);
     const timedOut = await buildNodeRepoGraph({
       root: checkout.root,
       scope: { kind: 'project', projectIds: [projectId] },
       signal: timed,
+      nativeInput: GRAPH_NATIVE_INPUT_KERNEL_COMPACT_STRICT,
     });
     const omitted = first.metrics.omittedFiles;
     const inventoryCodes = [
@@ -401,7 +488,9 @@ async function evaluateOne(referenceRoot: string, project: string): Promise<unkn
           root: checkout.root,
           scope: { kind: 'project', projectIds: [projectId] },
           base: first,
-          currentTreeReferenceDigest: third.graph?.generation.reference.contentDigest,
+          currentTreeReferenceDigest:
+            third.graph?.generation.reference.contentDigest ?? third.nativeSnapshot?.contentDigest,
+          nativeInput: GRAPH_NATIVE_INPUT_KERNEL_COMPACT_STRICT,
         });
         incrementalSkipReread = {
           assessed: true,
@@ -453,8 +542,13 @@ async function evaluateOne(referenceRoot: string, project: string): Promise<unkn
         omissionClasses: inventoryOmissionClasses,
         unclassifiedOmissionCount: unclassifiedOmissions?.count ?? 0,
       },
-      languages: (first.graph?.nodes ?? []).filter((node) => node.kind === 'language').length,
-      runtimes: (first.graph?.nodes ?? []).filter((node) => node.kind === 'runtime').length,
+      graphRepresentation: first.graph ? 'materialized-js-graph' : 'rust-native-snapshot',
+      languages: first.graph
+        ? first.graph.nodes.filter((node) => node.kind === 'language').length
+        : null,
+      runtimes: first.graph
+        ? first.graph.nodes.filter((node) => node.kind === 'runtime').length
+        : null,
       providers: (first.providers ?? []).map((item) => ({
         id: item.provider.id,
         detection: item.detection,
@@ -462,9 +556,23 @@ async function evaluateOne(referenceRoot: string, project: string): Promise<unkn
         factCount: item.factCount,
       })),
       providerFacts: first.metrics.providerFacts,
-      nodeKinds: countBy((first.graph?.nodes ?? []).map((node) => node.kind)),
-      relationKinds: countBy((first.graph?.edges ?? []).map((edge) => edge.relation)),
-      proofCoverage: countBy((first.graph?.edges ?? []).map((edge) => edge.proof.state)),
+      nodeKinds: first.graph ? countBy(first.graph.nodes.map((node) => node.kind)) : null,
+      relationKinds: first.graph ? countBy(first.graph.edges.map((edge) => edge.relation)) : null,
+      proofCoverage: first.graph
+        ? countBy(first.graph.edges.map((edge) => edge.proof.state))
+        : null,
+      nativeSnapshot: first.nativeSnapshot
+        ? {
+            factCount: first.nativeSnapshot.factCount,
+            nodeCount: first.nativeSnapshot.nodeCount,
+            edgeCount: first.nativeSnapshot.edgeCount,
+            decisionCount: first.nativeSnapshot.decisionCount,
+            unresolvedCount: first.nativeSnapshot.unresolvedCount,
+            factDigest: first.nativeSnapshot.factDigest.value,
+            contentDigest: first.nativeSnapshot.contentDigest.value,
+            packedBytes: first.nativeSnapshot.packedBytes,
+          }
+        : null,
       unknownZones: uniqueCodes(first.quality.unknownZones.map((zone) => zone.code)),
       unsupportedZones: uniqueCodes(first.quality.unsupportedZones.map((zone) => zone.code)),
       providerFailures: first.quality.providerFailures.map((item) => item.code).sort(),
@@ -476,6 +584,7 @@ async function evaluateOne(referenceRoot: string, project: string): Promise<unkn
       cancellation: { status: cancelled.status },
       timeout: { status: timedOut.status },
       directionalDelta: directional,
+      nativeSourcePipeline: first.metrics.nativeSourcePipeline ?? null,
       performance: {
         coldMs,
         warmMs,
@@ -484,7 +593,11 @@ async function evaluateOne(referenceRoot: string, project: string): Promise<unkn
       admitted: false,
     };
   } finally {
-    checkout.cleanup?.();
+    try {
+      await disposeResidentSessions();
+    } finally {
+      checkout.cleanup?.();
+    }
   }
 }
 
@@ -503,10 +616,9 @@ export async function runGraphReferenceQualityEvaluation(
     copyBudget: 'not-used-in-place-or-pinned-commit-worktree',
     observations,
   };
-  const serialized = JSON.stringify(payload);
-  if (PATH_LEAK.test(serialized)) {
-    throw new Error('Reference quality report leaked a machine path.');
-  }
+  const leakedPath = findPathLeak(payload);
+  if (leakedPath)
+    throw new Error(`Reference quality report leaked a machine path at ${leakedPath}.`);
   if (options.output) {
     await replaceFileAtomically(options.output, `${JSON.stringify(payload, null, 2)}\n`);
   }

@@ -6,7 +6,10 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { runGraphRealWorkspaceShadowQualificationCli } from '../../scripts/graph-real-workspace-shadow-qualification.js';
+import {
+  parseGraphRealWorkspaceShadowQualificationArgs,
+  runGraphRealWorkspaceShadowQualificationCli,
+} from '../../scripts/graph-real-workspace-shadow-qualification.js';
 import {
   GRAPH_REAL_WORKSPACE_APPROVALS_SCHEMA_VERSION,
   GRAPH_REAL_WORKSPACE_APPROVALS_V1_SCHEMA_VERSION,
@@ -26,6 +29,7 @@ import {
   qualifyGraphRealWorkspaceObservation,
   resolveGraphRealWorkspaceLimits,
   runGraphRealWorkspaceQualification,
+  summarizeGraphShadowDifferences,
   workspaceContainsCanonicalGraphWrites,
 } from '../graph-real-workspace-shadow.js';
 import {
@@ -416,6 +420,9 @@ describe('Graph real-workspace shadow qualification', () => {
   it('validates qualification limits and uses them for copy and comparison', async () => {
     expect(() => resolveGraphRealWorkspaceLimits({ timeoutMs: 0 })).toThrow(/positive integer/);
     expect(() => resolveGraphRealWorkspaceLimits({ maxCopyDepth: 25 })).toThrow(/contract bounds/);
+    expect(() => resolveGraphRealWorkspaceLimits({ maxCopiedTotalBytes: 1024 ** 3 + 1 })).toThrow(
+      /contract bounds/
+    );
     const { result, exitCode } = await runGraphRealWorkspaceQualification({
       repositoryRoot,
       mode: 'regression',
@@ -426,6 +433,64 @@ describe('Graph real-workspace shadow qualification', () => {
     });
     expect(result.observations.some((item) => item.status === 'failed')).toBe(true);
     expect(exitCode).toBe(4);
+  });
+
+  it('restricts expanded copy budgets to explicit local observations', () => {
+    expect(
+      parseGraphRealWorkspaceShadowQualificationArgs([
+        '--mode',
+        'local-observation',
+        '--copy-profile',
+        'expanded',
+        '--repository-root',
+        repositoryRoot,
+      ])
+    ).toMatchObject({ mode: 'local-observation', copyProfile: 'expanded' });
+    expect(() =>
+      parseGraphRealWorkspaceShadowQualificationArgs([
+        '--mode',
+        'regression',
+        '--copy-profile',
+        'expanded',
+        '--repository-root',
+        repositoryRoot,
+      ])
+    ).toThrow(/only valid with --mode local-observation/);
+  });
+
+  it('summarizes parity deltas without persisting source paths or fact samples', () => {
+    const summary = summarizeGraphShadowDifferences([
+      {
+        area: 'node',
+        code: 'GRAPH_SHADOW_NODE_LEGACY_ONLY',
+        classification: 'regression',
+        key: 'file',
+        legacy: {
+          count: 2,
+          digest: digest('legacy'),
+          sample: ['/home/user/private/src/app.ts'],
+          truncated: false,
+        },
+        package: { count: 0, digest: digest('empty'), sample: [], truncated: false },
+        reason: 'The path in this fixture must not be written to the summary.',
+      },
+    ]);
+
+    expect(summary).toEqual({
+      totalGroups: 1,
+      truncated: false,
+      groups: [
+        {
+          area: 'node',
+          code: 'GRAPH_SHADOW_NODE_LEGACY_ONLY',
+          key: 'file',
+          classification: 'regression',
+          legacyCount: 2,
+          packageCount: 0,
+        },
+      ],
+    });
+    expect(JSON.stringify(summary)).not.toContain('/home/user/private');
   });
 
   it('records unavailable local references without treating them as cross-platform evidence', async () => {
@@ -551,7 +616,11 @@ describe('Graph real-workspace shadow qualification', () => {
     await writeFile(path.join(root, 'package.json'), '{"name":"partial-fixture"}\n');
     await writeFile(
       path.join(root, 'generated.ts'),
-      Array.from({ length: 501 }, (_, index) => `export function generated${index}() {}`).join('\n')
+      // Exceed the graph package's 2,048-symbol per-file cap so this fixture
+      // continues to exercise real truncation as the supported limit evolves.
+      Array.from({ length: 2_049 }, (_, index) => `export function generated${index}() {}`).join(
+        '\n'
+      )
     );
     const sourceTree = await digestRealWorkspaceSourceTree(
       root,
@@ -667,10 +736,50 @@ describe('Graph real-workspace shadow qualification', () => {
       copyBudget: expect.objectContaining({
         truncated: true,
         observedFiles: 1,
+        oversizeFiles: 1,
         maxCopiedFileBytes: 64 * 1024,
       }),
     });
     expect(JSON.stringify(result.receipt)).not.toContain('cross-platform');
+  });
+
+  it('rejects a local reference that exceeds the aggregate copy byte budget', async () => {
+    const referenceRoot = await mkdtemp(path.join(os.tmpdir(), 'workspai-g8-total-bytes-'));
+    roots.push(referenceRoot);
+    const grpc = path.join(referenceRoot, 'grpc');
+    await mkdir(grpc);
+    const singleFileBytes = 768 * 1024;
+    await writeFile(path.join(grpc, 'one.txt'), '1'.repeat(singleFileBytes));
+    await writeFile(path.join(grpc, 'two.txt'), '2'.repeat(singleFileBytes));
+    await mkdir(path.join(referenceRoot, 'opentelemetry-demo'));
+    await writeFile(path.join(referenceRoot, 'opentelemetry-demo/README.md'), '# demo\n');
+
+    const { result } = await runGraphRealWorkspaceQualification({
+      repositoryRoot,
+      referenceRoot,
+      mode: 'local-observation',
+      policy: exactPolicy,
+      limits: {
+        maxCopiedFileBytes: 1024 * 1024,
+        maxCopiedTotalBytes: 1024 * 1024,
+      },
+      legacyBuilder: async () => matchingLegacy(),
+      packageBuilder: async () => matchingPackage(),
+    });
+
+    expect(result.observations.find((item) => item.id === 'grpc')).toMatchObject({
+      status: 'unavailable-local-observation',
+      reason: 'reference-exceeded-copy-budget',
+      copyBudget: {
+        observedFiles: 2,
+        observedBytes: singleFileBytes * 2,
+        oversizeFiles: 0,
+        oversizeBytes: 0,
+        maxCopiedTotalBytes: 1024 * 1024,
+        truncated: true,
+      },
+    });
+    expect((await readFile(path.join(grpc, 'one.txt'))).byteLength).toBe(singleFileBytes);
   });
 
   it('keeps real-workspace isolation as a repository TypeScript harness', async () => {

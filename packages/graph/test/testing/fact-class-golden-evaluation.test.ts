@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
+import { loadNodeBundledGraphNativePort } from '../../src/adapters/node/index.js';
 
 import {
   GRAPH_STANDARD_REPO_BUILD_POLICY,
@@ -36,6 +37,7 @@ function ports(contents: Readonly<Record<string, string>>): GraphProductHostPort
     };
   });
   return {
+    loadNative: loadNodeBundledGraphNativePort,
     clock: { now: () => new Date('2026-09-13T12:00:00.000Z') },
     digest: {
       algorithm: 'sha256',
@@ -91,7 +93,7 @@ describe('synthetic fact-class golden evaluation', () => {
       root: 'golden',
       scope,
       ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
-      providers: createStandardRepositoryProviders(),
+      providers: createStandardRepositoryProviders({ loadNative: loadNodeBundledGraphNativePort }),
       policy: GRAPH_STANDARD_REPO_BUILD_POLICY,
       ports: ports(contents),
     });

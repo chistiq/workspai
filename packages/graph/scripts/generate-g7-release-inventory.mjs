@@ -185,7 +185,7 @@ const inventory = {
     abiVersion: 1,
     maxNodes: 1000000,
     maxEdges: 5000000,
-    maxMemoryBytes: 268435456,
+    maxMemoryBytes: 805306368,
     sourceDigest: rustSource.digest,
     sourceDigestScope: rustSource.scope,
     artifactDigestPolicy: 'bound-in-build-evidence',

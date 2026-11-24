@@ -16,6 +16,7 @@ import {
   buildNodeIncrementalRepoGraph,
   buildNodeRepoGraph,
   createGraphProductBuildSession,
+  disposeResidentSessions,
 } from '@workspai/graph/adapters/node';
 
 import {
@@ -34,7 +35,7 @@ import {
   resetPinnedWorktree,
   type GraphBenchmarkIncrementalKind,
 } from '../src/graph-producer-benchmark-support.js';
-import { buildWorkspaceKnowledgeGraph } from '../src/workspace-knowledge-graph.js';
+import { buildWorkspaceKnowledgeGraph } from '../src/__tests__/support/workspace-knowledge-graph-oracle.js';
 import { WORKSPACE_INTELLIGENCE_ARTIFACTS } from '../src/contracts/workspace-intelligence-runtime-registry.js';
 import { hashCanonicalJson } from '../src/workspace-model-hash.js';
 
@@ -471,7 +472,8 @@ async function runChild(request: ChildRequest): Promise<ChildResult> {
         inventoryWalkMs: incremental.metrics.inventoryWalkMs,
         projectedManifestMs: incremental.metrics.projectedManifestMs,
         providerTimings: incremental.metrics.providerTimings?.filter(
-          (timing: { collectionMs: number; detectionMs: number; }) => timing.collectionMs > 0 || timing.detectionMs > 20
+          (timing: { collectionMs: number; detectionMs: number }) =>
+            timing.collectionMs > 0 || timing.detectionMs > 20
         ),
         childPhases,
         ...(admitted
@@ -547,6 +549,17 @@ function lastProgressPhase(stderr: string): string | undefined {
   return undefined;
 }
 
+function sanitizedChildFailure(stderr: string): string {
+  return stderr
+    .replace(/(?:\/home\/|\/Users\/)[^\s):]+/gu, '<host-path>')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .slice(-10)
+    .join(' | ')
+    .slice(-1_500);
+}
+
 function spawnChild(request: ChildRequest, timeoutMs: number): Promise<ChildResult> {
   return new Promise((resolve, reject) => {
     const spawnedAt = performance.now();
@@ -554,7 +567,11 @@ function spawnChild(request: ChildRequest, timeoutMs: number): Promise<ChildResu
     let timedOut = false;
     const child = spawn(process.execPath, ['--import', 'tsx', SCRIPT_PATH, '--child'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, WORKSPAI_GRAPH_BENCH_CHILD: '1' },
+      env: {
+        ...process.env,
+        WORKSPAI_GRAPH_BENCH_CHILD: '1',
+        WORKSPAI_GRAPH_BENCH_REQUEST: JSON.stringify(request),
+      },
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
@@ -603,7 +620,11 @@ function spawnChild(request: ChildRequest, timeoutMs: number): Promise<ChildResu
       }
       settle(() => {
         if (code !== 0) {
-          reject(new Error('Isolated benchmark child failed.'));
+          reject(
+            new Error(
+              `Isolated benchmark child failed (exit=${String(code)}, signal=${child.signalCode ?? 'none'}, lastPhase=${lastProgressPhase(Buffer.concat(stderr).toString('utf8')) ?? 'unknown'}, stdoutBytes=${Buffer.concat(stdout).byteLength}, stderr=${sanitizedChildFailure(Buffer.concat(stderr).toString('utf8')) || 'empty'}).`
+            )
+          );
           return;
         }
         try {
@@ -619,12 +640,21 @@ function spawnChild(request: ChildRequest, timeoutMs: number): Promise<ChildResu
             return;
           }
           resolve(withLifetime);
-        } catch {
-          reject(new Error('Isolated benchmark child returned invalid output.'));
+        } catch (error) {
+          const childOutput = Buffer.concat(stdout).toString('utf8');
+          const parseError = error instanceof Error ? error.message : 'invalid-json';
+          const outputPrefix = childOutput
+            .slice(0, 240)
+            .replace(/(?:\/home\/|\/Users\/)[^\s):]+/gu, '<host-path>');
+          reject(
+            new Error(
+              `Isolated benchmark child returned invalid output (reason=${parseError}, stdoutBytes=${Buffer.byteLength(childOutput)}, prefix=${outputPrefix || 'empty'}).`
+            )
+          );
         }
       });
     });
-    child.stdin?.end(JSON.stringify({ ...request, root: request.root }));
+    child.stdin?.end();
   });
 }
 
@@ -969,11 +999,19 @@ async function measureOne(input: {
 
 async function main(): Promise<void> {
   if (process.argv.includes('--child')) {
-    const request = JSON.parse(await readStdin()) as ChildRequest;
-    const result = await runChild(request);
-    const payload = JSON.stringify(result);
-    if (PATH_LEAK.test(payload)) throw new Error('Child output contained a host path.');
-    process.stdout.write(`${payload}\n`);
+    const encodedRequest = process.env.WORKSPAI_GRAPH_BENCH_REQUEST ?? (await readStdin());
+    if (encodedRequest.length > 64 * 1024) throw new Error('Benchmark child request is too large.');
+    const request = JSON.parse(encodedRequest) as ChildRequest;
+    try {
+      const result = await runChild(request);
+      const payload = JSON.stringify(result);
+      if (PATH_LEAK.test(payload)) throw new Error('Child output contained a host path.');
+      process.stdout.write(`${payload}\n`);
+    } finally {
+      // The resident Rust engine is intentionally pooled in product processes.
+      // Benchmark children are disposable, so close it after emitting one sample.
+      await disposeResidentSessions();
+    }
     return;
   }
   const args = parseArgs(process.argv.filter((value) => value !== '--child').slice(2));

@@ -421,9 +421,9 @@ describe('Graph package shadow parity', () => {
       'GRAPH_SHADOW_RELATION_LEGACY_ONLY',
       'GRAPH_SHADOW_RELATION_PACKAGE_ONLY',
     ]);
-    expect(importDifferences.every((item) => item.legacy?.count === 1 || item.package?.count === 1)).toBe(
-      true
-    );
+    expect(
+      importDifferences.every((item) => item.legacy?.count === 1 || item.package?.count === 1)
+    ).toBe(true);
   });
 
   it('does not treat binding-precision call coverage as truncation completeness', async () => {

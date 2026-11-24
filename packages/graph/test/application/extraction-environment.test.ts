@@ -97,10 +97,10 @@ describe('extraction environment digest', () => {
       ])
     );
     expect(GRAPH_CALL_RESOLUTION_ENVIRONMENT_VERSION).toBe(
-      'workspai.graph.call-resolution-environment.v2'
+      'workspai.graph.call-resolution-environment.v3'
     );
     expect(GRAPH_NATIVE_ENGINE_ABI_VERSION).toBe(1);
-    expect(GRAPH_SOURCE_DECLARATIONS_PROVIDER_VERSION).toBe('0.1.0-candidate');
+    expect(GRAPH_SOURCE_DECLARATIONS_PROVIDER_VERSION).toBe('0.1.3-candidate');
     expect(createSourceDeclarationsProvider().manifest.version).toBe(
       GRAPH_SOURCE_DECLARATIONS_PROVIDER_VERSION
     );

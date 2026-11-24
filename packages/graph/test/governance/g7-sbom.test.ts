@@ -65,7 +65,7 @@ describe('Graph G7 SBOM candidate', () => {
       expect.arrayContaining([
         { name: 'workspai:maxNodes', value: '1000000' },
         { name: 'workspai:maxEdges', value: '5000000' },
-        { name: 'workspai:maxMemoryBytes', value: '268435456' },
+        { name: 'workspai:maxMemoryBytes', value: '805306368' },
         { name: 'workspai:userToolchain', value: 'not-required' },
         { name: 'workspai:hashSubject', value: 'graph-engine-sources-and-build-policy' },
         { name: 'workspai:artifactDigestPolicy', value: 'bound-in-build-evidence' },

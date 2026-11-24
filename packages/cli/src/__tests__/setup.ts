@@ -1,12 +1,18 @@
 import path from 'node:path';
 import os from 'node:os';
+import fs from 'node:fs';
 
 import { buildCleanGitEnv } from '../utils/git-worktree.js';
 
 // Every Vitest worker and every CLI subprocess it launches gets an isolated
 // registry root. Tests must never read or mutate the developer/runner HOME.
 const worker = process.env.VITEST_WORKER_ID ?? 'main';
-const isolatedHome = path.join(os.tmpdir(), `workspai-vitest-${process.pid}-${worker}`);
+// PIDs and worker IDs can be reused across separate Vitest invocations. A
+// deterministic path let a later run inherit stale workspace registries and
+// graph snapshots from an earlier run, making E2E results order-dependent.
+const isolatedHome = fs.mkdtempSync(
+  path.join(os.tmpdir(), `workspai-vitest-${process.pid}-${worker}-`)
+);
 process.env.HOME = isolatedHome;
 process.env.USERPROFILE = isolatedHome;
 process.env.XDG_CONFIG_HOME = path.join(isolatedHome, '.config');

@@ -495,7 +495,11 @@ function comparablePackageLocator(
     const endpoint = comparableHttpRouteIdentity(locator);
     if (endpoint) return endpoint;
   }
-  const path = preparedPath(locator, projectId, isContentPathKind(kind) ? kind : 'file');
+  const comparableLocator =
+    kind === 'container' && locator.startsWith('dockerfile/')
+      ? locator.slice('dockerfile/'.length)
+      : locator;
+  const path = preparedPath(comparableLocator, projectId, isContentPathKind(kind) ? kind : 'file');
   if (path.status === 'unsafe') return path;
   const safeLocator = path.locator;
   if (kind === 'test') {
@@ -541,6 +545,9 @@ function comparablePackageLocator(
   if (kind === 'service') {
     const composeService = comparableComposeServiceName(`service:${locator}`);
     if (composeService) return { status: 'comparable', identity: `service:${composeService}` };
+  }
+  if (kind === 'container') {
+    return { status: 'comparable', identity: `container:${safeLocator}` };
   }
   if (kind === 'module') {
     return { status: 'comparable', identity: comparableModuleIdentity(`module:${locator}`) };

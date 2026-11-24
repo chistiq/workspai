@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
+import { loadNodeBundledGraphNativePort } from '../../src/adapters/node/index.js';
 
 import {
   GRAPH_STANDARD_REPO_BUILD_POLICY,
@@ -50,6 +51,7 @@ function input(locator: string, content: string, mediaType = 'text/plain'): Grap
 function ports(contents: Readonly<Record<string, string>>): GraphProductHostPorts {
   const inputs = Object.entries(contents).map(([locator, content]) => input(locator, content));
   return {
+    loadNative: loadNodeBundledGraphNativePort,
     clock: { now: () => new Date('2026-09-13T12:00:00.000Z') },
     digest: {
       algorithm: 'sha256',
@@ -476,14 +478,16 @@ describe('source semantic providers', () => {
     );
   });
 
-  it('reports unreadable and rejected source inputs as failed, bounded evidence', async () => {
+  it('reports unreadable source inputs as failed, bounded evidence', async () => {
     const provider = createSourceDeclarationsProvider();
     const batch = await provider.collect({
       scope,
       inputs: [input('src/bad.ts', 'export function bad(): void {}')],
       observedAt: '2026-09-13T12:00:00.000Z',
       resolveIdentity: async () => ({ accepted: false as const, issues: [] as const }),
-      readInput: async () => new TextEncoder().encode('export function bad(): void {}'),
+      readInput: async () => {
+        throw new Error('input read rejected');
+      },
     });
     const collected = batch as GraphFactBatch;
     expect(collected.status).toBe('partial');

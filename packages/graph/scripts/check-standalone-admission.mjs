@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { auditLocalCutover } from './check-g8-local-cutover.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -212,6 +213,10 @@ function buildAudit(options) {
     failures.push('Graph dependency gate cannot pass with workspace or lockfile drift');
   }
 
+  if (graphRegistry?.cliRuntimeIntegration === 'package-primary-local') {
+    failures.push(...auditLocalCutover().failures);
+  }
+
   const metadataClaimsStable =
     /maturity:\s*['"]internal-stable['"]/u.test(metadataSource) &&
     /publishable:\s*false/u.test(metadataSource);
@@ -226,7 +231,9 @@ function buildAudit(options) {
       graphRegistry?.standaloneStability !== 'admitted' ||
       !['G7', 'G8'].includes(graphRegistry?.currentStage) ||
       (graphRegistry?.currentStage === 'G8' &&
-        graphRegistry?.cliRuntimeIntegration !== 'g8-shadow-comparison-only') ||
+        !['g8-shadow-comparison-only', 'package-primary-local'].includes(
+          graphRegistry?.cliRuntimeIntegration
+        )) ||
       !metadataClaimsStable
     ) {
       failures.push('admitted Graph state is not reflected by package, registry and metadata');
@@ -236,7 +243,9 @@ function buildAudit(options) {
       retainedHistoricalLedger &&
       graphRegistry?.currentStage === 'G8' &&
       graphRegistry?.standaloneStability === 'admitted' &&
-      graphRegistry?.cliRuntimeIntegration === 'g8-shadow-comparison-only' &&
+      ['g8-shadow-comparison-only', 'package-primary-local'].includes(
+        graphRegistry?.cliRuntimeIntegration
+      ) &&
       metadataClaimsStable;
     if (
       manifest.private !== true ||

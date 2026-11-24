@@ -217,7 +217,15 @@ describe('delivery and contract repository providers', () => {
       ports: ports(),
     });
 
-    expect(result.quality.unknownZones).toEqual(
+    expect(result.quality.unsupportedZones).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'graph.kubernetes-templated-unsupported',
+          scope: 'charts/service/templates/deployment.yaml',
+        }),
+      ])
+    );
+    expect(result.quality.unknownZones).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           code: 'graph.kubernetes-unreadable',

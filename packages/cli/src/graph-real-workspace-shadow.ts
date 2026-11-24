@@ -19,7 +19,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import type { GraphShadowComparisonPolicy } from './contracts/graph-shadow-parity-contract.js';
+import type {
+  GraphShadowComparisonPolicy,
+  GraphShadowDifference,
+} from './contracts/graph-shadow-parity-contract.js';
 import {
   GRAPH_G8_REAL_WORKSPACE_PLATFORM_REPORT_SCHEMA_VERSION,
   GRAPH_REAL_WORKSPACE_APPROVALS_SCHEMA_VERSION,
@@ -55,7 +58,7 @@ import {
   type PackageGraphShadowInput,
 } from './graph-shadow-parity.js';
 import { projectWorkspaceKnowledgeGraph } from './workspace-knowledge-graph-projection.js';
-import { buildWorkspaceKnowledgeGraph } from './workspace-knowledge-graph.js';
+import { buildWorkspaceKnowledgeGraph } from './__tests__/support/workspace-knowledge-graph-oracle.js';
 import type { WorkspaceDependencyGraph } from './contracts/workspace-dependency-graph-contract.js';
 import {
   WORKSPACE_KNOWLEDGE_GRAPH_SCHEMA_VERSION,
@@ -79,6 +82,7 @@ const SHA256 = /^sha256:[a-f0-9]{64}$/u;
 const COMMIT = /^[a-f0-9]{40}$/u;
 const MAPPING_VERSION = /^workspai\.graph-shadow-mapping\.v[0-9]+$/u;
 const FIXED_GENERATED_AT = '2026-09-12T00:00:00.000Z';
+const MAX_DIFFERENCE_SUMMARY_GROUPS = 64;
 
 export const GRAPH_REAL_WORKSPACE_DEFAULT_LIMITS: GraphRealWorkspaceLimits = Object.freeze({
   ...GRAPH_SHADOW_DEFAULT_LIMITS,
@@ -91,6 +95,7 @@ export const GRAPH_REAL_WORKSPACE_DEFAULT_LIMITS: GraphRealWorkspaceLimits = Obj
   maxEntriesPerDirectory: 64,
   maxCopiedFileBytes: 256 * 1024,
   maxCopiedFiles: 128,
+  maxCopiedTotalBytes: 32 * 1024 * 1024,
 });
 
 type JsonObject = Record<string, unknown>;
@@ -115,6 +120,62 @@ export interface GraphRealWorkspaceQualificationRequest {
 
 function isObject(value: unknown): value is JsonObject {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+class LocalReferenceCopyError extends Error {
+  constructor(
+    readonly reason:
+      | 'reference-exceeded-depth-budget'
+      | 'reference-exceeded-directory-entry-budget'
+      | 'reference-contains-symlinks'
+      | 'reference-exceeded-copy-budget'
+  ) {
+    super(reason);
+  }
+}
+
+function differenceSetCount(value: unknown): number {
+  return isObject(value) && Number.isSafeInteger(value.count) && typeof value.count === 'number'
+    ? value.count
+    : value === undefined
+      ? 0
+      : 1;
+}
+
+/** Emits useful parity counts without retaining paths, identifiers, or fact values. */
+export function summarizeGraphShadowDifferences(differences: readonly GraphShadowDifference[]): {
+  readonly totalGroups: number;
+  readonly truncated: boolean;
+  readonly groups: readonly {
+    readonly area: string;
+    readonly code: string;
+    readonly key?: string;
+    readonly classification?: string;
+    readonly legacyCount: number;
+    readonly packageCount: number;
+  }[];
+} {
+  const groups = differences.map((difference) => ({
+    area: difference.area,
+    code: difference.code,
+    ...(typeof difference.key === 'string' &&
+    /^[A-Za-z][A-Za-z0-9._:-]{0,63}$/u.test(difference.key)
+      ? { key: difference.key }
+      : {}),
+    ...(difference.classification ? { classification: difference.classification } : {}),
+    legacyCount: differenceSetCount(difference.legacy),
+    packageCount: differenceSetCount(difference.package),
+  }));
+  groups.sort((left, right) =>
+    `${left.area}\0${left.code}\0${left.key ?? ''}`.localeCompare(
+      `${right.area}\0${right.code}\0${right.key ?? ''}`
+    )
+  );
+  return {
+    totalGroups: groups.length,
+    truncated: groups.length > MAX_DIFFERENCE_SUMMARY_GROUPS,
+    groups: groups.slice(0, MAX_DIFFERENCE_SUMMARY_GROUPS),
+  };
 }
 
 function sha256Bytes(value: Uint8Array | string): string {
@@ -170,6 +231,7 @@ export function resolveGraphRealWorkspaceLimits(
     'maxEntriesPerDirectory',
     'maxCopiedFileBytes',
     'maxCopiedFiles',
+    'maxCopiedTotalBytes',
   ];
   for (const field of fields) {
     const value = limits[field];
@@ -180,7 +242,11 @@ export function resolveGraphRealWorkspaceLimits(
   if (limits.maxCopyDepth > 24 || limits.maxEntriesPerDirectory > 256) {
     throw new Error('Real-workspace copy limits exceeded their contract bounds.');
   }
-  if (limits.maxCopiedFileBytes > limits.maxFileBytes || limits.maxCopiedFiles > 10_000) {
+  if (
+    limits.maxCopiedFileBytes > limits.maxFileBytes ||
+    limits.maxCopiedFiles > 10_000 ||
+    limits.maxCopiedTotalBytes > 1024 * 1024 * 1024
+  ) {
     throw new Error('Real-workspace copy file budget exceeded its contract bounds.');
   }
   if (limits.timeoutMs > 600_000) {
@@ -444,46 +510,67 @@ async function measureRealTree(
   source: string,
   limits: GraphRealWorkspaceLimits,
   depth = 0
-): Promise<{ readonly files: number; readonly oversizeFiles: number }> {
-  if (depth > limits.maxCopyDepth) throw new Error('Fixture copy exceeded its directory budget.');
+): Promise<{
+  readonly files: number;
+  readonly oversizeFiles: number;
+  readonly totalBytes: number;
+  readonly oversizeBytes: number;
+  readonly largestFileBytes: number;
+}> {
+  if (depth > limits.maxCopyDepth) {
+    throw new LocalReferenceCopyError('reference-exceeded-depth-budget');
+  }
   const entries = await readdir(source, { withFileTypes: true });
   if (entries.length > limits.maxEntriesPerDirectory) {
-    throw new Error('Fixture copy exceeded its file budget.');
+    throw new LocalReferenceCopyError('reference-exceeded-directory-entry-budget');
   }
   let files = 0;
   let oversizeFiles = 0;
+  let totalBytes = 0;
+  let oversizeBytes = 0;
+  let largestFileBytes = 0;
   for (const entry of entries) {
     if (entry.name.startsWith('.') && !CANONICAL_WRITE_NAMES.has(entry.name)) continue;
     const from = path.join(source, entry.name);
     const metadata = await lstat(from);
-    if (metadata.isSymbolicLink()) throw new Error('Fixture copy cannot follow symbolic links.');
+    if (metadata.isSymbolicLink()) {
+      throw new LocalReferenceCopyError('reference-contains-symlinks');
+    }
     if (metadata.isDirectory()) {
       const nested = await measureRealTree(from, limits, depth + 1);
       files += nested.files;
       oversizeFiles += nested.oversizeFiles;
+      totalBytes += nested.totalBytes;
+      oversizeBytes += nested.oversizeBytes;
+      largestFileBytes = Math.max(largestFileBytes, nested.largestFileBytes);
       continue;
     }
     if (!metadata.isFile()) continue;
+    totalBytes += metadata.size;
+    largestFileBytes = Math.max(largestFileBytes, metadata.size);
     if (metadata.size > limits.maxCopiedFileBytes) {
       oversizeFiles += 1;
+      oversizeBytes += metadata.size;
       continue;
     }
     files += 1;
   }
-  return { files, oversizeFiles };
+  return { files, oversizeFiles, totalBytes, oversizeBytes, largestFileBytes };
 }
 
 async function copyRealTree(
   source: string,
   destination: string,
   limits: GraphRealWorkspaceLimits,
-  state: { files: number },
+  state: { files: number; bytes: number },
   depth = 0
 ): Promise<void> {
-  if (depth > limits.maxCopyDepth) throw new Error('Fixture copy exceeded its directory budget.');
+  if (depth > limits.maxCopyDepth) {
+    throw new LocalReferenceCopyError('reference-exceeded-depth-budget');
+  }
   const entries = await readdir(source, { withFileTypes: true });
   if (entries.length > limits.maxEntriesPerDirectory) {
-    throw new Error('Fixture copy exceeded its file budget.');
+    throw new LocalReferenceCopyError('reference-exceeded-directory-entry-budget');
   }
   await mkdir(destination, { recursive: true });
   for (const entry of entries) {
@@ -491,17 +578,23 @@ async function copyRealTree(
     const from = path.join(source, entry.name);
     const to = path.join(destination, entry.name);
     const metadata = await lstat(from);
-    if (metadata.isSymbolicLink()) throw new Error('Fixture copy cannot follow symbolic links.');
+    if (metadata.isSymbolicLink()) {
+      throw new LocalReferenceCopyError('reference-contains-symlinks');
+    }
     if (metadata.isDirectory()) {
       await copyRealTree(from, to, limits, state, depth + 1);
       continue;
     }
     if (!metadata.isFile() || metadata.size > limits.maxCopiedFileBytes) {
-      throw new Error('Fixture copy requires bounded regular files.');
+      throw new LocalReferenceCopyError('reference-exceeded-copy-budget');
     }
     state.files += 1;
     if (state.files > limits.maxCopiedFiles) {
-      throw new Error('Fixture copy exceeded its file budget.');
+      throw new LocalReferenceCopyError('reference-exceeded-copy-budget');
+    }
+    state.bytes += metadata.size;
+    if (state.bytes > limits.maxCopiedTotalBytes) {
+      throw new LocalReferenceCopyError('reference-exceeded-copy-budget');
     }
     await writeFile(to, await readFile(from));
   }
@@ -512,6 +605,7 @@ export async function digestRealWorkspaceSourceTree(
   limits: GraphRealWorkspaceLimits
 ): Promise<{ readonly digest: string; readonly files: Readonly<Record<string, string>> }> {
   const files: Record<string, string> = {};
+  let totalBytes = 0;
   const visit = async (directory: string, relative: string, depth: number): Promise<void> => {
     if (depth > limits.maxCopyDepth) throw new Error('Source tree exceeded its directory budget.');
     const entries = await readdir(directory, { withFileTypes: true });
@@ -530,6 +624,10 @@ export async function digestRealWorkspaceSourceTree(
       }
       if (!metadata.isFile() || metadata.size > limits.maxCopiedFileBytes) {
         throw new Error('Source tree requires bounded regular files.');
+      }
+      totalBytes += metadata.size;
+      if (totalBytes > limits.maxCopiedTotalBytes) {
+        throw new Error('Source tree exceeded its total byte budget.');
       }
       files[nextRelative] = sha256Bytes(await readFile(from));
     }
@@ -972,6 +1070,7 @@ async function qualifyOne(input: {
   });
   const report = result.report;
   const semantic = semanticOutputDigestFrom(report);
+  const differenceSummary = summarizeGraphShadowDifferences(report.differences);
   const boundRecords = input.approvals.filter(
     (record) =>
       record.corpusId === input.entry.id &&
@@ -1004,6 +1103,7 @@ async function qualifyOne(input: {
     workspaceId: input.entry.workspaceId,
     status: unapproved ? 'failed' : 'compared',
     ...(unapproved ? { reason: 'unapproved-semantic-difference' } : {}),
+    ...(differenceSummary.totalGroups > 0 ? { differenceSummary } : {}),
     packageExecution: {
       status: discovery.packageExecution.status,
       inputFiles: discovery.packageExecution.inputFiles,
@@ -1020,6 +1120,10 @@ async function qualifyOne(input: {
       sourceTreeDigest: input.sourceTreeDigest,
       regressions: report.metrics.regressions,
       approvedDifferences: report.metrics.approvedDifferences,
+      legacyNodes: report.metrics.legacyNodes,
+      packageNodes: report.metrics.packageNodes,
+      legacyRelations: report.metrics.legacyRelations,
+      packageRelations: report.metrics.packageRelations,
       differenceCodes: semantic.codes,
       sourceFixtureDigest: report.binding?.sourceFixtureDigest ?? input.inventoryDigest,
       scopeDigest:
@@ -1364,7 +1468,7 @@ export async function runGraphRealWorkspaceQualification(
       const sourceRoot = await resolveCommittedFixture(repositoryRoot, entry);
       const projectRoot = await mkdtemp(path.join(os.tmpdir(), `workspai-g8-${entry.id}-`));
       temporaryRoots.push(projectRoot);
-      await copyRealTree(sourceRoot, projectRoot, limits, { files: 0 });
+      await copyRealTree(sourceRoot, projectRoot, limits, { files: 0, bytes: 0 });
       await executeCopied(entry, projectRoot);
     }
     if (request.mode === 'local-observation') {
@@ -1388,9 +1492,17 @@ export async function runGraphRealWorkspaceQualification(
           const measured = await measureRealTree(resolved.root, limits);
           copyBudget = {
             observedFiles: measured.files + measured.oversizeFiles,
+            observedBytes: measured.totalBytes,
+            largestFileBytes: measured.largestFileBytes,
+            oversizeFiles: measured.oversizeFiles,
+            oversizeBytes: measured.oversizeBytes,
             maxCopiedFiles: limits.maxCopiedFiles,
             maxCopiedFileBytes: limits.maxCopiedFileBytes,
-            truncated: measured.oversizeFiles > 0 || measured.files > limits.maxCopiedFiles,
+            maxCopiedTotalBytes: limits.maxCopiedTotalBytes,
+            truncated:
+              measured.oversizeFiles > 0 ||
+              measured.files > limits.maxCopiedFiles ||
+              measured.totalBytes > limits.maxCopiedTotalBytes,
           };
           if (copyBudget.truncated) {
             observations.push({
@@ -1404,15 +1516,16 @@ export async function runGraphRealWorkspaceQualification(
             });
             continue;
           }
-          await copyRealTree(resolved.root, projectRoot, limits, { files: 0 });
-        } catch {
+          await copyRealTree(resolved.root, projectRoot, limits, { files: 0, bytes: 0 });
+        } catch (error) {
           observations.push({
             id: entry.id,
             kind: entry.kind,
             projectId: entry.projectId,
             workspaceId: entry.workspaceId,
             status: 'unavailable-local-observation',
-            reason: 'reference-exceeded-copy-budget',
+            reason:
+              error instanceof LocalReferenceCopyError ? error.reason : 'reference-copy-failed',
             ...(copyBudget ? { copyBudget } : {}),
           });
           continue;

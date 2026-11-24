@@ -1,0 +1,507 @@
+{
+  "schema": "workspai.graph.rust-structural-source-fixtures.ssa2",
+  "oracle": {
+    "module": "packages/graph/src/providers/rust-structural-source-oracle.ts#buildStructuralSourceOracle"
+  },
+  "cases": [
+    {
+      "id": "empty-node",
+      "language": "node",
+      "source": "",
+      "contentDigest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected": {
+        "truncated": false,
+        "declarations": [],
+        "exportPairs": [],
+        "callSites": []
+      }
+    },
+    {
+      "id": "crlf-export-call",
+      "language": "node",
+      "source": "export { x };\r\na();\r\n",
+      "contentDigest": "a9a669be5a5c8835a268d91bbf5ab34ac2cac64ce1015262dd9931bd8c321cd2",
+      "expected": {
+        "truncated": false,
+        "declarations": [],
+        "exportPairs": [["x", "x"]],
+        "callSites": [
+          {
+            "name": "a",
+            "index": 15,
+            "line": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "duplicate-export-alias",
+      "language": "node",
+      "source": "export { a, b as a };\n",
+      "contentDigest": "1c680e3f9b4e57b6e5991daf8b486fcb14f9d304c299546ceb3f5ffa5759fd6c",
+      "expected": {
+        "truncated": false,
+        "declarations": [],
+        "exportPairs": [["a", "b"]],
+        "callSites": []
+      }
+    },
+    {
+      "id": "unicode-emoji-before-call",
+      "language": "node",
+      "source": "🙂\nfoo();\n",
+      "contentDigest": "e824f483c6e9ebf9eb26c196ee31cf5e27e6c3b5af479079d1e93ab3b9dcfe66",
+      "expected": {
+        "truncated": false,
+        "declarations": [],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "foo",
+            "index": 3,
+            "line": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "combining-before-call",
+      "language": "node",
+      "source": "é\nbar();\n",
+      "contentDigest": "5699072fc1a48bf3699e4f2bee1ea565ff40749932e46c55556ac200d16fd672",
+      "expected": {
+        "truncated": false,
+        "declarations": [],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "bar",
+            "index": 3,
+            "line": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "comment-regex-template-call",
+      "language": "node",
+      "source": "// hidden();\nconst re = /not\\(a\\)/;\n`template ${hidden()} text`;\nactual();\n",
+      "contentDigest": "143b825a9c2ca201c2a8de8d76055e50743b514e092cd77765dd6410006ef948",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "re",
+            "detail": "value",
+            "line": 2
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "hidden",
+            "index": 48,
+            "line": 3
+          },
+          {
+            "name": "actual",
+            "index": 65,
+            "line": 4
+          }
+        ]
+      }
+    },
+    {
+      "id": "export-brace-multiline",
+      "language": "node",
+      "source": "export {\n  one,\n  two as alias,\n};\nrun();\n",
+      "contentDigest": "c7225019928373fe91566ee6eecd3c707847dd85e849114d5067e8962faf15f9",
+      "expected": {
+        "truncated": false,
+        "declarations": [],
+        "exportPairs": [
+          ["one", "one"],
+          ["alias", "two"]
+        ],
+        "callSites": [
+          {
+            "name": "run",
+            "index": 35,
+            "line": 5
+          }
+        ]
+      }
+    },
+    {
+      "id": "node-dollar-call",
+      "language": "node",
+      "source": "const $x = 1;\n$x();\n",
+      "contentDigest": "bfff5dd533162d0eaf41ac76f7beb84a7e05d5204aaeb98727a7eafa262cdd1b",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "$x",
+            "detail": "value",
+            "line": 1
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "$x",
+            "index": 14,
+            "line": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "python-def-call",
+      "language": "python",
+      "source": "def run():\n    ping()\n",
+      "contentDigest": "d302149af3cb82f39aa779ee4f2ec16451fb04b45022ebe320ea6cb43f8a9e7b",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "run",
+            "detail": "function",
+            "line": 1
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "run",
+            "index": 4,
+            "line": 1
+          },
+          {
+            "name": "ping",
+            "index": 15,
+            "line": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "go-func-call",
+      "language": "go",
+      "source": "package main\nfunc main() { ping() }\n",
+      "contentDigest": "944dff270790ade1983bcf5c8e7a73a276b7bf2da2838d6fd85fa9172bd6f3a7",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "main",
+            "detail": "function",
+            "line": 2
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "main",
+            "index": 18,
+            "line": 2
+          },
+          {
+            "name": "ping",
+            "index": 27,
+            "line": 2
+          }
+        ]
+      }
+    },
+    {
+      "id": "java-method-call",
+      "language": "java",
+      "source": "class App { void run() { ping(); } }\n",
+      "contentDigest": "df3e05ee0f0d23181263db02f5f8ee4f61367bf4f20046f149e2ce3172681b2f",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "App",
+            "detail": "type",
+            "line": 1
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "run",
+            "index": 17,
+            "line": 1
+          },
+          {
+            "name": "ping",
+            "index": 25,
+            "line": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "dotnet-method-call",
+      "language": "dotnet",
+      "source": "class App { void Run() { Ping(); } }\n",
+      "contentDigest": "42d49b9b2d22b977d6a7943f6d32c1338cc043b76ba08022700dcff9680a0d46",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "App",
+            "detail": "type",
+            "line": 1
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "Run",
+            "index": 17,
+            "line": 1
+          },
+          {
+            "name": "Ping",
+            "index": 25,
+            "line": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "rust-fn-call",
+      "language": "rust",
+      "source": "fn main() { ping(); }\n",
+      "contentDigest": "22258148ee0053c3cec78773657e88a3607730f6094506d4276f0f8fcb536ca0",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "main",
+            "detail": "function",
+            "line": 1
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "main",
+            "index": 3,
+            "line": 1
+          },
+          {
+            "name": "ping",
+            "index": 12,
+            "line": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "cpp-main-call",
+      "language": "c-cpp",
+      "source": "int main() { ping(); return 0; }\n",
+      "contentDigest": "f7df7d73827817016890a1229d6a5c4b4171ef0888742e0b9121b611df5b4b99",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "main",
+            "detail": "function",
+            "line": 1
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "main",
+            "index": 4,
+            "line": 1
+          },
+          {
+            "name": "ping",
+            "index": 13,
+            "line": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "php-call",
+      "language": "php",
+      "source": "<?php ping();\n",
+      "contentDigest": "7d765816869ebfebecc8d2eedb668821cc5f84346e347112f3f5a614e9e4784a",
+      "expected": {
+        "truncated": false,
+        "declarations": [],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "ping",
+            "index": 6,
+            "line": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "ruby-bare-call",
+      "language": "ruby",
+      "source": "def run\n  ping\nend\n",
+      "contentDigest": "e7798a955aa4c60f4b2d975ad456af98362e39c89852bf83812ccf33b64d1117",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "run",
+            "detail": "function",
+            "line": 1
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "run",
+            "index": 4,
+            "line": 1
+          },
+          {
+            "name": "ping",
+            "index": 10,
+            "line": 2
+          },
+          {
+            "name": "end",
+            "index": 15,
+            "line": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "swift-func-call",
+      "language": "swift",
+      "source": "func run() { ping() }\n",
+      "contentDigest": "66df8d52460bfa9346bf54d794ffe5b71bf6ca87f2195f74287dfa0a766f79fd",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "run",
+            "detail": "function",
+            "line": 1
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "run",
+            "index": 5,
+            "line": 1
+          },
+          {
+            "name": "ping",
+            "index": 13,
+            "line": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "elixir-call",
+      "language": "elixir",
+      "source": "defmodule M do\n  def run, do: ping()\nend\n",
+      "contentDigest": "3cfb93548023c7939ba27bf5a4b2f5f7df99404a44b1908149e2765cacb87c05",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "M",
+            "detail": "type",
+            "line": 1
+          },
+          {
+            "name": "run",
+            "detail": "function",
+            "line": 2
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "do",
+            "index": 12,
+            "line": 1
+          },
+          {
+            "name": "ping",
+            "index": 30,
+            "line": 2
+          },
+          {
+            "name": "end",
+            "index": 37,
+            "line": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "kotlin-func-call",
+      "language": "kotlin",
+      "source": "fun run() { ping() }\n",
+      "contentDigest": "55717190583d43e50bdb2e0ae38031fadf1859840a33d911cb581aca06bbf3a4",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "run",
+            "detail": "function",
+            "line": 1
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "run",
+            "index": 4,
+            "line": 1
+          },
+          {
+            "name": "ping",
+            "index": 12,
+            "line": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "objective-c-bracket-selector",
+      "language": "objective-c-matlab",
+      "source": "- (void)run { [self ping]; }\n",
+      "contentDigest": "273b98f4b9dd75bb402656fb082d05b6b3bd60ed8986a76fc5ce81ac27e30f04",
+      "expected": {
+        "truncated": false,
+        "declarations": [
+          {
+            "name": "run",
+            "detail": "method",
+            "line": 1
+          }
+        ],
+        "exportPairs": [],
+        "callSites": [
+          {
+            "name": "ping",
+            "index": 20,
+            "line": 1
+          }
+        ]
+      }
+    }
+  ]
+}

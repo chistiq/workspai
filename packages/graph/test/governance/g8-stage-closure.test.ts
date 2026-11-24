@@ -37,7 +37,7 @@ describe('Graph G8 blocked closure', () => {
     expect(JSON.stringify(closure)).not.toMatch(/(?:[A-Za-z]:\\|\/home\/|\/Users\/)/u);
   });
 
-  it('audits the blocked G8 closure through the package admission script', () => {
+  it('audits the separate local replacement while preserving historical closure', () => {
     const result = spawnSync(process.execPath, ['scripts/check-g8-closure.mjs'], {
       cwd: packageRoot,
       encoding: 'utf8',
@@ -45,8 +45,9 @@ describe('Graph G8 blocked closure', () => {
     expect(result.status, result.stderr + result.stdout).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
       stage: 'G8',
-      outcome: 'g8-shadow-candidate',
-      status: 'blocked',
+      runtimeMode: 'package-primary-local',
+      status: 'local-primary',
+      remoteMatrixAdmission: false,
       admitted: false,
       nextStageAuthorized: false,
       failures: [],

@@ -71,7 +71,12 @@ export interface GraphLocatorFactShard extends GraphLocatorFactShardKey {
 
 export interface GraphSessionCompositionAnchor {
   readonly sources: readonly GraphCompositionSource[];
-  readonly graph: GraphCanonicalGraph;
+  /**
+   * Materialized graph from a TS composition. Absent for native-snapshot
+   * generations that never materialize JS facts/graph; extraction reuse still
+   * applies from `sources` + `extractionEnvironmentDigest`.
+   */
+  readonly graph?: GraphCanonicalGraph;
   readonly quality: GraphQualityReport;
   readonly receipt: GraphCompositionReceipt;
   readonly extractionEnvironmentDigest: string;
@@ -87,6 +92,8 @@ export interface GraphSessionCompositionAnchor {
    * never stored as anchors.
    */
   readonly incomplete: boolean;
+  /** Complete inventory from the generation that published this anchor. */
+  readonly sessionInventory?: import('./session-inventory-reuse.js').GraphSessionInventorySnapshot;
 }
 
 /**
@@ -196,6 +203,7 @@ function estimateShardBytes(shard: GraphLocatorFactShard): number {
 
 class LocatorFactShardRegistry implements LocatorFactShardStore {
   private readonly shards = new Map<string, GraphLocatorFactShard>();
+  private readonly shardKeysByFactId = new Map<string, Set<string>>();
   private readonly internedNodes = new Map<string, GraphEntityReference>();
   private readonly limits: GraphLocatorFactShardLimits;
   private membershipToken = '';
@@ -221,18 +229,6 @@ class LocatorFactShardRegistry implements LocatorFactShardStore {
     recordGraphRetainedBytes('locatorFactShards', this.estimatedBytes);
   }
 
-  private recount(): void {
-    let facts = 0;
-    let bytes = 0;
-    for (const shard of this.shards.values()) {
-      facts += shard.facts.length;
-      bytes += estimateShardBytes(shard);
-    }
-    this.factCount = facts;
-    this.estimatedBytes = bytes;
-    this.publishRetained();
-  }
-
   private dropAnchors(): void {
     this.internedNodes.clear();
     this.publishedComposition = undefined;
@@ -242,6 +238,7 @@ class LocatorFactShardRegistry implements LocatorFactShardStore {
 
   private clearShards(): void {
     this.shards.clear();
+    this.shardKeysByFactId.clear();
     this.factCount = 0;
     this.estimatedBytes = 0;
     this.publishRetained();
@@ -305,22 +302,51 @@ class LocatorFactShardRegistry implements LocatorFactShardStore {
         return;
       }
       this.shards.set(key, Object.freeze(shard));
+      this.indexShard(key, shard);
       this.factCount = shard.facts.length;
       this.estimatedBytes = soloBytes;
       this.publishRetained();
       return;
     }
+    if (existing) this.unindexShard(key, existing);
     this.shards.set(key, Object.freeze(shard));
+    this.indexShard(key, shard);
     this.factCount = nextFacts;
     this.estimatedBytes = nextBytes;
     this.publishRetained();
   }
 
   rebind(providerId: string, facts: readonly GraphWorkspaceFact[]): void {
-    if (this.disposed) return;
+    if (this.disposed || facts.length === 0) return;
+    // Cold partitionStream path remembers shards with the same fact refs before
+    // yield; after in-place seal there is nothing to rewrite — skip Map build.
+    let needsRewrite = false;
+    for (const fact of facts) {
+      const keys = this.shardKeysByFactId.get(fact.factId);
+      if (!keys) continue;
+      for (const key of keys) {
+        const shard = this.shards.get(key);
+        if (!shard || shard.providerId !== providerId) continue;
+        for (const prior of shard.facts) {
+          if (prior.factId === fact.factId && prior !== fact) {
+            needsRewrite = true;
+            break;
+          }
+        }
+        if (needsRewrite) break;
+      }
+      if (needsRewrite) break;
+    }
+    if (!needsRewrite) return;
+
     const byId = new Map(facts.map((fact) => [fact.factId, fact]));
-    let changed = false;
-    for (const [key, shard] of this.shards) {
+    const candidateKeys = new Set<string>();
+    for (const factId of byId.keys()) {
+      for (const key of this.shardKeysByFactId.get(factId) ?? []) candidateKeys.add(key);
+    }
+    for (const key of candidateKeys) {
+      const shard = this.shards.get(key);
+      if (!shard) continue;
       if (shard.providerId !== providerId) continue;
       let differs = false;
       for (const fact of shard.facts) {
@@ -331,11 +357,26 @@ class LocatorFactShardRegistry implements LocatorFactShardStore {
         }
       }
       if (!differs) continue;
-      changed = true;
       const rebound = shard.facts.map((fact) => byId.get(fact.factId) ?? fact);
       this.shards.set(key, Object.freeze({ ...shard, facts: Object.freeze(rebound) }));
     }
-    if (changed) this.recount();
+  }
+
+  private indexShard(key: string, shard: GraphLocatorFactShard): void {
+    for (const fact of shard.facts) {
+      const keys = this.shardKeysByFactId.get(fact.factId) ?? new Set<string>();
+      keys.add(key);
+      this.shardKeysByFactId.set(fact.factId, keys);
+    }
+  }
+
+  private unindexShard(key: string, shard: GraphLocatorFactShard): void {
+    for (const fact of shard.facts) {
+      const keys = this.shardKeysByFactId.get(fact.factId);
+      if (!keys) continue;
+      keys.delete(key);
+      if (keys.size === 0) this.shardKeysByFactId.delete(fact.factId);
+    }
   }
 
   rememberComposition(anchor: GraphSessionCompositionAnchor): void {

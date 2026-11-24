@@ -4,11 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { queryGraph } from '../dist/index.js';
+import { createNodeRustWasmGraphNativePort } from '../dist/adapters/node/index.js';
 import { GRAPH_RETRIEVAL_BENCHMARK_CLAIM } from '../dist/contracts/index.js';
 import { scoreGraphRetrievalBenchmark } from '../dist/testing/index.js';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const corpusPath = path.join(packageRoot, 'fixtures/g7/retrieval-corpus.v1.json');
+const native = await createNodeRustWasmGraphNativePort();
 const digest = {
   algorithm: 'sha256',
   digest: async (input) => createHash('sha256').update(input).digest('hex'),
@@ -24,7 +26,7 @@ function resultIds(value) {
 
 async function observe(corpus, fixture) {
   const started = performance.now();
-  const result = await queryGraph(corpus.graph, fixture.query, digest);
+  const result = await queryGraph(corpus.graph, fixture.query, digest, { native });
   const elapsedMs = performance.now() - started;
   if (!result.accepted) {
     return {

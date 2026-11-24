@@ -63,6 +63,21 @@ describe('Doctor graph diagnosis', () => {
     return { root, project };
   }
 
+  it('does not reuse cached graph bytes after same-size, restored-mtime producer replacement', async () => {
+    const { root, project } = await fixture();
+    const request = { workspacePath: root, projectPath: project, projectName: 'api', now: NOW };
+    expect((await buildDoctorGraphDiagnosis(request)).status).toBe('available');
+    const file = path.join(root, '.workspai/reports/workspace-knowledge-graph.json');
+    const stat = await fsExtra.stat(file);
+    const original = await fsExtra.readFile(file, 'utf8');
+    const changed = original.replaceAll('workspai.graph.package', 'workspai.graph.legacyx');
+    expect(changed).not.toBe(original);
+    expect(Buffer.byteLength(changed)).toBe(Buffer.byteLength(original));
+    await fsExtra.writeFile(file, changed);
+    await fsExtra.utimes(file, stat.atime, stat.mtime);
+    expect((await buildDoctorGraphDiagnosis(request)).status).toBe('stale');
+  });
+
   it('returns proof-carrying impact and verification candidates for a Doctor finding', async () => {
     const { root, project } = await fixture();
     const diagnosis = await buildDoctorGraphDiagnosis({

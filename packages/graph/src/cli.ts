@@ -104,7 +104,7 @@ Exit codes: ${GRAPH_CLI_EXIT_CODES.success} success, ${GRAPH_CLI_EXIT_CODES.part
 Query presets: ${Object.keys(GRAPH_QUERY_PRESETS).join(', ')}.
 
 The executable is local, offline and read-only unless --write is explicitly supplied.
-It does not import the central Workspai CLI. CLI authority remains prohibited during G8 shadow comparison.
+It does not import the central Workspai CLI. Results report unsupported inputs and resource limits explicitly.
 `;
 
 class GraphCliInputError extends Error {}
@@ -323,9 +323,13 @@ function defaultDependencies(): GraphCliDependencies {
         signal,
       });
     },
-    query: (graph, input) => {
+    query: async (graph, input) => {
       const ports = createNodeGraphProductHostPorts();
-      return queryGraph(graph, input, ports.digest);
+      const native = await loadNodeBundledGraphNativePort();
+      return queryGraph(graph, input, ports.digest, {
+        ...(native ? { native } : {}),
+        requireNativeTraversal: true,
+      });
     },
     slice: (result) => buildReviewContextSlice(result.value),
     project: projectRepositoryPreview,

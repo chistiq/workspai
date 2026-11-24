@@ -14,11 +14,12 @@ import {
 const cliRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRootFromSource = path.resolve(cliRoot, '../..');
 
-function parseArgs(args: readonly string[]): {
+export function parseGraphRealWorkspaceShadowQualificationArgs(args: readonly string[]): {
   readonly mode: 'regression' | 'local-observation' | 'platform-report';
   readonly repositoryRoot: string;
   readonly referenceRoot?: string;
   readonly output?: string;
+  readonly copyProfile?: 'default' | 'expanded';
 } {
   const values = new Map<string, string>();
   for (let index = 0; index < args.length; index += 1) {
@@ -30,7 +31,13 @@ function parseArgs(args: readonly string[]): {
     values.set(key, value);
     index += 1;
   }
-  const allowed = new Set(['--mode', '--repository-root', '--reference-root', '--output']);
+  const allowed = new Set([
+    '--mode',
+    '--repository-root',
+    '--reference-root',
+    '--output',
+    '--copy-profile',
+  ]);
   for (const key of values.keys()) {
     if (!allowed.has(key)) throw new Error(`Unsupported qualification argument: ${key}`);
   }
@@ -59,18 +66,26 @@ function parseArgs(args: readonly string[]): {
   ) {
     throw new Error('--output cannot traverse parent directories.');
   }
+  const copyProfile = values.get('--copy-profile');
+  if (copyProfile !== undefined && copyProfile !== 'default' && copyProfile !== 'expanded') {
+    throw new Error('--copy-profile must be default or expanded.');
+  }
+  if (copyProfile && mode !== 'local-observation') {
+    throw new Error('--copy-profile is only valid with --mode local-observation.');
+  }
   return {
     mode,
     repositoryRoot,
     ...(referenceRoot ? { referenceRoot } : {}),
     ...(output ? { output } : {}),
+    ...(copyProfile ? { copyProfile } : {}),
   };
 }
 
 export async function runGraphRealWorkspaceShadowQualificationCli(
   args: readonly string[]
 ): Promise<{ readonly exitCode: number; readonly payload: unknown }> {
-  const options = parseArgs(args);
+  const options = parseGraphRealWorkspaceShadowQualificationArgs(args);
   if (options.mode === 'platform-report') {
     const report = await createGraphG8RealWorkspacePlatformReport({
       repositoryRoot: options.repositoryRoot,
@@ -85,6 +100,19 @@ export async function runGraphRealWorkspaceShadowQualificationCli(
     mode: options.mode,
     ...(options.referenceRoot ? { referenceRoot: options.referenceRoot } : {}),
     ...(options.output ? { output: options.output } : {}),
+    ...(options.copyProfile === 'expanded'
+      ? {
+          limits: {
+            inventoryFileLimit: 800,
+            maxFilesPerProject: 800,
+            maxCopyDepth: 16,
+            maxEntriesPerDirectory: 256,
+            maxCopiedFiles: 800,
+            maxCopiedFileBytes: 2 * 1024 * 1024,
+            maxCopiedTotalBytes: 256 * 1024 * 1024,
+          },
+        }
+      : {}),
   });
   return { payload: result, exitCode };
 }

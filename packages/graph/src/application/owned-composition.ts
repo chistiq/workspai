@@ -14,23 +14,31 @@ import {
   type GraphEdge,
   type GraphEntityAlias,
   type GraphEntityReference,
+  type GraphValidationIssue,
   type GraphWorkspaceFact,
 } from '../contracts/index.js';
+import {
+  GraphProviderAdmissionError,
+  type GraphProviderAdmissionContext,
+} from '../conformance/index.js';
 import { canonicalizeGraphValue } from '../conformance/canonical-value.js';
 import { compactFactSupported, encodeCompactFactBatch } from './compact-fact-ir.js';
+import { disposeResidentNativeQuerySnapshot } from './native-query-session-pool.js';
 import type {
   GraphCompositionDecision,
+  GraphCompositionNativeTransportStats,
   GraphCompositionRequest,
   NativeGraphProofCounts,
   NativeGraphSnapshot,
 } from './composition-types.js';
+
+export type { GraphCompositionNativeTransportStats };
 import { GRAPH_COMPOSITION_ORDERING_RULES } from './composition-types.js';
 import type { GraphCancellationPort } from '../ports/index.js';
 import {
   closeNativeSnapshot,
-  openNativeSnapshot,
+  openNativeSnapshotManifest,
   publishNativeSnapshot,
-  snapshotBytesForDecode,
   snapshotFormat,
 } from './native-snapshot-store.js';
 
@@ -41,7 +49,6 @@ const KIND_CANONICAL = 3;
 const KIND_VALID_UNTIL = 4;
 const KIND_FINISH = 5;
 const RESPONSE_BYTES = 248;
-const NONE = 0xffffffff;
 /** One admitted shard is in flight. The next shard waits for its acceptance ACK. */
 const MAX_IN_FLIGHT_SHARD_BYTES = 8 * 1024 * 1024;
 
@@ -59,6 +66,21 @@ export function composeBinaryFileName(platform: string, arch: string): string | 
   if (platform === 'linux') return `graph-compose-graph-linux-${archName}`;
   if (platform === 'darwin') return `graph-compose-graph-darwin-${archName}`;
   if (platform === 'win32') return `graph-compose-graph-win32-${archName}.exe`;
+  return undefined;
+}
+
+/** Locates `dist/native` whether this module runs from `src/` or a bundled `dist/` chunk. */
+export function resolvePackagedNativeArtifactDir(): string | undefined {
+  const moduleDir = fileURLToPath(new URL('.', import.meta.url));
+  const candidates = [
+    join(moduleDir, 'native'),
+    join(moduleDir, '../native'),
+    join(moduleDir, '../../dist/native'),
+    join(moduleDir, '../../../dist/native'),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'graph-engine.wasm'))) return dir;
+  }
   return undefined;
 }
 
@@ -96,6 +118,12 @@ export interface OwnedCompositionComplete {
   readonly digestMs: number;
   readonly edgeMs: number;
   readonly publishMs: number;
+  readonly partitionCount: number;
+  readonly incrementalStatsKnown: boolean;
+  readonly encodedPartitions: number;
+  readonly touchedPartitions: number;
+  readonly affectedFacts: number;
+  readonly parsedFacts: number;
   readonly semantic: OwnedSemanticDigests;
   readonly evaluatedAt: string;
   /**
@@ -109,6 +137,10 @@ export interface OwnedCompositionComplete {
     readonly sourceDigest: string;
     readonly metadata: string;
   }[];
+  readonly transport?: GraphCompositionNativeTransportStats;
+  readonly hostIo?: import('./native-host-io-metrics.js').GraphCompositionNativeHostIoStats;
+  /** Diagnostic-only native compose accounting; never part of admission or receipt. */
+  readonly composeDiagnostic?: import('./native-compose-diagnostic.js').NativeComposeDiagnosticRecord;
 }
 
 export interface OwnedSemanticDigests {
@@ -126,46 +158,201 @@ export interface OwnedSemanticDigests {
   readonly ordering: WisDigestReference;
 }
 
-export interface OwnedCompositionFallback {
+export interface OwnedCompositionInfrastructureFallback {
   readonly status: 'fallback';
-  readonly reason: string;
+  readonly kind: 'infrastructure';
+  readonly code: string;
+  readonly causeCode?: string;
+  readonly boundaryBytes: number;
+  readonly rustFacts: number;
+  readonly typescriptFacts: number;
+  readonly transport?: GraphCompositionNativeTransportStats;
+}
+
+export interface OwnedCompositionProviderAdmissionFallback {
+  readonly status: 'fallback';
+  readonly kind: 'provider-admission';
+  readonly phase: 'provider-admission';
+  readonly provider?: { readonly id: string; readonly version: string };
+  readonly batchId?: string;
+  readonly locator?: string;
+  readonly partitionId?: string;
+  readonly issues: readonly GraphValidationIssue[];
   readonly boundaryBytes: number;
   readonly rustFacts: number;
   readonly typescriptFacts: number;
 }
 
-export function materializeNativeGraphSnapshot(snapshot: NativeGraphSnapshot): {
+export type OwnedCompositionFallback =
+  OwnedCompositionInfrastructureFallback | OwnedCompositionProviderAdmissionFallback;
+
+export function ownedFallbackCode(fallback: OwnedCompositionFallback): string {
+  if (fallback.kind === 'provider-admission') {
+    return fallback.issues[0]?.code ?? 'GRAPH_FACT_BATCH_INVALID';
+  }
+  return fallback.code;
+}
+
+export function ownedInfrastructureFallback(
+  code: string,
+  boundaryBytes: number,
+  rustFacts: number,
+  typescriptFacts: number,
+  transport?: GraphCompositionNativeTransportStats,
+  causeCode?: string
+): OwnedCompositionInfrastructureFallback {
+  return {
+    status: 'fallback',
+    kind: 'infrastructure',
+    code,
+    boundaryBytes,
+    rustFacts,
+    typescriptFacts,
+    ...(transport ? { transport } : {}),
+    ...(causeCode === undefined ? {} : { causeCode }),
+  };
+}
+
+function factCountForRequest(request: GraphCompositionRequest): number {
+  return request.sources.reduce((total, source) => total + source.batch.facts.length, 0);
+}
+
+export function ownedProviderAdmissionFallback(
+  issues: readonly GraphValidationIssue[],
+  boundaryBytes: number,
+  rustFacts: number,
+  typescriptFacts: number,
+  context: GraphProviderAdmissionContext = {}
+): OwnedCompositionProviderAdmissionFallback {
+  return {
+    status: 'fallback',
+    kind: 'provider-admission',
+    phase: 'provider-admission',
+    provider: context.provider,
+    batchId: context.batchId,
+    locator: context.locator,
+    partitionId: context.partitionId,
+    issues,
+    boundaryBytes,
+    rustFacts,
+    typescriptFacts,
+  };
+}
+
+function readAliasReason(value: string): GraphEntityAlias['reason'] {
+  if (
+    value === 'rename' ||
+    value === 'move' ||
+    value === 'canonicalization' ||
+    value === 'provider-alias'
+  ) {
+    return value;
+  }
+  throw new Error('packed-alias-reason');
+}
+
+export async function materializeNativeGraphSnapshot(snapshot: NativeGraphSnapshot): Promise<{
   readonly nodes: readonly GraphEntityReference[];
   readonly edges: readonly GraphEdge[];
   readonly decisions: readonly GraphCompositionDecision[];
   readonly unresolved: readonly { readonly id: string; readonly candidates: readonly string[] }[];
-} {
-  const opened = openNativeSnapshot(snapshot.snapshotId);
+}> {
+  const opened = openNativeSnapshotManifest(snapshot.snapshotId);
+  let session: import('./native-query-session.js').NativeGraphQuerySession | undefined;
   try {
     if (
+      snapshot.snapshotId !== snapshot.packedDigest ||
       opened.manifest.factDigest !== snapshot.factDigest.value ||
       opened.manifest.contentDigest !== snapshot.contentDigest.value ||
+      opened.manifest.packedBytes !== snapshot.packedBytes ||
       opened.manifest.nodeCount !== snapshot.nodeCount ||
       opened.manifest.edgeCount !== snapshot.edgeCount ||
-      opened.manifest.factCount !== snapshot.factCount
+      opened.manifest.factCount !== snapshot.factCount ||
+      opened.manifest.decisionCount !== snapshot.decisionCount ||
+      opened.manifest.unresolvedCount !== snapshot.unresolvedCount
     ) {
       throw new Error('snapshot-mismatch');
     }
-    const decoded = decodePacked(snapshotBytesForDecode(opened.packed), snapshot.evaluatedAt);
+    // Decode the immutable WGP snapshot in Rust and return bounded pages. This
+    // avoids concatenating all WGP2 segments and reparsing the complete WGP1
+    // payload in Node; JavaScript only materializes the API objects requested.
+    const { NativeGraphQuerySession, drainNativeQuery } = await import('./native-query-session.js');
+    session = await NativeGraphQuerySession.open(snapshot);
+    const nodes = await drainNativeQuery(session, 'nodes');
+    const edges = await drainNativeQuery(session, 'edges');
+    const decisions = await drainNativeQuery(session, 'decisions');
+    const unresolved = await drainNativeQuery(session, 'unresolved');
     if (
-      decoded.nodes.length !== snapshot.nodeCount ||
-      decoded.edges.length !== snapshot.edgeCount
+      nodes.length !== snapshot.nodeCount ||
+      edges.length !== snapshot.edgeCount ||
+      decisions.length !== snapshot.decisionCount ||
+      unresolved.length !== snapshot.unresolvedCount
     ) {
       throw new Error('packed-count');
     }
-    return decoded;
+    const isRecord = (value: unknown): value is Record<string, unknown> =>
+      typeof value === 'object' && value !== null && !Array.isArray(value);
+    if (
+      nodes.some(
+        (value) =>
+          !isRecord(value) ||
+          typeof value.id !== 'string' ||
+          typeof value.kind !== 'string' ||
+          !isRecord(value.identityScheme) ||
+          !isRecord(value.scope)
+      ) ||
+      edges.some(
+        (value) =>
+          !isRecord(value) ||
+          typeof value.id !== 'string' ||
+          typeof value.from !== 'string' ||
+          typeof value.to !== 'string' ||
+          typeof value.relation !== 'string' ||
+          !Array.isArray(value.facts) ||
+          !value.facts.every((fact) => typeof fact === 'string') ||
+          !isRecord(value.proof) ||
+          !Array.isArray(value.proof.evidence) ||
+          !isRecord(value.freshness) ||
+          typeof value.confidence !== 'number' ||
+          !Number.isFinite(value.confidence)
+      ) ||
+      decisions.some(
+        (value) =>
+          !isRecord(value) ||
+          typeof value.edgeKey !== 'string' ||
+          typeof value.includedInGraph !== 'boolean' ||
+          !Array.isArray(value.factIds) ||
+          !value.factIds.every((factId) => typeof factId === 'string')
+      ) ||
+      unresolved.some(
+        (value) =>
+          !isRecord(value) ||
+          typeof value.id !== 'string' ||
+          !Array.isArray(value.candidates) ||
+          !value.candidates.every((candidate) => typeof candidate === 'string')
+      )
+    ) {
+      throw new Error('packed-record');
+    }
+    return {
+      nodes: nodes as GraphEntityReference[],
+      edges: edges as GraphEdge[],
+      decisions: decisions as GraphCompositionDecision[],
+      unresolved: unresolved as { id: string; candidates: string[] }[],
+    };
   } finally {
+    await session?.close();
     opened.release();
   }
 }
 
 export function closeNativeGraphSnapshot(snapshotId: string): void {
   closeNativeSnapshot(snapshotId);
+}
+
+/** Close idle pooled readers before disposal; active readers still fail closed. */
+export async function disposeNativeGraphSnapshot(snapshotId: string): Promise<void> {
+  await disposeResidentNativeQuerySnapshot(snapshotId, () => closeNativeSnapshot(snapshotId));
 }
 
 export function parseQuality(frame: Buffer): {
@@ -322,16 +509,15 @@ export function resolveComposeBinary():
     if (!existsSync(override)) return undefined;
     return { path: override, packaging: 'override' };
   }
+  const nativeDir = resolvePackagedNativeArtifactDir();
   const packagedName = composeBinaryFileName(process.platform, process.arch);
-  const packaged = packagedName
-    ? fileURLToPath(new URL(`../../dist/native/${packagedName}`, import.meta.url))
-    : undefined;
-  const generic = fileURLToPath(new URL('../../dist/native/graph-compose-graph', import.meta.url));
+  const packaged = nativeDir && packagedName ? join(nativeDir, packagedName) : undefined;
+  const generic = nativeDir ? join(nativeDir, 'graph-compose-graph') : undefined;
   const development = fileURLToPath(
     new URL('../../../../target/release/graph-compose-graph', import.meta.url)
   );
   if (packaged && existsSync(packaged)) return { path: packaged, packaging: 'packaged' };
-  if (existsSync(generic)) return { path: generic, packaging: 'packaged' };
+  if (generic && existsSync(generic)) return { path: generic, packaging: 'packaged' };
   if (existsSync(development)) return { path: development, packaging: 'development' };
   return undefined;
 }
@@ -354,6 +540,25 @@ export function verifyComposeBinary(path: string, packaging: string): string | u
   const actual = createHash('sha256').update(readFileSync(path)).digest('hex');
   if (expected !== actual) return 'binary-digest';
   return undefined;
+}
+
+export type VerifiedComposeBinary = { readonly path: string; readonly packaging: string };
+
+/** Resident and product paths fail closed like one-shot compose when packaging is wrong. */
+export function resolveVerifiedComposeBinary():
+  VerifiedComposeBinary | { readonly problem: string } | undefined {
+  const binary = resolveComposeBinary();
+  if (!binary) return undefined;
+  const problem = verifyComposeBinary(binary.path, binary.packaging);
+  if (problem) return { problem };
+  return binary;
+}
+
+export function requireVerifiedComposeBinary(): VerifiedComposeBinary {
+  const resolved = resolveVerifiedComposeBinary();
+  if (!resolved) throw new Error('native-binary-missing');
+  if ('problem' in resolved) throw new Error(resolved.problem);
+  return resolved;
 }
 
 function vmField(pid: number, name: string): number | undefined {
@@ -468,13 +673,20 @@ export function headerPayload(
   return Buffer.concat(parts);
 }
 
+function pipeClosed(error: Error): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === 'EPIPE' || code === 'ERR_STREAM_DESTROYED';
+}
+
 async function writeFrame(stdin: Writable, kind: number, payload: Buffer): Promise<void> {
   if (payload.byteLength > MAX_IN_FLIGHT_SHARD_BYTES) throw new Error('shard-limit');
   const frame = encodeCompositionFrame(kind, payload);
+  if (stdin.destroyed || !stdin.writable) return;
   await new Promise<void>((resolve, reject) => {
     const onError = (error: Error): void => {
       stdin.off('drain', onDrain);
-      reject(error);
+      if (pipeClosed(error)) resolve();
+      else reject(error);
     };
     const onDrain = (): void => {
       stdin.off('error', onError);
@@ -498,211 +710,6 @@ async function reap(child: ChildProcessWithoutNullStreams): Promise<void> {
     once(child, 'close').then(() => undefined),
     new Promise((resolve) => setTimeout(resolve, 1_000)),
   ]);
-}
-
-function readAliasReason(value: string): GraphEntityAlias['reason'] {
-  if (
-    value === 'rename' ||
-    value === 'move' ||
-    value === 'canonicalization' ||
-    value === 'provider-alias'
-  ) {
-    return value;
-  }
-  throw new Error('packed-alias-reason');
-}
-
-function decodePacked(
-  bytes: Buffer,
-  evaluatedAt: string
-): {
-  nodes: GraphEntityReference[];
-  edges: GraphEdge[];
-  decisions: GraphCompositionDecision[];
-  unresolved: { id: string; candidates: string[] }[];
-} {
-  let at = 0;
-  const readU32 = (): number => {
-    const value = bytes.readUInt32LE(at);
-    at += 4;
-    return value;
-  };
-  const readString = (): string => {
-    const length = readU32();
-    const value = bytes.subarray(at, at + length).toString('utf8');
-    at += length;
-    return value;
-  };
-  if (bytes.subarray(0, 4).toString('ascii') !== 'WGP1') {
-    throw new Error('packed-magic');
-  }
-  at = 4;
-  if (readU32() !== 1) throw new Error('packed-version');
-  const stringCount = readU32();
-  const strings: string[] = [];
-  for (let index = 0; index < stringCount; index += 1) strings.push(readString());
-  const parsed = new Map<number, unknown>();
-  const jsonAt = (id: number): unknown => {
-    const cached = parsed.get(id);
-    if (cached !== undefined) return cached;
-    const value = JSON.parse(strings[id] ?? 'null') as unknown;
-    parsed.set(id, value);
-    return value;
-  };
-  const nodeCount = readU32();
-  const nodes: GraphEntityReference[] = [];
-  for (let index = 0; index < nodeCount; index += 1) {
-    const id = readU32();
-    const kind = readU32();
-    const scheme = readU32();
-    const scope = readU32();
-    const aliasCount = readU32();
-    const aliases: GraphEntityAlias[] = [];
-    for (let aliasIndex = 0; aliasIndex < aliasCount; aliasIndex += 1) {
-      aliases.push({
-        id: strings[readU32()] ?? '',
-        reason: readAliasReason(strings[readU32()] ?? ''),
-      });
-    }
-    nodes.push({
-      id: strings[id] ?? '',
-      identityScheme: jsonAt(scheme) as GraphEntityReference['identityScheme'],
-      kind: strings[kind] ?? '',
-      scope: jsonAt(scope) as GraphEntityReference['scope'],
-      ...(aliases.length > 0 ? { aliases } : {}),
-    });
-  }
-  const edgeState = ['accepted', 'disputed', 'rejected', 'unresolved'] as const;
-  const proofState = [
-    'supported',
-    'corroborated',
-    'verified',
-    'disputed',
-    'insufficient',
-    'unresolved',
-  ] as const;
-  const readU32List = (): number[] => {
-    const count = readU32();
-    const values = [];
-    for (let index = 0; index < count; index += 1) values.push(readU32());
-    return values;
-  };
-  const readStringList = (): string[] => {
-    const count = readU32();
-    const values = [];
-    for (let index = 0; index < count; index += 1) values.push(readString());
-    return values;
-  };
-  const readEvidence = () => {
-    const count = readU32();
-    const items = [];
-    for (let index = 0; index < count; index += 1) {
-      const algorithm = readU32();
-      const canonicalization = readU32();
-      const value = readU32();
-      const id = readU32();
-      const locator = readU32();
-      const sourceKind = readU32();
-      items.push({
-        digest: {
-          algorithm: strings[algorithm] ?? '',
-          ...(canonicalization === NONE
-            ? {}
-            : { canonicalization: strings[canonicalization] ?? '' }),
-          value: strings[value] ?? '',
-        },
-        id: strings[id] ?? '',
-        relativeLocator: strings[locator] ?? '',
-        sourceKind: strings[sourceKind] ?? '',
-      });
-    }
-    return items;
-  };
-  const edgeCount = readU32();
-  const edges: GraphEdge[] = [];
-  for (let index = 0; index < edgeCount; index += 1) {
-    const id = readString();
-    const relation = strings[readU32()] ?? '';
-    const semantics = strings[readU32()] ?? '';
-    const from = strings[readU32()] ?? '';
-    const to = strings[readU32()] ?? '';
-    const state = edgeState[bytes[at] ?? 255] ?? 'unresolved';
-    at += 1;
-    const confidence = bytes.readDoubleLE(at);
-    at += 8;
-    const facts = readU32List().map((fact) => strings[fact] ?? '');
-    const derivations = readU32List().map((fact) => strings[fact] ?? '');
-    const authorities = readU32List().map((fact) => strings[fact] ?? '');
-    const proof = proofState[bytes[at] ?? 255] ?? 'unresolved';
-    at += 1;
-    const explanationCode = readString();
-    const proofCode = readString();
-    const drivers = readStringList();
-    const evidence = readEvidence();
-    const groupCount = readU32();
-    const corroborationGroups = [];
-    for (let group = 0; group < groupCount; group += 1) {
-      const root = strings[readU32()] ?? '';
-      corroborationGroups.push({ root, evidence: readEvidence() });
-    }
-    const policyId = strings[readU32()] ?? '';
-    const policyVersion = strings[readU32()] ?? '';
-    const inputDigest = readString();
-    const freshness = strings[readU32()] ?? '';
-    const validUntilId = readU32();
-    const evaluatedId = readU32();
-    edges.push({
-      id,
-      relation,
-      semantics,
-      from,
-      to,
-      state,
-      facts,
-      derivations,
-      proof: {
-        policy: { id: policyId, version: policyVersion },
-        state: proof,
-        evidence,
-        authorities,
-        corroborationGroups,
-        counterEvidence: [],
-        missingRequirements: [],
-        evaluatedAt: strings[evaluatedId] || evaluatedAt,
-        inputDigest: digestReference(inputDigest),
-        explanationCode: proofCode,
-      },
-      freshness:
-        validUntilId === NONE
-          ? { status: freshness }
-          : { status: freshness, validUntil: strings[validUntilId] ?? '' },
-      confidence,
-      explanation: { code: explanationCode, drivers },
-    } as GraphEdge);
-  }
-  const unresolvedCount = readU32();
-  const unresolved = [];
-  for (let index = 0; index < unresolvedCount; index += 1) {
-    unresolved.push({ id: readString(), candidates: readStringList() });
-  }
-  const decisionCount = readU32();
-  const decisions: GraphCompositionDecision[] = [];
-  for (let index = 0; index < decisionCount; index += 1) {
-    const edgeKey = readString();
-    const state = edgeState[bytes[at] ?? 255] ?? 'unresolved';
-    at += 1;
-    const included = bytes[at] === 1;
-    at += 1;
-    const factIds = readU32List().map((fact) => strings[fact] ?? '');
-    decisions.push({
-      edgeKey,
-      state,
-      includedInGraph: included,
-      factIds,
-      explanation: { code: readString(), drivers: readStringList() },
-    });
-  }
-  return { nodes, edges, decisions, unresolved };
 }
 
 function parseResponse(body: Buffer): {
@@ -862,7 +869,10 @@ async function readFrame(reader: FrameReader): Promise<Buffer> {
 
 async function readAck(reader: FrameReader, expectedSeq: number): Promise<void> {
   const frame = await readFrame(reader);
-  if (frame.byteLength === RESPONSE_BYTES) throw new Error('response-before-ack');
+  if (frame.byteLength === RESPONSE_BYTES) {
+    if (frame.readUInt32LE(0) !== 0) throw new Error(`rejected-${frame.readUInt32LE(4)}`);
+    throw new Error('response-before-ack');
+  }
   if (frame.byteLength !== 13 || frame[0] !== 0xa1) throw new Error('ack-frame');
   if (frame.readUInt32LE(1) !== expectedSeq) throw new Error('ack-seq');
   if (frame.readUInt32LE(9) !== 2) throw new Error('ack-stage');
@@ -886,42 +896,17 @@ export async function composeOwnedGraph(
   options?: { readonly materialize?: boolean }
 ): Promise<OwnedCompositionComplete | OwnedCompositionFallback> {
   if (request.identityFreeze) {
-    return {
-      status: 'fallback',
-      reason: 'identity-freeze',
-      boundaryBytes: 0,
-      rustFacts: 0,
-      typescriptFacts: 0,
-    };
+    return ownedInfrastructureFallback('identity-freeze', 0, 0, factCountForRequest(request));
   }
   if (request.policy.functionalRelations.length > 0) {
-    return {
-      status: 'fallback',
-      reason: 'functional-relations',
-      boundaryBytes: 0,
-      rustFacts: 0,
-      typescriptFacts: 0,
-    };
+    return ownedInfrastructureFallback('functional-relations', 0, 0, factCountForRequest(request));
   }
-  const binary = resolveComposeBinary();
+  const binary = resolveVerifiedComposeBinary();
   if (!binary) {
-    return {
-      status: 'fallback',
-      reason: 'binary-missing',
-      boundaryBytes: 0,
-      rustFacts: 0,
-      typescriptFacts: 0,
-    };
+    return ownedInfrastructureFallback('binary-missing', 0, 0, factCountForRequest(request));
   }
-  const binaryProblem = verifyComposeBinary(binary.path, binary.packaging);
-  if (binaryProblem) {
-    return {
-      status: 'fallback',
-      reason: binaryProblem,
-      boundaryBytes: 0,
-      rustFacts: 0,
-      typescriptFacts: 0,
-    };
+  if ('problem' in binary) {
+    return ownedInfrastructureFallback(binary.problem, 0, 0, factCountForRequest(request));
   }
   const profile = process.env.WORKSPAI_GRAPH_COMPOSE_PROFILE === '1';
   const markedAt = Date.now();
@@ -943,13 +928,12 @@ export async function composeOwnedGraph(
   try {
     semantic = semanticDigests(request);
   } catch (error) {
-    return {
-      status: 'fallback',
-      reason: error instanceof Error ? error.message : 'semantic-digest',
-      boundaryBytes: 0,
-      rustFacts: 0,
-      typescriptFacts: 0,
-    };
+    return ownedInfrastructureFallback(
+      error instanceof Error ? error.message : 'semantic-digest',
+      0,
+      0,
+      factCountForRequest(request)
+    );
   }
   mark('after-semantic');
   const directory = mkdtempSync(join(tmpdir(), 'workspai-compose-'));
@@ -972,6 +956,7 @@ export async function composeOwnedGraph(
   };
   const materialize = options?.materialize === true;
   const child = spawn(binary.path, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdin.on('error', () => undefined);
   const frames = new FrameReader(child.stdout);
   let boundaryBytes = 0;
   let ackSeq = 0;
@@ -1154,15 +1139,6 @@ export async function composeOwnedGraph(
       decisions: readonly GraphCompositionDecision[];
       unresolved: readonly { readonly id: string; readonly candidates: readonly string[] }[];
     } = { nodes: [], edges: [], decisions: [], unresolved: [] };
-    if (materialize) {
-      const opened = openNativeSnapshot(published.packedDigest);
-      try {
-        decoded = decodePacked(snapshotBytesForDecode(opened.packed), evaluatedAt);
-      } finally {
-        opened.release();
-      }
-    }
-    mark('after-decode');
     if (profile) {
       console.error(
         JSON.stringify({
@@ -1175,12 +1151,6 @@ export async function composeOwnedGraph(
           childComm: simultaneousChildComm,
         })
       );
-    }
-    if (
-      materialize &&
-      (decoded.nodes.length !== response.nodes || decoded.edges.length !== response.edges)
-    ) {
-      throw new Error('packed-count');
     }
     const snapshot: NativeGraphSnapshot = Object.freeze({
       schema: 'workspai.graph.native-snapshot.v1',
@@ -1211,6 +1181,14 @@ export async function composeOwnedGraph(
       query: 'paged',
       evaluatedAt,
     });
+    if (materialize) decoded = await materializeNativeGraphSnapshot(snapshot);
+    mark('after-decode');
+    if (
+      materialize &&
+      (decoded.nodes.length !== response.nodes || decoded.edges.length !== response.edges)
+    ) {
+      throw new Error('packed-count');
+    }
     return {
       status: 'complete',
       factDigest: snapshot.factDigest,
@@ -1245,18 +1223,32 @@ export async function composeOwnedGraph(
       digestMs: response.digestMs,
       edgeMs: response.edgeMs,
       publishMs: response.publishMs,
+      partitionCount: request.sources.length,
+      incrementalStatsKnown: false,
+      encodedPartitions: 0,
+      touchedPartitions: 0,
+      affectedFacts: 0,
+      parsedFacts: 0,
       semantic,
       evaluatedAt,
     };
   } catch (error) {
     await reap(child);
-    return {
-      status: 'fallback',
-      reason: failure || (error instanceof Error ? error.message : 'process-failed'),
+    if (error instanceof GraphProviderAdmissionError) {
+      return ownedProviderAdmissionFallback(
+        error.issues,
+        boundaryBytes,
+        0,
+        factCount,
+        error.context
+      );
+    }
+    return ownedInfrastructureFallback(
+      failure || (error instanceof Error ? error.message : 'process-failed'),
       boundaryBytes,
-      rustFacts: 0,
-      typescriptFacts: factCount,
-    };
+      0,
+      factCount
+    );
   } finally {
     clearTimeout(timer);
     clearInterval(poll);

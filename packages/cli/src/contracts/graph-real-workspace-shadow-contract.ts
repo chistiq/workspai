@@ -96,6 +96,7 @@ export interface GraphRealWorkspaceLimits {
   readonly maxEntriesPerDirectory: number;
   readonly maxCopiedFileBytes: number;
   readonly maxCopiedFiles: number;
+  readonly maxCopiedTotalBytes: number;
 }
 
 export interface GraphRealWorkspaceObservation {
@@ -121,6 +122,10 @@ export interface GraphRealWorkspaceObservation {
     readonly sourceTreeDigest: string;
     readonly regressions: number;
     readonly approvedDifferences: number;
+    readonly legacyNodes: number;
+    readonly packageNodes: number;
+    readonly legacyRelations: number;
+    readonly packageRelations: number;
     readonly differenceCodes: readonly string[];
     readonly sourceFixtureDigest: string;
     readonly scopeDigest: string;
@@ -129,11 +134,28 @@ export interface GraphRealWorkspaceObservation {
     readonly redactionAuthorizationDigest: string;
     readonly resourceBudgetDigest: string;
   };
+  readonly differenceSummary?: {
+    readonly totalGroups: number;
+    readonly truncated: boolean;
+    readonly groups: readonly {
+      readonly area: string;
+      readonly code: string;
+      readonly key?: string;
+      readonly classification?: string;
+      readonly legacyCount: number;
+      readonly packageCount: number;
+    }[];
+  };
   readonly report?: GraphShadowParityReport;
   readonly copyBudget?: {
     readonly observedFiles: number;
+    readonly observedBytes: number;
+    readonly largestFileBytes: number;
+    readonly oversizeFiles: number;
+    readonly oversizeBytes: number;
     readonly maxCopiedFiles: number;
     readonly maxCopiedFileBytes: number;
+    readonly maxCopiedTotalBytes: number;
     readonly truncated: boolean;
   };
 }

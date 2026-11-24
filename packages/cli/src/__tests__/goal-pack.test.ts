@@ -6,6 +6,8 @@ import fsExtra from 'fs-extra';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { planGoalPack } from '../goal-pack.js';
+import { sealWorkspaceKnowledgeGraph } from '../workspace-knowledge-graph-generation.js';
+import type { WorkspaceKnowledgeGraph } from '../contracts/workspace-knowledge-graph-contract.js';
 import {
   buildGoalLifecycleResult,
   inspectGoalLifecycle,
@@ -149,6 +151,33 @@ afterEach(async () => {
 });
 
 describe('goal pack workspace adapter', () => {
+  it('keeps an invocation project with a duplicate display name scoped to its own stable graph ID', async () => {
+    const { workspacePath, projectPath } = await fixture();
+    await addFixtureProject({ workspacePath, name: 'worker', runtime: 'node' });
+    const model = await buildWorkspaceModel({
+      workspacePath,
+      includeAbsolutePaths: true,
+      cache: false,
+    });
+    expect(model.projects).toHaveLength(2);
+    model.projects.forEach((project) => {
+      project.name = 'shared';
+    });
+    await writeWorkspaceModel(model, workspacePath);
+    const result = await planGoalPack({
+      startPath: projectPath,
+      intent: 'Document retry behavior',
+      dryRun: true,
+    });
+    expect(result.goalPack.scope.kind).toBe('project');
+    expect(result.goalPack.scope.projects).toHaveLength(1);
+    expect(result.goalPack.scope.projects[0]).toMatch(/^shared#[a-f0-9]{12}$/u);
+    const graph = (await fsExtra.readJson(
+      path.join(workspacePath, '.workspai/reports/workspace-knowledge-graph.json')
+    )) as WorkspaceKnowledgeGraph;
+    const expected = graph.projectTopology.nodes.find((node) => node.path === 'api')!.id;
+    expect(result.goalPack.scope.projects).toEqual([expected]);
+  });
   it('resolves an explicit project scope independently of the caller cwd', async () => {
     const { workspacePath } = await fixture();
     const unrelatedPath = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'workspai-goal-caller-'));
@@ -416,9 +445,9 @@ describe('goal pack workspace adapter', () => {
       'reports',
       'workspace-knowledge-graph.json'
     );
-    const graph = (await fsExtra.readJson(graphPath)) as { generatedAt: string };
+    const graph = (await fsExtra.readJson(graphPath)) as WorkspaceKnowledgeGraph;
     graph.generatedAt = '2026-08-15T01:00:00.000Z';
-    await fsExtra.writeJson(graphPath, graph, { spaces: 2 });
+    await fsExtra.writeJson(graphPath, sealWorkspaceKnowledgeGraph(graph), { spaces: 2 });
 
     const resumed = await planGoalPack({
       startPath: projectPath,
@@ -984,7 +1013,7 @@ describe('goal pack workspace adapter', () => {
     );
     const graph = await fsExtra.readJson(graphPath);
     graph.source.hash = '0'.repeat(64);
-    await fsExtra.writeJson(graphPath, graph, { spaces: 2 });
+    await fsExtra.writeJson(graphPath, sealWorkspaceKnowledgeGraph(graph), { spaces: 2 });
 
     await expect(
       planGoalPack({ startPath: projectPath, intent: 'Fix the failing authentication bug' })

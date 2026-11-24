@@ -5,7 +5,7 @@ import {
   DECLARATION_KEYWORD_LOOKBEHIND,
   isConstructorCall,
   isKeywordDeclarationName,
-} from '../../src/providers/source-declarations.js';
+} from '../support/source-declarations-oracle.js';
 
 function naiveKeywordDeclarationName(source: string, index: number): boolean {
   return /(?:^|[^A-Za-z0-9_$])(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function|def|func|fn|fun)\s+$/u.test(

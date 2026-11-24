@@ -83,6 +83,33 @@ class ContentAddressedFactCache implements ContentAddressedFactSession {
     return cloneSnapshot(hit.value) as T;
   }
 
+  putIfAbsent<T>(key: string, value: T): boolean {
+    if (this.disposed) {
+      throw new Error('Content-addressed fact session was disposed.');
+    }
+    if (!validCacheKey(key)) return false;
+    if (this.memo.has(key)) return false;
+    this.misses += 1;
+    this.store(key, value);
+    return true;
+  }
+
+  putTrustedFrozenIfAbsent<T>(key: string, value: T): boolean {
+    if (this.disposed) {
+      throw new Error('Content-addressed fact session was disposed.');
+    }
+    if (!validCacheKey(key)) return false;
+    if (this.memo.has(key)) return false;
+    const bytes = estimateRetainedBytes(value, true);
+    if (bytes <= 0) {
+      this.rejected += 1;
+      return false;
+    }
+    this.misses += 1;
+    this.storeSnapshot(key, value, bytes);
+    return true;
+  }
+
   compute<T>(key: string, compute: () => T): T {
     if (this.disposed) {
       throw new Error('Content-addressed fact session was disposed.');
@@ -137,6 +164,10 @@ class ContentAddressedFactCache implements ContentAddressedFactSession {
       return;
     }
     const bytes = estimateRetainedBytes(snapshot);
+    this.storeSnapshot(key, snapshot, bytes);
+  }
+
+  private storeSnapshot(key: string, snapshot: unknown, bytes: number): void {
     if (bytes <= 0 || bytes > GRAPH_CONTENT_ADDRESSED_FACTS_MAX_ENTRY_BYTES) {
       this.rejected += 1;
       return;
@@ -186,6 +217,14 @@ class UnboundContentAddressedFactCache extends ContentAddressedFactCache {
     return compute();
   }
 
+  override putIfAbsent(): boolean {
+    return false;
+  }
+
+  override putTrustedFrozenIfAbsent(): boolean {
+    return false;
+  }
+
   override dispose(): void {
     // Unbound compute never retains entries.
   }
@@ -228,7 +267,7 @@ function freezeSnapshot<T>(value: T): T {
   return value;
 }
 
-function estimateRetainedBytes(value: unknown): number {
+function estimateRetainedBytes(value: unknown, requireFrozen = false): number {
   const pending: unknown[] = [value];
   const visited = new Set<object>();
   let bytes = 0;
@@ -244,6 +283,7 @@ function estimateRetainedBytes(value: unknown): number {
     }
     if (typeof current !== 'object' || current === null) continue;
     if (visited.has(current)) continue;
+    if (requireFrozen && !Object.isFrozen(current)) return -1;
     visited.add(current);
     bytes += 32;
     if (Array.isArray(current)) {
@@ -331,4 +371,14 @@ export function contentAddressedCompute<T>(key: string, compute: () => T): T {
 
 export function contentAddressedGet<T>(key: string): T | undefined {
   return currentSession().get<T>(key);
+}
+
+/** Store a pre-built snapshot without running a compute callback (batch cache flush). */
+export function contentAddressedPutIfAbsent<T>(key: string, value: T): boolean {
+  return currentSession().putIfAbsent(key, value);
+}
+
+/** Store an already deeply-frozen owned snapshot without a redundant structured clone. */
+export function contentAddressedPutTrustedFrozenIfAbsent<T>(key: string, value: T): boolean {
+  return currentSession().putTrustedFrozenIfAbsent(key, value);
 }

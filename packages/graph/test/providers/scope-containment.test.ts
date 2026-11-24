@@ -89,7 +89,10 @@ describe('host-supplied workspace containment', () => {
       readInput: async () => new TextEncoder().encode(document),
     })) as GraphFactBatch;
     expect(batch.status).toBe('complete');
-    expect(identities).toEqual(['workspace:platform-workspace', 'repository:.']);
+    expect(identities).toEqual([]);
+    expect(batch.facts[0]?.subject.id).toBe(
+      `entity:workspai:workspace:sha256:${createHash('sha256').update('workspai\0workspace\0platform-workspace').digest('hex')}`
+    );
     expect(identities.some((item) => item.includes('node-catalog-service'))).toBe(false);
     expect(batch.facts).toHaveLength(1);
     expect(batch.facts[0]?.inputDigest).toEqual(source.digest);
@@ -149,7 +152,7 @@ describe('host-supplied workspace containment', () => {
       digest: digestOf('# readme'),
     };
     expect(
-      files.detect({
+      await files.detect({
         availableInputs: [WORKSPACE_IDENTITY_INPUT_LOCATOR],
         scopeKind: 'project',
         networkAllowed: false,

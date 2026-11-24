@@ -5,6 +5,7 @@ import fsExtra from 'fs-extra';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { planGoalPack } from '../goal-pack.js';
+import { sealWorkspaceKnowledgeGraph } from '../workspace-knowledge-graph-generation.js';
 import {
   abortProofCarryingChange,
   authorizeProofCarryingChange,
@@ -109,7 +110,7 @@ describe('proof-carrying change composition', () => {
     }
     expect(semanticProof).toBeDefined();
     delete semanticProof?.contentHash;
-    await fsExtra.writeJson(graphPath, graph);
+    await fsExtra.writeJson(graphPath, sealWorkspaceKnowledgeGraph(graph));
 
     const planned = await planGoalPack({
       startPath: projectPath,
@@ -156,7 +157,11 @@ describe('proof-carrying change composition', () => {
     });
 
     graph.proofs = graph.proofs.filter((proof: { id: string }) => proof.id !== semanticProof?.id);
-    await fsExtra.writeJson(graphPath, graph);
+    for (const record of [...graph.entities, ...graph.relations]) {
+      record.proofIds = record.proofIds.filter((id: string) => id !== semanticProof?.id);
+    }
+    graph.quality.proofCount = graph.proofs.length;
+    await fsExtra.writeJson(graphPath, sealWorkspaceKnowledgeGraph(graph));
     const verified = await verifyProofCarryingChange({
       workspacePath,
       changeId: begun.changeId,

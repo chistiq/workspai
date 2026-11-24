@@ -9,8 +9,11 @@ import {
   type GraphProviderRuntime,
 } from '../contracts/index.js';
 import { isPythonProjectManifestLocator } from './delivery-locators.js';
-import { createObservedEdgeFact } from './observed-edge-fact.js';
-import { decodeUtf8, warning } from './provider-support.js';
+import { warning } from './provider-support.js';
+import { encodeProviderCountBatchIdentity } from '../conformance/portable-identifier-codec.js';
+import type { GraphNativePort } from '../ports/index.js';
+import { materializeNativeCompactFacts } from './native-compact-materialized.js';
+import { projectPythonScriptsNative } from './python-scripts-native.js';
 
 export const PYTHON_PROJECT_MANIFEST_PROVIDER_ID =
   'workspai.graph.provider.python-project-manifest';
@@ -23,30 +26,19 @@ function manifestInputs(inputs: readonly GraphProviderInput[]): GraphProviderInp
     .sort((left, right) => left.locator.localeCompare(right.locator));
 }
 
-export function parseTomlStringTable(
-  contents: string,
-  table: string
-): ReadonlyArray<readonly [string, string]> {
-  const entries: Array<readonly [string, string]> = [];
-  let active = false;
-  for (const line of contents.split(/\r?\n/u)) {
-    const header = /^\s*\[([^\]]+)\]\s*(?:#.*)?$/u.exec(line)?.[1]?.trim();
-    if (header) {
-      active = header === table;
-      continue;
-    }
-    if (!active || /^\s*(?:#|$)/u.test(line)) continue;
-    const match = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*=\s*["']([^"']+)["']/u.exec(
-      line
-    );
-    const key = match?.[1] ?? match?.[2] ?? match?.[3];
-    const value = match?.[4];
-    if (key && value) entries.push([key, value]);
-  }
-  return entries;
-}
-
-export function createPythonProjectManifestProvider(): GraphProviderRuntime {
+export function createPythonProjectManifestProvider(
+  options: {
+    readonly loadNative?: () => Promise<GraphNativePort | undefined>;
+    readonly native?: GraphNativePort;
+  } = {}
+): GraphProviderRuntime {
+  const loadNative = options.native
+    ? async () => options.native
+    : (options.loadNative ??
+      (async () => {
+        const { loadNodeBundledGraphNativePort } = await import('../adapters/node/index.js');
+        return loadNodeBundledGraphNativePort();
+      }));
   const manifest = {
     contract: GRAPH_PROVIDER_MANIFEST_CONTRACT,
     id: PYTHON_PROJECT_MANIFEST_PROVIDER_ID,
@@ -94,52 +86,54 @@ export function createPythonProjectManifestProvider(): GraphProviderRuntime {
       const diagnostics: GraphDiagnostic[] = [];
       const unknownZones: GraphFactBatch['unknownZones'][number][] = [];
       const processing: GraphFactBatch['processing'][number][] = [];
-      const repository = await request.resolveIdentity({
-        namespace: 'workspai',
-        kind: 'repository',
-        relativeLocator: '.',
-        caseSensitivity: 'sensitive',
-        scope: request.scope,
-      });
-      if (!repository.accepted)
-        throw new Error('Python manifest repository identity could not be resolved.');
+      const native = await loadNative();
+      if (!native?.sourcePipelineCommand || !native.canonicalizeFactBatch) {
+        throw new Error('python-manifest-native-unavailable');
+      }
 
       for (const [inputIndex, input] of inputs.entries()) {
         if (request.signal?.aborted) throw new Error('Python manifest collection was cancelled.');
         let outcome: GraphFactBatch['processing'][number]['outcome'] = 'processed';
         const inputDiagnostics: GraphDiagnostic[] = [];
         try {
-          const source = decodeUtf8(
-            await request.readInput(input, { maxBytes: MAX_BYTES, signal: request.signal })
-          );
-          const scripts = parseTomlStringTable(source, 'project.scripts');
-          for (const [scriptIndex, [script]] of scripts.entries()) {
-            const api = await request.resolveIdentity({
-              namespace: 'python-console-script',
-              kind: 'api',
-              relativeLocator: `scripts/${encodeURIComponent(script)}`,
-              caseSensitivity: 'sensitive',
-              scope: request.scope,
-            });
-            if (!api.accepted)
-              throw new Error('Python console script identity could not be resolved.');
+          const source = await request.readInput(input, {
+            maxBytes: MAX_BYTES,
+            signal: request.signal,
+          });
+          const projected = projectPythonScriptsNative(native, source, {
+            locator: input.locator,
+            scope: request.scope,
+            providerId: manifest.id,
+            providerVersion: manifest.version,
+            digest: input.digest,
+            inputDigest: input.digest,
+            inputIndex,
+            remaining: manifest.limits.maxFacts - facts.length,
+          });
+          if (projected.compact) {
             facts.push(
-              createObservedEdgeFact({
-                factId: `fact:python-script:${String(inputIndex).padStart(8, '0')}:${String(scriptIndex).padStart(8, '0')}:${input.digest.value}`,
-                factType: 'manifest.python-script',
-                subject: repository.value.reference,
-                predicate: 'exposes',
-                object: api.value.reference,
-                request,
-                source: input,
-                provider: manifest,
-                evidenceId: `evidence:python-manifest:${String(inputIndex).padStart(8, '0')}`,
-                sourceKind: 'package-manifest',
-                derivation: 'declared',
-                authority: 'declared',
-                confidence: 1,
-              })
+              ...materializeNativeCompactFacts(
+                native,
+                projected.compact,
+                input.locator,
+                request.observedAt
+              )
             );
+          }
+          if (projected.truncated) {
+            outcome = 'omitted';
+            const limit = warning(
+              'graph.python-manifest-script-limit-reached',
+              input.locator,
+              'Declared Python scripts exceeded the provider fact budget and were truncated.'
+            );
+            diagnostics.push(limit);
+            inputDiagnostics.push(limit);
+            unknownZones.push({
+              code: 'graph.python-manifest-scripts-truncated',
+              scope: input.locator,
+              reason: 'Some declared Python scripts were omitted by the provider resource policy.',
+            });
           }
         } catch {
           const failure = warning(
@@ -170,7 +164,7 @@ export function createPythonProjectManifestProvider(): GraphProviderRuntime {
       return {
         contract: GRAPH_FACT_BATCH_CONTRACT,
         provider: { id: manifest.id, version: manifest.version },
-        batchId: `batch:python-project-manifest:${inputs.length}`,
+        batchId: encodeProviderCountBatchIdentity(manifest.id, inputs.length),
         scope: request.scope,
         inputs: inputs.map((input) => ({ locator: input.locator, digest: input.digest })),
         facts,

@@ -4,6 +4,7 @@ import {
   assessGraphEvidenceIndependence,
   normalizeGraphEntityIdentity,
   resolveGraphEntityIdentity,
+  resolveGraphEntityIdentitySync,
 } from '../../src/conformance/index.js';
 import { createHash } from 'node:crypto';
 
@@ -79,6 +80,33 @@ describe('Graph identity and evidence lineage', () => {
     });
     expect(asyncId).toEqual(syncId);
     expect(syncId.accepted).toBe(true);
+  });
+
+  it('sync symbol fast-path matches full admit for ASCII portable locators', async () => {
+    const hex = (value: Uint8Array) => createHash('sha256').update(value).digest('hex');
+    const digestPort = {
+      algorithm: 'sha256' as const,
+      digest: async (value: Uint8Array) => hex(value),
+      digestSync: hex,
+    };
+    const samples = [
+      'packages/app/src/main.ts:function:boot',
+      'agent-bot/src/x.ts:value:config',
+      'src/a.ts:type:Foo',
+    ];
+    for (const relativeLocator of samples) {
+      const input = {
+        namespace: 'workspai',
+        kind: 'symbol',
+        relativeLocator,
+        caseSensitivity: 'sensitive' as const,
+        scope,
+      };
+      const fast = resolveGraphEntityIdentitySync(input, digestPort);
+      const slow = await resolveGraphEntityIdentity(input, digestPort);
+      expect(fast).toEqual(slow);
+      expect(fast.accepted).toBe(true);
+    }
   });
 
   it.each([

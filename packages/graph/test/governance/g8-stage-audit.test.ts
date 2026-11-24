@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 describe('Graph G8 stage audit', () => {
-  it('authorizes only the implemented prepared-context shadow bridge', () => {
+  it('checks explicitly authorized local replacement without claiming remote admission', () => {
     const result = spawnSync(process.execPath, ['scripts/check-g8-stage.mjs'], {
       cwd: packageRoot,
       encoding: 'utf8',
@@ -15,9 +15,11 @@ describe('Graph G8 stage audit', () => {
     expect(result.status, result.stderr + result.stdout).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
       stage: 'G8',
-      status: 'in-progress',
-      authorizedRuntimeMode: 'g8-shadow-comparison-only',
-      currentGraphAuthority: 'official-internal-graph-capability',
+      status: 'local-primary',
+      authorizedRuntimeMode: 'package-primary-local',
+      currentGraphAuthority: 'independent-rust-graph',
+      admitted: false,
+      remoteMatrixAdmission: false,
       failures: [],
     });
   });

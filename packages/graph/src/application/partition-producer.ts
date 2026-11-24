@@ -1,4 +1,99 @@
 import type { GraphWorkspaceFact } from '../contracts/index.js';
+import { isPortableIdentifier } from '../conformance/portable-identifier-codec.js';
+
+/** Hard cap for one semantic partition. Callers may use a smaller window; they cannot raise this. */
+export const SEMANTIC_PARTITION_BYTE_LIMIT = 8 * 1024 * 1024;
+
+export interface SemanticRecordLimitEvidence {
+  readonly code: 'GRAPH_SEMANTIC_RECORD_LIMIT';
+  readonly providerId: string;
+  readonly sourceLocator: string;
+  readonly factId: string;
+  readonly encodedBytes: number;
+  readonly limitBytes: number;
+}
+
+/** One semantic record that cannot fit in the partition limit. The record is not split or truncated. */
+export class SemanticRecordLimitError extends Error {
+  readonly code = 'GRAPH_SEMANTIC_RECORD_LIMIT' as const;
+  readonly evidence: SemanticRecordLimitEvidence;
+
+  constructor(evidence: Omit<SemanticRecordLimitEvidence, 'code'>) {
+    super('GRAPH_SEMANTIC_RECORD_LIMIT');
+    this.name = 'SemanticRecordLimitError';
+    this.evidence = { code: 'GRAPH_SEMANTIC_RECORD_LIMIT', ...evidence };
+  }
+}
+
+/**
+ * Retains at most one open semantic slice. Peak bytes are the high-water mark of that slice,
+ * so they do not grow with the number of facts already flushed.
+ */
+export class BoundedSemanticBuffer {
+  private facts: GraphWorkspaceFact[] = [];
+  private bytes = 0;
+  private peak = 0;
+  private subpartition = 0;
+
+  constructor(
+    private readonly identity: {
+      readonly providerId: string;
+      readonly sourceLocator: string;
+    },
+    private readonly limitBytes = SEMANTIC_PARTITION_BYTE_LIMIT
+  ) {
+    if (limitBytes > SEMANTIC_PARTITION_BYTE_LIMIT) throw new Error('partition-limit');
+  }
+
+  get peakRetainedBytes(): number {
+    return this.peak;
+  }
+
+  get openBytes(): number {
+    return this.bytes;
+  }
+
+  get nextSubpartition(): number {
+    return this.subpartition;
+  }
+
+  push(fact: GraphWorkspaceFact): readonly GraphWorkspaceFact[] | undefined {
+    const estimate = factEncodedBytes(fact);
+    if (estimate > this.limitBytes) {
+      throw new SemanticRecordLimitError({
+        providerId: this.identity.providerId,
+        sourceLocator: this.identity.sourceLocator,
+        factId: fact.factId,
+        encodedBytes: estimate,
+        limitBytes: this.limitBytes,
+      });
+    }
+    if (this.facts.length > 0 && this.bytes + estimate > this.limitBytes) {
+      const flushed = this.drain();
+      this.facts.push(fact);
+      this.bytes = estimate;
+      this.peak = Math.max(this.peak, this.bytes);
+      return flushed;
+    }
+    this.facts.push(fact);
+    this.bytes += estimate;
+    this.peak = Math.max(this.peak, this.bytes);
+    return undefined;
+  }
+
+  drain(): readonly GraphWorkspaceFact[] {
+    const flushed = this.facts;
+    this.facts = [];
+    this.bytes = 0;
+    this.subpartition += 1;
+    return flushed;
+  }
+
+  finish(): readonly GraphWorkspaceFact[] | undefined {
+    if (this.facts.length === 0) return undefined;
+    return this.drain();
+  }
+}
 
 export interface GraphPartitionMetadata {
   readonly factCount: number;
@@ -44,6 +139,8 @@ export async function* pullFactPartitions(
   },
   limits: Pick<PartitionWindowLimits, 'maxFacts' | 'maxBytes'>
 ): AsyncGenerator<GraphFactPartition, void, void> {
+  if (!isPortableIdentifier(identity.partitionId)) throw new Error('partition-identity');
+  if (limits.maxBytes > SEMANTIC_PARTITION_BYTE_LIMIT) throw new Error('partition-limit');
   let sequence = 0;
   let slice: GraphWorkspaceFact[] = [];
   let bytes = 0;
@@ -76,7 +173,15 @@ export async function* pullFactPartitions(
     ) {
       yield flush();
     }
-    if (estimate > limits.maxBytes && slice.length === 0) throw new Error('partition-limit');
+    if (estimate > limits.maxBytes && slice.length === 0) {
+      throw new SemanticRecordLimitError({
+        providerId: identity.providerId,
+        sourceLocator: identity.sourceIdentity,
+        factId: fact.factId,
+        encodedBytes: estimate,
+        limitBytes: limits.maxBytes,
+      });
+    }
     slice.push(fact);
     bytes += estimate;
   }

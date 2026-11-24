@@ -154,20 +154,274 @@ export interface GraphNativeDeclarationResult {
   };
 }
 
+export type GraphNativeStructuralSourceRequest = Readonly<{
+  readonly source: string;
+  readonly language: GraphStructuralLanguage | null;
+}>;
+
+export type GraphNativeStructuralSourceResult = Readonly<{
+  readonly status: 'complete' | 'rejected' | 'failed';
+  /**
+   * Opaque SSA2 bytes from the bundled engine. Every consumer MUST validate through
+   * `decodeRustStructuralSourceWire`; raw bytes are not a semantic surface.
+   */
+  readonly wire?: Uint8Array;
+  readonly rejectionCode?: string;
+  readonly diagnostics: readonly {
+    readonly code: string;
+    readonly severity: 'error';
+    readonly path: '/native/structural-source';
+    readonly message: string;
+  }[];
+  readonly metrics?: Readonly<{
+    readonly sourceBytes: number;
+    readonly wireBytes: number;
+    /** @deprecated Prefer scannerBytesConsumed / scanStats fields. */
+    readonly bytesVisited?: number;
+    readonly inputBytes?: number;
+    readonly scannerBytesConsumed?: number;
+    readonly scannerPasses?: number;
+    readonly maskedOutputBytesAllocated?: number;
+    readonly sourcePrepassCount?: number;
+    readonly retainedCharBufferBytes?: number;
+    readonly retainedOffsetBufferBytes?: number;
+    readonly retainedMaskedViewBytes?: number;
+    readonly lexicalBytesDecoded?: number;
+    readonly maskedBytesRevisited?: number;
+    readonly backwardScanBytes?: number;
+    readonly consumerBytesDecoded?: number;
+    readonly outputCapacityInitial: number;
+    readonly outputCapacityAllocated: number;
+    readonly outputRetry: boolean;
+  }>;
+}>;
+
+export type GraphNativeStructuralSourceBatchRequest = Readonly<{
+  readonly items: readonly Readonly<{
+    readonly source: string;
+    readonly language: GraphStructuralLanguage | null;
+  }>[];
+  /** When set, the host already encoded SSBR; the port must not encode again. */
+  readonly requestWire?: Uint8Array;
+}>;
+
+export type GraphNativeStructuralSourceBatchResult = Readonly<{
+  readonly status: 'complete' | 'rejected' | 'failed';
+  readonly wire?: Uint8Array;
+  readonly rejectionCode?: string;
+  readonly diagnostics: readonly {
+    readonly code: string;
+    readonly severity: 'error';
+    readonly path: '/native/structural-source-batch';
+    readonly message: string;
+  }[];
+  readonly metrics?: Readonly<{
+    readonly itemCount: number;
+    readonly chunkCount: number;
+    readonly requestBytes: number;
+    readonly responseBytes: number;
+    readonly inputAllocationBytes: number;
+    readonly allocatedOutputBytes: number;
+    readonly outputRetryCount: number;
+    readonly wasmCallCount: number;
+    readonly analysisInvocationCount: number;
+    readonly rejectedItemCount: number;
+    readonly fallbackItemCount: number;
+    readonly wasmWallMs: number;
+    readonly wasmScanMs: number;
+    readonly wasmWireEncodeMs: number;
+    readonly wasmFrameMs: number;
+    readonly wasmAllocMs: number;
+    readonly sessionCopyMs: number;
+    readonly batchEncodeMs: number;
+    readonly batchDecodeMs: number;
+    readonly cacheHitCount: number;
+    readonly cacheMissCount: number;
+  }>;
+}>;
+
 export interface GraphNativePort {
   readonly descriptor: GraphNativeEngineDescriptor;
   readonly artifactDigest: { readonly algorithm: 'sha256'; readonly value: string };
   traverseReachable(request: GraphNativeTraversalRequest): GraphNativeTraversalResult;
+  /**
+   * Optional Rust-owned canonical body hash for workspace graph seals. Returns
+   * `undefined` when the bounded WASM request budget is exceeded so callers can
+   * preserve compatibility for larger artifacts.
+   */
+  hashWorkspaceSnapshot?(bytes: Uint8Array): string | undefined;
   /**
    * Optional bounded declaration scan. Hosts without this operation stay on the
    * TypeScript extractor; a missing method never changes Graph identity.
    */
   extractDeclarations?(request: GraphNativeDeclarationRequest): GraphNativeDeclarationResult;
   /**
+   * Optional bounded SSA2 structural IR (declarations, export pairs, call sites).
+   * Returns opaque wire bytes only; hosts decode with `decodeRustStructuralSourceWire`.
+   * TypeScript matrix functions remain semantic authority until native qualification.
+   */
+  analyzeStructuralSource?(
+    request: GraphNativeStructuralSourceRequest
+  ): GraphNativeStructuralSourceResult;
+  analyzeStructuralSourceBatch?(
+    request: GraphNativeStructuralSourceBatchRequest
+  ): GraphNativeStructuralSourceBatchResult;
+  /**
+   * Optional batch specifier→locator resolve (Node/Python). Missing method keeps
+   * the TypeScript module-resolution oracle.
+   */
+  resolveModuleLocatorsBatch?(
+    request: GraphNativeModuleResolveBatchRequest
+  ): GraphNativeModuleResolveBatchResult;
+  /**
+   * Optional batch call-target resolution. Missing method or rejection keeps
+   * the TypeScript resolveCallTarget path.
+   */
+  resolveCallTargetsBatch?(
+    request: GraphNativeCallBindBatchRequest
+  ): GraphNativeCallBindBatchResult;
+  /**
    * Optional compact-fact canonicalizer. A missing method or a rejected batch
    * keeps the TypeScript semantic-fact string. It must not invent a second digest.
    */
   canonicalizeFactBatch?(bytes: Uint8Array): GraphNativeFactCanonicalResult;
+  /**
+   * Optional source.file SF5 inventory→identity→WGF2 projector; SF6 returns
+   * bounded SFB1 framing of independent locator wires. SF1 retains
+   * resolved-fragment compatibility. Requested compact execution fails closed
+   * when unavailable; callers without a compact consumer use materialized facts.
+   */
+  encodeSourceFileCompact?(request: Uint8Array): GraphNativeSourceFileCompactResult;
+  /** SF version 2 observed-edge projection, returning opaque WGF2. */
+  encodeObservedEdgeCompact?(request: Uint8Array): GraphNativeSourceFileCompactResult;
+  /**
+   * Optional semantic admit for CA1-packed compact batches. Missing method
+   * fails closed when a batch carries `nativeCompactBatch`.
+   */
+  admitCompactBatch?(request: Uint8Array): GraphNativeCompactAdmitResult;
+  /** BID1 product identity batch; returns bounded BIR1 bytes, not JS fact trees. */
+  resolveIdentityBatch?(request: Uint8Array): GraphNativeSourceFileCompactResult;
+  /**
+   * Optional retained source pipeline (SP1). Missing methods keep the
+   * TypeScript structural→index→identity→edge path. Default product flag off.
+   */
+  openSourcePipelineSession?(): number;
+  releaseSourcePipelineSession?(handle: number): number;
+  releaseAllSourcePipelineSessions?(): void;
+  sourcePipelineCommand?(
+    request: Uint8Array,
+    notePhase?: (phase: 'allocate' | 'execute' | 'copy') => void
+  ): GraphNativeSourceFileCompactResult;
+  /**
+   * Optional repository-routes batch observation (RRBR→RRBB). Missing method
+   * keeps the TypeScript observe path. Default product flag off.
+   */
+  observeRepositoryRoutesBatch?(request: Uint8Array): GraphNativeSourceFileCompactResult;
+}
+
+export interface GraphNativeSourceFileCompactResult {
+  /** Actual host transport allocations for a successful retained-pipeline command. */
+  readonly sourcePipelineMetrics?: Readonly<{
+    requestBytes: number;
+    outputAllocationBytes: number;
+    responseCopyBytes: number;
+    outputRetryCount: number;
+  }>;
+  readonly status: 'complete' | 'rejected' | 'failed';
+  readonly bytes?: Uint8Array;
+  readonly rejectionCode?: string;
+  readonly diagnostics?: readonly GraphDiagnostic[];
+}
+
+export interface GraphNativeCompactAdmitResult {
+  readonly status: 'complete' | 'rejected' | 'failed';
+  readonly receiptBytes?: Uint8Array;
+  readonly rejectionCode?: string;
+  readonly diagnostics?: readonly GraphDiagnostic[];
+}
+
+export interface GraphNativeCallBindSymbol {
+  readonly locator: string;
+  readonly name: string;
+  readonly detail: string;
+  readonly generated: boolean;
+}
+
+export interface GraphNativeCallGraphFile {
+  readonly locator: string;
+  readonly namedImports: boolean;
+  readonly python: boolean;
+  readonly local: readonly number[];
+  readonly visible: readonly number[];
+  readonly defaults: readonly number[];
+  readonly imported: readonly number[];
+  readonly peers: readonly number[];
+  readonly bindings: readonly {
+    readonly locator: string;
+    readonly localName: string;
+    readonly exportedName: string;
+  }[];
+  readonly exports: readonly (readonly [string, string])[];
+  readonly reexports: readonly {
+    readonly locator: string;
+    readonly exportedName: string;
+    readonly sourceExportedName: string;
+  }[];
+}
+
+export interface GraphNativeCallBindBatchRequest {
+  /** Version 2 transfers shared indexes once; Rust owns candidate collection and bind. */
+  readonly indexedFiles?: readonly GraphNativeCallGraphFile[];
+  readonly symbols: readonly GraphNativeCallBindSymbol[];
+  readonly queries: readonly {
+    readonly name: string;
+    readonly fileIndex?: number;
+    readonly receiver?: string;
+    readonly member?: boolean;
+    readonly local: readonly number[];
+    readonly imported: readonly number[];
+    readonly peers: readonly number[];
+  }[];
+}
+
+export type GraphNativeCallBindBatchHit =
+  | Readonly<{ readonly kind: 'none' }>
+  | Readonly<{ readonly kind: 'ambiguous' }>
+  | Readonly<{
+      readonly kind: 'target';
+      readonly symbol: GraphNativeCallBindSymbol;
+      readonly symbolIndex?: number;
+    }>;
+
+export interface GraphNativeCallBindBatchResult {
+  readonly metrics?: Readonly<{
+    requestBytes: number;
+    responseBytes: number;
+    requestEncodeMs: number;
+    wasmWallMs: number;
+    responseDecodeMs: number;
+  }>;
+
+  readonly status: 'complete' | 'rejected' | 'failed';
+  readonly results?: readonly GraphNativeCallBindBatchHit[];
+  readonly rejectionCode?: string;
+  readonly diagnostics?: readonly GraphDiagnostic[];
+}
+
+export interface GraphNativeModuleResolveBatchRequest {
+  readonly available: readonly string[];
+  readonly queries: readonly {
+    readonly language: GraphStructuralLanguage | null;
+    readonly fromLocator: string;
+    readonly specifier: string;
+  }[];
+}
+
+export interface GraphNativeModuleResolveBatchResult {
+  readonly status: 'complete' | 'rejected' | 'failed';
+  readonly resolved?: readonly (string | null)[];
+  readonly rejectionCode?: string;
+  readonly diagnostics?: readonly GraphDiagnostic[];
 }
 
 export interface GraphNativeFactCanonicalResult {
@@ -182,7 +436,7 @@ export interface GraphExecutionPorts {
   readonly scheduler: GraphSchedulerPort;
   readonly workers: GraphWorkerPoolPort;
   readonly signal?: AbortSignal;
-  /** Bundled acceleration. Absent means the TypeScript reference path. */
+  /** Optional host engine. Product operations that require Rust fail closed when absent. */
   readonly native?: GraphNativePort;
 }
 
@@ -214,6 +468,12 @@ export interface GraphFileInventoryRequest {
    * hosts can distinguish confirmation from skip-reread hashing.
    */
   readonly membershipProbe?: boolean;
+  /**
+   * Node product path: reuse a prior complete inventory via membership probe and
+   * locator stat fingerprints. Ignored when `onlyLocators` or `membershipProbe`
+   * is already set on this call.
+   */
+  readonly sessionInventoryReuse?: import('../application/session-inventory-reuse.js').GraphSessionInventorySnapshot;
 }
 
 export interface GraphFileInventoryResult {
@@ -243,6 +503,13 @@ export interface GraphFileInventoryResult {
   readonly enumeratedFiles?: number;
   /** Files whose contents were hashed. */
   readonly hashedFiles?: number;
+  /** Host-recorded stat fingerprints for hashed inputs (mtime + size). */
+  readonly locatorFingerprints?: Readonly<
+    Record<
+      string,
+      import('../application/session-inventory-reuse.js').GraphInventoryLocatorFingerprint
+    >
+  >;
 }
 
 /** Host adapter for bounded repository reads. The engine never imports a filesystem API. */
@@ -326,6 +593,10 @@ export interface GraphChangeJournalPort {
 }
 
 export interface GraphProductHostPorts extends GraphExecutionPorts {
+  /** Host-owned lazy engine loading; application never imports a Node adapter. */
+  readonly loadNative?: () => Promise<GraphNativePort | undefined>;
+  /** Per-build bounded source-analysis cache supplied by the host. */
+  readonly createSharedSourceAnalysis?: () => import('../contracts/shared-source-analysis.js').SharedMatrixSourceAnalysisSession;
   readonly fileSource: GraphFileSourcePort;
   readonly changeJournal?: GraphChangeJournalPort;
   /**
