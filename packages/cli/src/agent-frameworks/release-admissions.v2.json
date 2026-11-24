@@ -1,91 +1,115 @@
 {
   "schemaVersion": "workspai.agent-framework-release-admissions.v2",
-  "reviewedAt": "2026-09-30T08:35:35.131Z",
+  "reviewedAt": "2026-11-24T05:49:23.193Z",
   "source": {
     "repository": "chistiq/workspai",
-    "commit": "532a8e91831682cf679e616916a6c9fe34de4c7b",
-    "workflowRunId": 36690151085,
-    "workflowUrl": "https://github.com/chistiq/workspai/actions/runs/36690151085",
+    "commit": "50ab30b973e1f87b9510ebafb1db8f1837d8078d",
+    "workflowRunId": 45335389592,
+    "workflowUrl": "https://github.com/chistiq/workspai/actions/runs/45335389592",
     "conclusion": "success"
   },
   "adapters": [
     {
       "id": "microsoft-agent-framework-python",
       "version": "0.1.0",
-      "manifestSha256": "e2f9d02b634bcf160e893484dee26320f0325f21812d8b6ff3a87a694502dbe1",
+      "manifestSha256": "0ea34e08b71490850f82d67b7340a3cf9dca3235f425dabab52eb7f6aab5b2cb",
       "implementationSha256ByPlatform": {
-        "darwin": "ad2e50a89a34ecf83de867295e938434988ac964552c1f4b8c5714e170f49994",
-        "linux": "ad2e50a89a34ecf83de867295e938434988ac964552c1f4b8c5714e170f49994",
-        "win32": "a1bc5c4e28f20ed93e815bba50bc05f4ba0e52b86ee7e17baaf9bd9e722e460e"
+        "darwin": "f254e0feba251ada27adc88e2eea96035a8d35b593062cb5977061ecca5c9099",
+        "linux": "f254e0feba251ada27adc88e2eea96035a8d35b593062cb5977061ecca5c9099",
+        "win32": "3195a59b05441d4a05555b327f6f3921a9c220cee6d2fbff33c2005ff86ad8b4"
       },
-      "frameworkVersion": "1.19.0",
+      "frameworkVersion": "1.26.0",
       "runtime": "python",
-      "platforms": ["darwin", "linux", "win32"]
+      "platforms": [
+        "darwin",
+        "linux",
+        "win32"
+      ]
     },
     {
       "id": "microsoft-agent-framework-dotnet",
       "version": "0.1.0",
-      "manifestSha256": "8b40a5876fc105e4cc3d55a93f5628937f113ad8ecdb642f9b6dda553b556d2e",
+      "manifestSha256": "81a75da697f5e48b5e37430f624e65fd6309405c389956f0bf5f11b8d199a341",
       "implementationSha256ByPlatform": {
-        "darwin": "44fd6f71791c7f257b2717c21f39087385a4a1b8361a3047799b47d2a21a6c3f",
-        "linux": "44fd6f71791c7f257b2717c21f39087385a4a1b8361a3047799b47d2a21a6c3f",
-        "win32": "44fd6f71791c7f257b2717c21f39087385a4a1b8361a3047799b47d2a21a6c3f"
+        "darwin": "1da8d8ea692b782f6cbf25f4bdf878d687d2f4f9dff94996e2de86bf2b971db4",
+        "linux": "1da8d8ea692b782f6cbf25f4bdf878d687d2f4f9dff94996e2de86bf2b971db4",
+        "win32": "1da8d8ea692b782f6cbf25f4bdf878d687d2f4f9dff94996e2de86bf2b971db4"
       },
-      "frameworkVersion": "1.22.0",
+      "frameworkVersion": "1.28.0",
       "runtime": "dotnet",
-      "platforms": ["darwin", "linux", "win32"]
+      "platforms": [
+        "darwin",
+        "linux",
+        "win32"
+      ]
     },
     {
       "id": "openai-agents-python",
       "version": "0.1.0",
-      "manifestSha256": "9c1d3bb75d3273285c4f7f4f609a795f8fe04cad3ff1c7fe6e5b7eeff7acaca1",
+      "manifestSha256": "bb4d8ccd169c89b6f187a0b53f9618ea3a059e38f4187bb2a824e0c864269e4f",
       "implementationSha256ByPlatform": {
-        "darwin": "40173b86c8bfd87bc6372585647c9374d87b70e77d9521880142a81a987305ba",
-        "linux": "40173b86c8bfd87bc6372585647c9374d87b70e77d9521880142a81a987305ba",
-        "win32": "c56c03b8b64eb60ce14d12fc6e3fb28539e75e25812488db436fc1e498ecdd1a"
+        "darwin": "0371eea90d8f4ec08e3b477c5f63667cc89d24ac628beea7aadcb9b287473395",
+        "linux": "0371eea90d8f4ec08e3b477c5f63667cc89d24ac628beea7aadcb9b287473395",
+        "win32": "03e9a681ca7a70279e96bdf5c8497108f7b8c6c4f3bd1eee9a3afd0f535946f2"
       },
-      "frameworkVersion": "0.22.3",
+      "frameworkVersion": "0.25.0",
       "runtime": "python",
-      "platforms": ["darwin", "linux", "win32"]
+      "platforms": [
+        "darwin",
+        "linux",
+        "win32"
+      ]
     },
     {
       "id": "openai-agents-typescript",
       "version": "0.1.0",
-      "manifestSha256": "35b4e04cda42e227ea8d352e3c87ec1ed7c5f53b39aafb734e895d456a32c38f",
+      "manifestSha256": "fd65baa35f72647bdae4749254e88f5329e4ecae7cd507bf10acc846112a011a",
       "implementationSha256ByPlatform": {
-        "darwin": "df11882aa104230b308c838e4c0f0ea399aa4383f6b51a37e15bd978e8229e90",
-        "linux": "df11882aa104230b308c838e4c0f0ea399aa4383f6b51a37e15bd978e8229e90",
-        "win32": "df11882aa104230b308c838e4c0f0ea399aa4383f6b51a37e15bd978e8229e90"
+        "darwin": "12e0db72f5fafdcfe9c907398dfdd932b172e8a36d41e61a2538e8b2a6445dcc",
+        "linux": "12e0db72f5fafdcfe9c907398dfdd932b172e8a36d41e61a2538e8b2a6445dcc",
+        "win32": "12e0db72f5fafdcfe9c907398dfdd932b172e8a36d41e61a2538e8b2a6445dcc"
       },
-      "frameworkVersion": "0.18.0",
+      "frameworkVersion": "0.22.0",
       "runtime": "node",
-      "platforms": ["darwin", "linux", "win32"]
+      "platforms": [
+        "darwin",
+        "linux",
+        "win32"
+      ]
     },
     {
       "id": "google-adk-python",
       "version": "0.1.0",
-      "manifestSha256": "93cf8d3f654b8dd0256874ace35ade182c409025ca5100aabbb67a3ab57c77ea",
+      "manifestSha256": "bf5b3a5aefbc3a83d66e31bde03eaa3481462b3047f1858968adc3e8b06d0694",
       "implementationSha256ByPlatform": {
-        "darwin": "f79a22ff2bb150e3e2b4669dad1923bd2abf62902f99f39abd604256cc8d7eca",
-        "linux": "f79a22ff2bb150e3e2b4669dad1923bd2abf62902f99f39abd604256cc8d7eca",
-        "win32": "a2b5d5d72df66a2f9fc00d5a833e37b567d5310d11c656e1c07068497202a793"
+        "darwin": "587f2665ae969210553d89895c9e09e89351504df9d8a7b486094a5b78acae8e",
+        "linux": "587f2665ae969210553d89895c9e09e89351504df9d8a7b486094a5b78acae8e",
+        "win32": "6ce6c3700c71d9d8f5ace2c445d3ea998228e7e1b85ecd5ddce48ff6361b04f3"
       },
-      "frameworkVersion": "2.10.0",
+      "frameworkVersion": "2.15.0",
       "runtime": "python",
-      "platforms": ["darwin", "linux", "win32"]
+      "platforms": [
+        "darwin",
+        "linux",
+        "win32"
+      ]
     },
     {
       "id": "google-adk-typescript",
       "version": "0.1.0",
-      "manifestSha256": "be9927f4a04a28632b7396b7fa445c1e3b0da4057179e2665c229ab07332a57d",
+      "manifestSha256": "791ab736998ec241ea513a0a004cb4a42e632ca6ca77168a0934c9e46f26315e",
       "implementationSha256ByPlatform": {
-        "darwin": "8665efbe36433a01da927d655aa92ed4c9de9d5dc567e68852808b71885eb2db",
-        "linux": "8665efbe36433a01da927d655aa92ed4c9de9d5dc567e68852808b71885eb2db",
-        "win32": "8665efbe36433a01da927d655aa92ed4c9de9d5dc567e68852808b71885eb2db"
+        "darwin": "e2cd0eb725b7dc05bf357f26b69d3238e7b1bf03511dca6f072f917f51f9565f",
+        "linux": "e2cd0eb725b7dc05bf357f26b69d3238e7b1bf03511dca6f072f917f51f9565f",
+        "win32": "e2cd0eb725b7dc05bf357f26b69d3238e7b1bf03511dca6f072f917f51f9565f"
       },
-      "frameworkVersion": "2.1.0",
+      "frameworkVersion": "2.5.0",
       "runtime": "node",
-      "platforms": ["darwin", "linux", "win32"]
+      "platforms": [
+        "darwin",
+        "linux",
+        "win32"
+      ]
     }
   ]
 }

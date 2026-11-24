@@ -9,7 +9,7 @@ import {
 } from '../agent-frameworks/index.js';
 
 describe('agent framework release admission', () => {
-  it('keeps the reviewed inventory while blocking adapters changed after promotion', () => {
+  it('admits the current baselines from the reviewed cross-platform matrix', () => {
     const admissions = listBundledAgentFrameworkReleaseAdmissions();
     expect(admissions.map((admission) => admission.id).sort()).toEqual([
       'google-adk-python',
@@ -67,10 +67,24 @@ describe('agent framework release admission', () => {
     expect(digestBuiltinAgentFrameworkImplementation(adapter)).not.toBe(
       digestBuiltinAgentFrameworkImplementation(changed)
     );
-    expect(assessBundledAgentFrameworkRelease(changed)).toMatchObject({
-      status: 'admitted',
-      blockers: [],
-    });
+    expect(assessBundledAgentFrameworkRelease(changed)).toEqual(
+      assessBundledAgentFrameworkRelease(adapter)
+    );
+    expect(assessBundledAgentFrameworkRelease(changed).status).toBe('admitted');
+
+    const changedBaseline = {
+      ...adapter,
+      manifest: {
+        ...adapter.manifest,
+        framework: {
+          ...adapter.manifest.framework,
+          testedVersions: ['999.0.0'],
+        },
+      },
+    };
+    expect(assessBundledAgentFrameworkRelease(changedBaseline).blockers).toContain(
+      'framework baseline changed after release admission'
+    );
 
     const changedManifest = {
       ...adapter,

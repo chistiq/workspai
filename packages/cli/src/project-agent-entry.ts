@@ -10,6 +10,8 @@ import {
   WORKSPACE_SUPPLEMENTAL_ARTIFACT_CONTRACTS,
 } from './contracts/workspace-intelligence-runtime-registry.js';
 import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
+import type { WorkspaceGraphInputValidation } from './workspace-knowledge-graph.js';
+import type { WorkspaceKnowledgeGraphSnapshotResult } from './workspace-knowledge-graph-snapshot.js';
 import { assertWorkspaceArtifactContract } from './contracts/artifact-contract-registry.js';
 import { inspectGoalLifecycle } from './goal-lifecycle.js';
 import {
@@ -24,6 +26,8 @@ import {
   type ProjectKnowledgeGraphReference,
 } from './workspace-knowledge-graph-projection.js';
 import { hashCanonicalJson } from './workspace-model-hash.js';
+import { readAgentEntryArtifact, type AgentEntryArtifact } from './utils/agent-entry-artifact.js';
+import { isFilesystemReadDenied } from './utils/filesystem-read-errors.js';
 
 export const PROJECT_AGENT_ENTRY_SCHEMA_VERSION =
   WORKSPACE_SUPPLEMENTAL_ARTIFACT_CONTRACTS.projectAgentEntry.schemaVersion;
@@ -52,6 +56,7 @@ export const PROJECT_AGENT_ADAPTER_ENTRY_FILES = [
   'GEMINI.md',
   'QWEN.md',
   '.amazonq/rules/workspai-agent-entry.md',
+  '.github/copilot-instructions.md',
 ] as const;
 
 export type AgentEntryHostId = (typeof AGENT_ENTRY_HOST_IDS)[number];
@@ -65,6 +70,8 @@ export interface AgentEntryHostCoverage {
   status: AgentEntryHostStatus;
   managed: boolean;
   reason?: string;
+  statusScope?: 'entry-artifacts';
+  artifacts?: AgentEntryArtifact[];
 }
 
 export interface ProjectAgentEntryManifest {
@@ -100,13 +107,14 @@ export interface ProjectAgentEntryManifest {
   protocol: {
     mode: 'canonical-first';
     bootstrapCommand: string;
+    taskContextCommand?: string;
     verifyCommand: string;
     requiredReadOrder: string[];
     sourcePolicy: {
       liveSourceAuthority: 'exact-implementation';
       workspaceEvidenceAuthority: 'identity-topology-readiness-goals';
       broadScanBeforeBootstrap: false;
-      sourceMutation: 'governed-only';
+      sourceMutation: 'governed-only' | 'risk-and-project-policy-based';
       verificationClaims: 'cli-evidence-only';
     };
     degradedMode: {
@@ -159,6 +167,9 @@ export interface AgentBootstrapReceipt {
     schemaVersion: typeof PROJECT_AGENT_ENTRY_SCHEMA_VERSION;
     hostStatus: AgentEntryHostStatus;
     entryFiles: string[];
+    statusScope?: 'entry-artifacts';
+    hostLoading?: 'not-observed';
+    modelCompliance?: 'not-observed';
   };
   canonicalEvidence: {
     projectContext: typeof WORKSPACE_SUPPLEMENTAL_ARTIFACTS.projectContextAgent;
@@ -189,7 +200,7 @@ export interface AgentBootstrapReceipt {
   claims: {
     architecture: 'allowed-with-citations' | 'prohibited';
     sourceInspection: 'bounded-and-targeted';
-    sourceMutation: 'governed-cli-transaction-only';
+    sourceMutation: 'governed-cli-transaction-only' | 'risk-and-project-policy-based';
     verification: 'cli-evidence-only';
   };
   checks: Array<{
@@ -197,6 +208,7 @@ export interface AgentBootstrapReceipt {
     status: AgentEntryCheckStatus;
     message: string;
     artifact?: string;
+    inputValidation?: WorkspaceGraphInputValidation;
   }>;
   nextActions: string[];
   integrity: {
@@ -235,6 +247,28 @@ function withoutIntegrity<T extends { integrity: unknown }>(value: T): Omit<T, '
 
 function portableHash(value: unknown): string {
   return hashCanonicalJson(value);
+}
+
+/** Called after writing the entry surfaces, never as proof a host loaded them. */
+export async function bindAgentEntryArtifacts(
+  projectPath: string,
+  hosts: AgentEntryHostCoverage[]
+): Promise<AgentEntryHostCoverage[]> {
+  const artifacts = new Map<string, AgentEntryArtifact | null>();
+  for (const entry of new Set(hosts.flatMap((host) => host.entryFiles))) {
+    artifacts.set(entry, await readAgentEntryArtifact(projectPath, entry));
+  }
+  return hosts.map((host) => ({
+    ...host,
+    statusScope: 'entry-artifacts',
+    artifacts: host.entryFiles.flatMap((entry) => artifacts.get(entry) ?? []),
+    ...(host.entryFiles.some((entry) => !artifacts.get(entry))
+      ? {
+          status: 'blocked' as const,
+          reason: host.reason ?? 'Required entry artifacts are missing or unsafe.',
+        }
+      : {}),
+  }));
 }
 
 export function buildProjectAgentEntryManifest(input: {
@@ -276,6 +310,8 @@ export function buildProjectAgentEntryManifest(input: {
     protocol: {
       mode: 'canonical-first',
       bootstrapCommand: 'workspai agent bootstrap --for-agent generic --strict --json',
+      taskContextCommand:
+        'workspai agent context --task "<user request>" --for-agent generic --project . --view route',
       verifyCommand: 'workspai project agent-entry verify --for-agent all --strict --json',
       requiredReadOrder: [
         PROJECT_AGENT_ENTRY_RELATIVE_PATH,
@@ -284,14 +320,13 @@ export function buildProjectAgentEntryManifest(input: {
         WORKSPACE_SUPPLEMENTAL_ARTIFACTS.projectContextAgent,
         `workspace:${WORKSPACE_SUPPLEMENTAL_ARTIFACTS.goalIndex}`,
         `workspace:${WORKSPACE_INTELLIGENCE_ARTIFACTS.skillsIndex}`,
-        'command:workspai workspace graph search <task-query> --scope project:<project> --limit 12 --json',
         'source:targeted-live-files',
       ],
       sourcePolicy: {
         liveSourceAuthority: 'exact-implementation',
         workspaceEvidenceAuthority: 'identity-topology-readiness-goals',
         broadScanBeforeBootstrap: false,
-        sourceMutation: 'governed-only',
+        sourceMutation: 'risk-and-project-policy-based',
         verificationClaims: 'cli-evidence-only',
       },
       degradedMode: {
@@ -390,12 +425,17 @@ function mergedStatus(statuses: readonly AgentEntryHostStatus[]): AgentEntryHost
 
 export async function buildAgentBootstrapReceipt(input: {
   startPath?: string;
+  /** Reuse an already validated workspace choice without requiring a local project link. */
+  explicitWorkspacePath?: string;
   forAgent?: string;
   validateLiveInputs?: boolean;
+  /** Reuse this operation's validated snapshot without a second live-input scan. */
+  onSnapshot?: (snapshot: WorkspaceKnowledgeGraphSnapshotResult) => void;
   now?: Date;
 }): Promise<AgentBootstrapReceipt> {
   const resolution = resolveProjectWorkspaceSync({
     startPath: path.resolve(input.startPath ?? process.cwd()),
+    explicitWorkspacePath: input.explicitWorkspacePath,
     strict: true,
     requireProjectMembership: true,
   });
@@ -448,13 +488,33 @@ export async function buildAgentBootstrapReceipt(input: {
   );
 
   const entryFiles = [...new Set(selectedHosts.flatMap((host) => host.entryFiles))].sort();
-  const missingHostFiles = entryFiles.filter(
-    (relativePath) => !fs.existsSync(path.join(projectPath, relativePath))
+  const liveArtifacts = new Map<string, AgentEntryArtifact | null>();
+  for (const entry of entryFiles) {
+    liveArtifacts.set(entry, await readAgentEntryArtifact(projectPath, entry));
+  }
+  const missingHostFiles = entryFiles.filter((entry) => !liveArtifacts.get(entry));
+  const invalidHostArtifacts = selectedHosts.some(
+    (host) =>
+      host.artifacts?.some((artifact) => {
+        const live = liveArtifacts.get(artifact.path);
+        return (
+          !host.entryFiles.includes(artifact.path) ||
+          live?.scope !== artifact.scope ||
+          live?.sha256 !== artifact.sha256
+        );
+      }) ||
+      (host.artifacts !== undefined &&
+        host.entryFiles.some(
+          (entry) => !host.artifacts?.some((artifact) => artifact.path === entry)
+        ))
   );
+  const unboundHostArtifacts = selectedHosts.some((host) => !host.artifacts);
   const runtimeHostStatus: AgentEntryHostStatus =
-    selectedHosts.some((host) => host.status === 'blocked') || missingHostFiles.length > 0
+    selectedHosts.some((host) => host.status === 'blocked') ||
+    missingHostFiles.length > 0 ||
+    invalidHostArtifacts
       ? 'blocked'
-      : selectedHosts.some((host) => host.status === 'degraded')
+      : selectedHosts.some((host) => host.status === 'degraded') || unboundHostArtifacts
         ? 'degraded'
         : 'ready';
   check(
@@ -465,11 +525,13 @@ export async function buildAgentBootstrapReceipt(input: {
         ? 'warning'
         : 'failed',
     runtimeHostStatus === 'ready'
-      ? `${resolvedHost} has discoverable Workspai entry coverage.`
+      ? `${resolvedHost} entry artifacts match their binding. Host loading and model compliance are not observed.`
       : runtimeHostStatus === 'degraded'
-        ? (selectedHosts.find((host) => host.reason)?.reason ??
-          `${resolvedHost} entry coverage is degraded.`)
-        : `${resolvedHost} entry coverage is missing required files.`,
+        ? unboundHostArtifacts
+          ? 'Legacy entry coverage has no artifact binding; refresh project grounding.'
+          : (selectedHosts.find((host) => host.reason)?.reason ??
+            `${resolvedHost} entry coverage is degraded.`)
+        : `${resolvedHost} entry artifacts are missing, unsafe or changed since generation.`,
     entryFiles[0]
   );
 
@@ -481,19 +543,30 @@ export async function buildAgentBootstrapReceipt(input: {
     WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph,
   ];
   const inputValidationRequested = input.validateLiveInputs !== false;
-  const checkedGraphSnapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath, {
-    validateLiveInputs: inputValidationRequested,
-  });
+  let compatibleSnapshot:
+    Extract<WorkspaceKnowledgeGraphSnapshotResult, { status: 'hit' }> | undefined;
+  let checkedGraphSnapshot: WorkspaceKnowledgeGraphSnapshotResult;
+  try {
+    checkedGraphSnapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath, {
+      validateLiveInputs: inputValidationRequested,
+      includeInputDiagnostics: inputValidationRequested,
+      onCompatibleSnapshot: (snapshot) => {
+        compatibleSnapshot = snapshot;
+      },
+    });
+  } catch (error) {
+    checkedGraphSnapshot = {
+      status: 'miss',
+      reason: isFilesystemReadDenied(error) ? 'permission-denied' : 'input-scan-failed',
+    };
+  }
+  input.onSnapshot?.(checkedGraphSnapshot);
+  // The compatible snapshot supports bootstrap contract diagnostics only.
+  // Consumers receive the live verdict through onSnapshot.
   const graphSnapshot =
-    checkedGraphSnapshot.status === 'hit' ||
-    checkedGraphSnapshot.reason === 'missing-graph' ||
-    checkedGraphSnapshot.reason === 'missing-model' ||
-    checkedGraphSnapshot.reason === 'invalid-graph' ||
-    checkedGraphSnapshot.reason === 'integrity-mismatch' ||
-    checkedGraphSnapshot.reason === 'source-mismatch' ||
-    checkedGraphSnapshot.reason === 'incompatible-generation'
+    checkedGraphSnapshot.status === 'hit' || checkedGraphSnapshot.reason === 'permission-denied'
       ? checkedGraphSnapshot
-      : await readWorkspaceKnowledgeGraphSnapshot(workspacePath, { validateLiveInputs: false });
+      : (compatibleSnapshot ?? checkedGraphSnapshot);
   const missingCanonical = canonicalFiles.filter(
     (relativePath) => !fs.existsSync(path.join(workspacePath, relativePath))
   );
@@ -537,7 +610,8 @@ export async function buildAgentBootstrapReceipt(input: {
       if (relativePath === WORKSPACE_INTELLIGENCE_ARTIFACTS.model) {
         canonicalModel = payload as Record<string, unknown>;
       }
-    } catch {
+    } catch (error) {
+      if (isFilesystemReadDenied(error)) throw error;
       invalidCanonical.push(relativePath);
     }
   }
@@ -674,13 +748,19 @@ export async function buildAgentBootstrapReceipt(input: {
   if (input.validateLiveInputs !== false) {
     liveInputsValidated =
       checkedGraphSnapshot.status === 'hit' && checkedGraphSnapshot.liveInputsVerified;
-    const liveInputMessage = liveInputsValidated
-      ? 'Live project inputs match the persisted Model and Knowledge Graph snapshot.'
-      : `Live project inputs require an intelligence refresh (${checkedGraphSnapshot.status === 'miss' ? checkedGraphSnapshot.reason : 'unverified'}).`;
+    const liveInputMessage =
+      checkedGraphSnapshot.status === 'hit'
+        ? 'Live project inputs match the persisted Model and Knowledge Graph snapshot.'
+        : checkedGraphSnapshot.reason === 'permission-denied'
+          ? 'Canonical evidence is not readable. Request host read permission for the resolved workspace and retry; no intelligence refresh is required to recover access.'
+          : `Live project inputs could not be validated (${checkedGraphSnapshot.reason}); inspect that cause before authorizing any intelligence refresh.`;
     liveInputCheck = {
       id: 'live-inputs',
       status: liveInputsValidated ? 'passed' : 'failed',
       message: liveInputMessage,
+      ...(checkedGraphSnapshot.status === 'miss' && checkedGraphSnapshot.inputValidation
+        ? { inputValidation: checkedGraphSnapshot.inputValidation }
+        : {}),
     };
   } else {
     liveInputCheck = {
@@ -709,6 +789,21 @@ export async function buildAgentBootstrapReceipt(input: {
         : 'Persisted Model or Knowledge Graph evidence is missing, stale, or mismatched.'
   );
   checks.push(liveInputCheck);
+
+  const expiredVerificationFacts = Array.isArray(canonicalModel?.facts)
+    ? (
+        canonicalModel.facts as Array<{ freshness?: { category?: string; status?: string } }>
+      ).filter(
+        (fact) => fact.freshness?.category === 'verification' && fact.freshness.status === 'stale'
+      ).length
+    : 0;
+  if (expiredVerificationFacts > 0) {
+    check(
+      'verification-freshness',
+      'warning',
+      `${expiredVerificationFacts} workspace verification fact(s) are stale. Refresh the applicable checks before claiming environment or release readiness; structural grounding does not renew their TTL.`
+    );
+  }
 
   let activeGoal: AgentBootstrapReceipt['activeGoal'] = {
     present: false,
@@ -805,7 +900,9 @@ export async function buildAgentBootstrapReceipt(input: {
     check('active-goal', 'passed', 'No Goal index is present for this workspace.');
   }
 
-  const architectureChecks = checks.filter((item) => item.id !== 'active-goal');
+  const architectureChecks = checks.filter(
+    (item) => item.id !== 'active-goal' && item.id !== 'verification-freshness'
+  );
   const architectureEvidenceStatus: AgentEntryHostStatus = architectureChecks.some(
     (item) => item.status === 'failed'
   )
@@ -820,7 +917,12 @@ export async function buildAgentBootstrapReceipt(input: {
     : checks.some((item) => item.id === 'active-goal' && item.status === 'warning')
       ? 'degraded'
       : 'ready';
-  const status = mergedStatus([runtimeHostStatus, architectureEvidenceStatus, goalStatus]);
+  const status = mergedStatus([
+    runtimeHostStatus,
+    architectureEvidenceStatus,
+    goalStatus,
+    expiredVerificationFacts > 0 ? 'degraded' : 'ready',
+  ]);
   const projectEnvironment = context.blockers.some((blocker) => blocker.severity === 'error')
     ? ('blocked' as const)
     : context.blockers.length > 0
@@ -871,6 +973,9 @@ export async function buildAgentBootstrapReceipt(input: {
       schemaVersion: PROJECT_AGENT_ENTRY_SCHEMA_VERSION,
       hostStatus: runtimeHostStatus,
       entryFiles,
+      statusScope: 'entry-artifacts' as const,
+      hostLoading: 'not-observed' as const,
+      modelCompliance: 'not-observed' as const,
     },
     canonicalEvidence: {
       projectContext: WORKSPACE_SUPPLEMENTAL_ARTIFACTS.projectContextAgent,
@@ -896,7 +1001,11 @@ export async function buildAgentBootstrapReceipt(input: {
           ? ('allowed-with-citations' as const)
           : ('prohibited' as const),
       sourceInspection: 'bounded-and-targeted' as const,
-      sourceMutation: 'governed-cli-transaction-only' as const,
+      // Accept durable v1 manifests without silently relaxing their older policy.
+      sourceMutation:
+        manifest.protocol.sourcePolicy.sourceMutation === 'governed-only'
+          ? ('governed-cli-transaction-only' as const)
+          : ('risk-and-project-policy-based' as const),
       verification: 'cli-evidence-only' as const,
     },
     checks,

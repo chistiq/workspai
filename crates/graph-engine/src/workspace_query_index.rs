@@ -212,6 +212,32 @@ pub fn select(request: &Value) -> Result<Vec<u8>, ()> {
             project,
         ),
         "path" => index.path(request, project)?,
+        "incident" => {
+            let owner = optional_handle(request.get("id").ok_or(())?)?;
+            let mut relations = Vec::new();
+            let mut neighbors = Vec::new();
+            if let Some(owner) = owner.filter(|id| {
+                index
+                    .entity_by_id
+                    .get(id)
+                    .is_some_and(|&row| index.in_scope(row, project))
+            }) {
+                for &(relation, reverse) in
+                    index.adjacency.get(&owner).into_iter().flatten().take(96)
+                {
+                    let (from, to) = index.endpoints[relation];
+                    let neighbor = if reverse { from } else { to };
+                    if let Some(&row) = index.entity_by_id.get(&neighbor) {
+                        if index.in_scope(row, project) {
+                            relations.push(relation);
+                            neighbors.push(row);
+                        }
+                    }
+                }
+            }
+            json!({"relations":relations,"neighbors":neighbors})
+        }
+
         "scope" => {
             let id = optional_handle(request.get("id").ok_or(())?)?;
             let entity_project = optional_handle(request.get("entityProject").ok_or(())?)?;
@@ -296,7 +322,17 @@ pub fn select(request: &Value) -> Result<Vec<u8>, ()> {
             if agent {
                 related.truncate(12);
             }
-            let proof_lists: Vec<&[u64]> = selected_rows
+            let proof_rows = if agent {
+                let (mut files, other): (Vec<_>, Vec<_>) =
+                    selected_rows.iter().copied().partition(|&row| {
+                        request.get("fileKind").and_then(Value::as_u64) == Some(index.kinds[row])
+                    });
+                files.extend(other);
+                files
+            } else {
+                selected_rows.clone()
+            };
+            let proof_lists: Vec<&[u64]> = proof_rows
                 .iter()
                 .map(|&row| index.entity_proofs[row].as_slice())
                 .chain(

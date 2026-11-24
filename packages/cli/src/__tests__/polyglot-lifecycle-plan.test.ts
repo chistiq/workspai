@@ -4,9 +4,59 @@ import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { buildPolyglotLifecyclePlan } from '../polyglot-lifecycle-plan.js';
+import { buildProjectLifecycleContext } from '../project-lifecycle-context.js';
+import { assertJsonSchemaContract } from '../utils/json-schema-contract.js';
 
 describe('polyglot lifecycle plan', () => {
   const tempDirs: string[] = [];
+
+  it.each(['static', 'dynamic'])(
+    'includes only a manifest-declared Python validation extra (%s)',
+    async (mode) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'python-validation-extra-'));
+      tempDirs.push(root);
+      await fs.outputFile(
+        path.join(root, 'pyproject.toml'),
+        [
+          '[project]',
+          'name = "console-tool"',
+          'version = "1.0.0"',
+          mode === 'static'
+            ? '[project.optional-dependencies]'
+            : '[tool.setuptools.dynamic.optional-dependencies]',
+          mode === 'static'
+            ? 'test = ["pytest>=8"]'
+            : 'dev = { file = "requirements/development.txt" }',
+        ].join('\n') + '\n'
+      );
+      await fs.outputFile(path.join(root, 'requirements/development.txt'), 'pytest>=8\n');
+      const init = buildPolyglotLifecyclePlan(root).units[0].stages.find(
+        (item) => item.stage === 'init'
+      )!;
+      expect(init.argvSequence?.find((item) => item.args.includes('install'))?.args).toContain(
+        mode === 'static' ? '.[test]' : '.[dev]'
+      );
+    }
+  );
+
+  it('does not invent validation extras from pytest configuration alone', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'python-validation-extra-'));
+    tempDirs.push(root);
+    await fs.outputFile(
+      path.join(root, 'pyproject.toml'),
+      '[project]\nname = "tool"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+    );
+    const init = buildPolyglotLifecyclePlan(root).units[0].stages.find(
+      (item) => item.stage === 'init'
+    )!;
+    expect(init.argvSequence?.find((item) => item.args.includes('install'))?.args).toEqual([
+      '-m',
+      'pip',
+      'install',
+      '-e',
+      '.',
+    ]);
+  });
   const nestedAgentPython =
     process.platform === 'win32' ? '../../.venv/Scripts/python.exe' : '../../.venv/bin/python';
   const siblingPython =
@@ -150,6 +200,52 @@ describe('polyglot lifecycle plan', () => {
     );
     expect(plan.units[1]?.stages[0]?.command).toBe('npm install');
   });
+
+  it.each(['npm', 'pnpm', 'yarn', 'bun'])(
+    'keeps targeted workspace members on their owning %s boundary without independent installs',
+    async (manager) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-member-lifecycle-'));
+      tempDirs.push(root);
+      await fs.outputJson(path.join(root, 'package.json'), {
+        private: true,
+        packageManager: `${manager}@1.0.0`,
+        workspaces: ['packages/*', '!packages/independent'],
+        scripts: { test: 'root-test' },
+      });
+      await fs.outputJson(path.join(root, 'packages/member/package.json'), {
+        name: 'member',
+        scripts: { test: 'member-test' },
+      });
+      await fs.outputJson(path.join(root, 'packages/independent/package.json'), {
+        name: 'independent',
+        scripts: { test: 'independent-test' },
+      });
+      const result = buildProjectLifecycleContext(root, { path: 'packages/member/src/index.ts' });
+      expect(result.status).toBe('ready');
+      if (result.status !== 'ready') throw new Error('Expected member lifecycle');
+      expect(result.units).toHaveLength(1);
+      expect(result.units[0]).toMatchObject({
+        root: 'packages/member',
+        workspaceOwner: { root: '.', manifest: 'package.json', packageManager: manager },
+        stages: [{ stage: 'test', command: `${manager} run test`, cwd: 'packages/member' }],
+      });
+      expect(result.units[0]?.stages).not.toContainEqual(
+        expect.objectContaining({ stage: 'init' })
+      );
+      assertJsonSchemaContract(result, 'contracts/project-lifecycle-context.v1.json', 'Lifecycle');
+      const independent = buildProjectLifecycleContext(root, {
+        path: 'packages/independent/src/index.ts',
+      });
+      if (independent.status !== 'ready') throw new Error('Expected independent lifecycle');
+      expect(independent.units[0]?.workspaceOwner).toBeUndefined();
+      expect(independent.units[0]?.stages[0]?.command).toBe('npm install');
+      // Default execution still installs once at the workspace root.
+      expect(buildPolyglotLifecyclePlan(root).units.map((unit) => unit.root)).toEqual([
+        '.',
+        'packages/independent',
+      ]);
+    }
+  );
 
   it('does not execute nested evaluation fixtures or metadata-only platform packages', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-fixture-lifecycle-'));

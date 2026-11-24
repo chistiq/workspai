@@ -26,14 +26,18 @@ inventory used to prevent the human map from drifting.
 
 ```bash
 npx workspai adopt .
-npx workspai workspace intelligence run --for-agent generic --strict --json
-npx workspai goal "Describe the required outcome" --for-agent generic
-npx workspai agent bootstrap --for-agent generic --strict --json
+npx workspai agent context --project . --for-agent generic \
+  --task "Find the main entry points and available project checks" --view route
 ```
 
-For source-changing work, continue through `change begin`, bounded
-authorization, effect receipts, independent verification, and capsule
-validation. For exact syntax, see the lifecycle section below.
+Adoption already seals initial intelligence. Inspect packet status and scope,
+then use its evidence for targeted source work. A separate bootstrap or Goal is
+not a prerequisite for packaging task context. After source changes, use
+`npx workspai workspace intelligence run --for-agent generic --strict --json`
+when you need the complete workspace verification chain. For a governed change,
+continue through `change begin`, bounded authorization, effect receipts,
+independent verification and capsule validation. For exact syntax, see the
+lifecycle section below; applicable mutation policy remains authoritative.
 
 ## Live cross-terminal activity
 
@@ -85,6 +89,7 @@ npx workspai create project agent.microsoft.dotnet <name> [--agent-name <name>] 
 npx workspai create project gateway.openrouter.typescript <name> [--skip-git] [--json]
 npx workspai create project gateway.openrouter.python <name> [--skip-git] [--json]
 npx workspai agent bootstrap [--project <path>] [--for-agent <host>] [--no-live-inputs] [--strict] [--json]
+npx workspai agent context --task <request> [--project <path>] [--path <relative-path>] [--workspace <canonical-root> | --workspace-default] [--for-agent <host>] [--view full|route] [--limit <1–12>] [--max-bytes <bytes>] [--strict]
 npx workspai agent framework list [--json]
 npx workspai agent framework plan --project <name> --runtime <python|dotnet|node> [--framework <id>] --name <agent> [--goal <goal-id>] [--workspace <path>] [--json]
 npx workspai agent framework attach --project <name> --runtime <python|dotnet|node> [--framework <id>] --name <agent> [-y] [--granted-by <identity>] [--workspace <path>] [--json]
@@ -276,14 +281,54 @@ the same receipt and can audit every supported host with `--for-agent all`.
 Blocked receipts exit `2`; strict mode also maps degraded evidence to exit `2`.
 See [Canonical-first agent entry](./agent-entry.md).
 
+`agent context` prepares one bounded, read-only packet for a specific task. It
+combines the exact project binding, compact bootstrap grounding, project-scoped
+Graph discovery and lifecycle checks for the nearest runtime manifest. Missing
+or stale Workspai evidence is explicit and does not prevent native project
+work. The packet grants no mutation authority; existing-project adoption stays
+an explicit user choice. The default budget is 32 KiB, and an over-budget
+packet is rejected whole rather than silently truncated.
+If `graph.userAction.kind` is `request-project-graph-access` and Graph matters
+to the task, ask the user before choosing `--workspace-default` or the exact
+user-provided canonical root via `--workspace`. For `request-filesystem-read`,
+request host read permission for the existing binding and retry unchanged; do
+not select another workspace to bypass denied access. The CLI validates project
+membership and does not adopt, relink or refresh as part of this read.
+This is the primary generated task-entry route; separate bootstrap and
+membership commands are not additional prerequisites. Budget recovery reports
+the aggregate retry size, and targeted `--path` selection can discover Node
+and Cargo workspace members without changing default workspace execution.
+
+Generated task gates always pass an explicit `--project`. Check that the
+returned project/workspace scope matches the user target. Unverified umbrella
+directories, missing `--path` targets and nested project boundaries return
+`project-selection-required`; the command does not guess a descendant project.
+For a new file, select an existing project root and omit the missing `--path`.
+
+Branch on `status` before reading packet components. `ready` and `partial`
+include a compact manifest-derived `skill`, Graph `retrieval` status and
+execution metadata. Stage `cwd` values are relative to the canonical project
+root; opening a source file does not change terminal cwd. Discovery proves
+neither an installed environment nor executed tests. `project-selection-required`
+and `insufficient-budget` include structured recovery instead of grounding,
+Graph or lifecycle components. Pass recovery executable/argv directly, preserving
+its cwd base. Both refusals exit zero by default, or two with `--strict`;
+invalid input exits two. See [agent-entry.md](./agent-entry.md) for consumption
+and bounded retry examples.
+
+For `workspace run`, explicit project scopes and `--affected` validate the
+selected canonical projects' Doctor evidence and skip workspace release
+readiness. Unscoped fleet runs retain workspace gates. Empty/ambiguous scopes
+and combined Doctor project/workspace selectors are errors. Blocking or failed
+runs exit nonzero; advisory scoped Doctor warnings allow execution but produce
+a nonzero exit with `--strict`. See [workspace-run.md](./workspace-run.md).
+
 `agent framework` is the governed bridge between Workspai evidence and an
 agent runtime. `list` exposes every built-in adapter and its release-admission
-state. In this CLI version Microsoft Python `1.19.0` and .NET `1.22.0` remain
-`preview`. OpenAI Agents SDK Python `0.22.3` and TypeScript `0.18.0` are
-labeled `stable`. Google ADK Python `2.10.0` and TypeScript `2.1.0` remain
-labeled `preview`. All six current baselines are admitted by the complete
-Linux, macOS, and Windows evidence from Agent Framework Adapter Matrix run 88.
-Create and Attach require the reviewed v2 release inventory,
+state. The admitted versions are Microsoft Python `1.26.0` (Python `>=3.11`)
+and .NET `1.28.0`, OpenAI Agents Python `0.25.0` and TypeScript `0.22.0`, and
+Google ADK Python `2.15.0` and TypeScript `2.5.0`. Microsoft and Google adapters
+are `preview`. OpenAI adapters are `stable`. Create and Attach require the reviewed v2 release inventory,
 whose manifest, framework baseline, runtime, and platform claims were promoted
 from the Linux, macOS, and Windows release matrix. Semantic implementation
 digests remain audit provenance rather than runtime authorization. `plan`
@@ -387,6 +432,12 @@ cost, latency, and verified task outcome. `eval record` accepts a
 `model-usage-event.v1` JSON document on stdin. The live and finalized artifacts
 are suitable for IDE dashboards and conform to
 `workspace-intelligence-evaluation.v1`.
+
+`workspace eval compare` always preserves raw deltas, but reports a token
+reduction percentage only for the same task and recorded provider/model,
+temperature, complete token counts, and consistent measured source. Estimated,
+unavailable, partial, mixed-source, or multi-model runs do not support a token
+reduction claim.
 
 `workspace model --write` also materializes the derived, contract-validated
 knowledge graph once at

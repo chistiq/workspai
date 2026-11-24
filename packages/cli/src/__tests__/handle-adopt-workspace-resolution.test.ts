@@ -9,6 +9,10 @@ import { WORKSPACE_INTELLIGENCE_ARTIFACTS } from '../contracts/workspace-intelli
 import { handleAdoptCommand } from '../index.js';
 import * as cliPrompts from '../cli-ui/index.js';
 import { WORKSPACE_CONTRACT_PATH } from '../utils/workspace-contract.js';
+import { resolveProjectWorkspaceSync } from '../project-workspace-link.js';
+import { registerProjectInWorkspaceStrict } from '../workspace.js';
+import { getWorkspaceRegistryDirectory } from '../utils/platform-capabilities.js';
+import { normalizeRegistryPath } from '../utils/registry-path.js';
 
 const tempDirs: string[] = [];
 
@@ -18,6 +22,7 @@ afterEach(async () => {
   // final filesystem read, so use Node's bounded EBUSY/EPERM retry support.
   // A persistent lock still rejects the cleanup and fails the test.
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     await fs.rm(dir, {
       recursive: true,
@@ -34,6 +39,19 @@ async function makeTempDir(prefix: string): Promise<string> {
   return dir;
 }
 
+async function makeTempDirIn(root: string, prefix: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(root, prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function makeDirectoryAlias(target: string, suffix: string): Promise<string> {
+  const alias = path.join(path.dirname(target), `${path.basename(target)}-${suffix}-alias`);
+  await fs.symlink(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  tempDirs.push(alias);
+  return alias;
+}
+
 async function makeWorkspaceRoot(prefix: string): Promise<string> {
   const workspacePath = await makeTempDir(prefix);
   await fs.mkdir(path.join(workspacePath, '.workspai'), { recursive: true });
@@ -46,6 +64,93 @@ async function makeWorkspaceRoot(prefix: string): Promise<string> {
 }
 
 describe('handleAdoptCommand workspace resolution', () => {
+  it.each(['success', 'rollback'])(
+    'recreates a deleted central workspace through adoption with transactional %s',
+    async (scenario) => {
+      const root = await makeTempDir('workspai-adopt-deleted-central-');
+      const fakeHome = path.join(root, 'home');
+      const source = path.join(root, 'source', 'demo');
+      const workspace = path.join(fakeHome, '.workspai/workspaces/workspai');
+      await fs.mkdir(source, { recursive: true });
+      await fs.writeFile(path.join(source, 'package.json'), '{"name":"demo","version":"1.0.0"}');
+      await fs.writeFile(path.join(source, 'index.js'), 'export const value = 1;\n');
+      vi.stubEnv('HOME', fakeHome);
+      vi.stubEnv('USERPROFILE', fakeHome);
+      vi.stubEnv('RAPIDKIT_TEST_ADOPT_SYNC_FAIL', '');
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const cwd = process.cwd();
+      process.chdir(source);
+      try {
+        expect(await handleAdoptCommand('.', { json: true })).toBe(0);
+        await registerProjectInWorkspaceStrict(
+          workspace,
+          'not-restored',
+          path.join(root, 'other-project')
+        );
+        const registryPath = path.join(getWorkspaceRegistryDirectory(), 'workspaces.json');
+        const registryBefore = await fs.readFile(registryPath, 'utf8');
+        const linkPath = path.join(source, '.workspai/workspace-link.local.json');
+        const linkBefore = await fs.readFile(linkPath, 'utf8');
+        await fs.rm(workspace, { recursive: true });
+        expect(() =>
+          resolveProjectWorkspaceSync({
+            startPath: source,
+            strict: true,
+            requireProjectMembership: true,
+          })
+        ).toThrow();
+        log.mockClear();
+        expect(await handleAdoptCommand('.', { json: true, dryRun: true })).toBe(0);
+        const preview = JSON.parse(log.mock.calls.at(-1)![0]);
+        expect(preview).toMatchObject({
+          workspacePath: workspace,
+          workspaceResolution: 'default-auto',
+          wouldCreateDefaultWorkspace: true,
+        });
+        await expect(fs.access(workspace)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(await fs.readFile(linkPath, 'utf8')).toBe(linkBefore);
+        expect(await fs.readFile(registryPath, 'utf8')).toBe(registryBefore);
+        if (scenario === 'rollback') vi.stubEnv('RAPIDKIT_TEST_ADOPT_SYNC_FAIL', '1');
+        log.mockClear();
+        expect(await handleAdoptCommand('.', { json: true })).toBe(scenario === 'success' ? 0 : 1);
+        if (scenario === 'success') {
+          const result = JSON.parse(log.mock.calls.at(-1)![0]);
+          expect(result).toMatchObject({
+            defaultWorkspaceCreated: true,
+            consumerArtifacts: { freshnessSealed: true },
+          });
+          expect(result.agentBootstrap.status).not.toBe('blocked');
+          expect(
+            resolveProjectWorkspaceSync({
+              startPath: source,
+              strict: true,
+              requireProjectMembership: true,
+            })
+          ).toMatchObject({ workspacePath: workspace, source: 'local-link' });
+          const contract = JSON.parse(
+            await fs.readFile(path.join(workspace, WORKSPACE_CONTRACT_PATH), 'utf8')
+          );
+          expect(contract.projects.map((p: { slug: string }) => p.slug)).toEqual(['demo']);
+          const registry = JSON.parse(await fs.readFile(registryPath, 'utf8'));
+          expect(
+            registry.workspaces
+              .find((w: { path: string }) => w.path === normalizeRegistryPath(workspace))
+              ?.projects.map((p: { name: string }) => p.name)
+          ).toEqual(['demo']);
+        } else {
+          await expect(fs.access(workspace)).rejects.toMatchObject({ code: 'ENOENT' });
+          expect(await fs.readFile(linkPath, 'utf8')).toBe(linkBefore);
+          expect(await fs.readFile(registryPath, 'utf8')).toBe(registryBefore);
+        }
+        expect(await fs.readFile(path.join(source, 'index.js'), 'utf8')).toBe(
+          'export const value = 1;\n'
+        );
+      } finally {
+        process.chdir(cwd);
+      }
+    },
+    60_000
+  );
   it('previews bootstrap of an explicit empty workspace before adopt', async () => {
     const root = await makeTempDir('rapidkit-handle-adopt-explicit-');
     const projectPath = path.join(root, 'my-project');
@@ -404,10 +509,18 @@ describe('handleAdoptCommand workspace resolution', () => {
   }, 60_000);
 
   it('bootstraps an explicit empty workspace and adopts the external project into it', async () => {
-    const fakeHome = await makeTempDir('workspai-handle-adopt-explicit-home-');
-    const sourceRoot = await makeTempDir('workspai-handle-adopt-explicit-source-');
+    const physicalTempRoot = await makeTempDir('workspai-handle-adopt-explicit-parent-');
+    const tempRoot =
+      process.platform === 'win32'
+        ? physicalTempRoot
+        : await makeDirectoryAlias(physicalTempRoot, 'path');
+    const fakeHome = await makeTempDirIn(tempRoot, 'workspai-handle-adopt-explicit-home-');
+    const sourceRoot = await makeTempDirIn(tempRoot, 'workspai-handle-adopt-explicit-source-');
+    const workspacePath = await makeTempDirIn(
+      tempRoot,
+      'workspai-handle-adopt-explicit-workspace-'
+    );
     const projectPath = path.join(sourceRoot, 'my-project');
-    const workspacePath = await makeTempDir('workspai-handle-adopt-explicit-workspace-');
     await fs.mkdir(projectPath);
     await fs.writeFile(path.join(projectPath, 'package.json'), '{"name":"my-project"}');
     const previousHome = process.env.HOME;
@@ -432,6 +545,59 @@ describe('handleAdoptCommand workspace resolution', () => {
           externalPath: projectPath,
         }),
       ]);
+
+      // A previous adoption can retain its local link after membership is
+      // removed. Re-adoption must repair that exact destination transactionally.
+      const contractPath = path.join(workspacePath, WORKSPACE_CONTRACT_PATH);
+      const unregistered = JSON.parse(await fs.readFile(contractPath, 'utf8'));
+      unregistered.projects = [];
+      await fs.writeFile(contractPath, JSON.stringify(unregistered));
+      const authoredPath = path.join(projectPath, 'AGENTS.md');
+      await fs.appendFile(authoredPath, '\nKeep these authored repository rules.\n');
+      for (const report of [
+        'doctor-last-run.json',
+        'analyze-last-run.json',
+        'release-readiness-last-run.json',
+      ]) {
+        await fs.writeFile(
+          path.join(workspacePath, '.workspai/reports', report),
+          JSON.stringify({
+            generatedAt: '2020-01-01T00:00:00.000Z',
+            health: { errors: 0, warnings: 0 },
+          })
+        );
+      }
+      const previousCwd = process.cwd();
+      process.chdir(projectPath);
+      try {
+        vi.stubEnv('RAPIDKIT_TEST_ADOPT_SYNC_FAIL', '1');
+        expect(await handleAdoptCommand('.', { json: true })).toBe(1);
+        expect(JSON.parse(await fs.readFile(contractPath, 'utf8')).projects).toEqual([]);
+        expect(await fs.readFile(authoredPath, 'utf8')).toContain(
+          'Keep these authored repository rules.'
+        );
+        vi.stubEnv('RAPIDKIT_TEST_ADOPT_SYNC_FAIL', '');
+        expect(await handleAdoptCommand('.', { json: true })).toBe(0);
+        expect(await handleAdoptCommand('.', { json: true })).toBe(0);
+        expect(JSON.parse(await fs.readFile(contractPath, 'utf8')).projects).toHaveLength(1);
+        expect(await fs.readFile(authoredPath, 'utf8')).toContain(
+          'Keep these authored repository rules.'
+        );
+        const entry = JSON.parse(
+          await fs.readFile(path.join(projectPath, '.workspai/agent-entry.v1.json'), 'utf8')
+        );
+        expect(entry.protocol.taskContextCommand).toContain('agent context');
+        const model = JSON.parse(
+          await fs.readFile(
+            path.join(workspacePath, '.workspai/reports/workspace-model.json'),
+            'utf8'
+          )
+        );
+        expect(model.factFreshness.staleFacts).toBeGreaterThan(0);
+      } finally {
+        process.chdir(previousCwd);
+        vi.unstubAllEnvs();
+      }
     } finally {
       process.env.HOME = previousHome;
       process.env.USERPROFILE = previousUserProfile;

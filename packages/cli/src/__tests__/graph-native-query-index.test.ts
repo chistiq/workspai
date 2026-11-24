@@ -25,7 +25,10 @@ function fixture(): WorkspaceKnowledgeGraph {
       kind: 'imports',
       proofIds: [`proof-${i % 36}`],
     })),
-    proofs: Array.from({ length: 36 }, (_, i) => ({ id: `proof-${i}` })),
+    proofs: Array.from({ length: 36 }, (_, i) => ({
+      id: `proof-${i}`,
+      artifact: `src/source-${i}.ts`,
+    })),
   } as unknown as WorkspaceKnowledgeGraph;
 }
 

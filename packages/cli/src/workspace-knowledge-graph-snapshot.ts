@@ -15,9 +15,11 @@ import type { WorkspaceModel } from './workspace-model.js';
 import { hashWorkspaceModel } from './workspace-model-hash.js';
 import {
   assertWorkspaceKnowledgeGraphSourceBinding,
-  workspaceKnowledgeGraphInputsMatchLiveState,
+  inspectWorkspaceKnowledgeGraphInputs,
 } from './workspace-knowledge-graph.js';
+import type { WorkspaceGraphInputValidation } from './workspace-knowledge-graph.js';
 import { firstExistingWorkspaceArtifactPath } from './utils/artifact-path-compat.js';
+import { isFilesystemReadDenied } from './utils/filesystem-read-errors.js';
 
 export type WorkspaceKnowledgeGraphSnapshotResult =
   | {
@@ -32,6 +34,7 @@ export type WorkspaceKnowledgeGraphSnapshotResult =
   | {
       status: 'miss';
       reason:
+        | 'permission-denied'
         | 'missing-model'
         | 'missing-graph'
         | 'invalid-model'
@@ -44,7 +47,20 @@ export type WorkspaceKnowledgeGraphSnapshotResult =
         | 'source-mismatch'
         | 'integrity-mismatch'
         | 'incompatible-generation';
+      inputValidation?: WorkspaceGraphInputValidation;
     };
+
+type CompatibleWorkspaceGraphSnapshot = Extract<
+  WorkspaceKnowledgeGraphSnapshotResult,
+  { status: 'hit' }
+>;
+
+type WorkspaceKnowledgeGraphSnapshotOptions = {
+  expectedModel?: WorkspaceModel;
+  validateLiveInputs?: boolean;
+  includeInputDiagnostics?: boolean;
+  onCompatibleSnapshot?: (snapshot: CompatibleWorkspaceGraphSnapshot) => void;
+};
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -83,7 +99,8 @@ async function readJson(path: string): Promise<unknown> {
     const bytes = await fsExtra.readFile(path);
     if (bytes.length > 256 * 1024 * 1024) return null;
     return JSON.parse(bytes.toString('utf8'));
-  } catch {
+  } catch (error) {
+    if (isFilesystemReadDenied(error)) throw error;
     return null;
   }
 }
@@ -96,13 +113,28 @@ async function readJson(path: string): Promise<unknown> {
  */
 export async function readWorkspaceKnowledgeGraphSnapshot(
   workspacePath: string,
-  options: { expectedModel?: WorkspaceModel; validateLiveInputs?: boolean } = {}
+  options: WorkspaceKnowledgeGraphSnapshotOptions = {}
+): Promise<WorkspaceKnowledgeGraphSnapshotResult> {
+  try {
+    return await readSnapshot(workspacePath, options);
+  } catch (error) {
+    if (isFilesystemReadDenied(error)) return { status: 'miss', reason: 'permission-denied' };
+    throw error;
+  }
+}
+
+async function readSnapshot(
+  workspacePath: string,
+  options: WorkspaceKnowledgeGraphSnapshotOptions
 ): Promise<WorkspaceKnowledgeGraphSnapshotResult> {
   const [modelPath, graphPath] = await Promise.all([
-    firstExistingWorkspaceArtifactPath(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model),
+    firstExistingWorkspaceArtifactPath(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model, {
+      preserveReadErrors: true,
+    }),
     firstExistingWorkspaceArtifactPath(
       workspacePath,
-      WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph
+      WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph,
+      { preserveReadErrors: true }
     ),
   ]);
   if (!graphPath) return { status: 'miss', reason: 'missing-graph' };
@@ -168,19 +200,37 @@ export async function readWorkspaceKnowledgeGraphSnapshot(
     return { status: 'miss', reason: 'invalid-input-fingerprint' };
   }
   const liveInputsVerified = options.validateLiveInputs !== false;
+  const compatibleSnapshot: CompatibleWorkspaceGraphSnapshot = {
+    status: 'hit',
+    integrityAuthority: 'rust',
+    liveInputsVerified: false,
+    model: modelCandidate,
+    graph: freezeOwnedGraph(graphCandidate),
+    modelPath,
+    graphPath,
+  };
+  options.onCompatibleSnapshot?.(compatibleSnapshot);
   if (liveInputsVerified) {
-    let liveInputsMatch: boolean;
+    let inputValidation: WorkspaceGraphInputValidation;
     try {
-      liveInputsMatch = await workspaceKnowledgeGraphInputsMatchLiveState({
+      inputValidation = await inspectWorkspaceKnowledgeGraphInputs({
         workspacePath,
         projects,
         expected: inputs,
+        preserveReadErrors: true,
       });
-    } catch {
+    } catch (error) {
+      if (isFilesystemReadDenied(error)) throw error;
       return { status: 'miss', reason: 'input-scan-failed' };
     }
-    if (!liveInputsMatch) {
-      return { status: 'miss', reason: 'live-input-mismatch' };
+    if (!inputValidation.matches) {
+      return {
+        status: 'miss',
+        reason: inputValidation.findings.some((finding) => finding.reason === 'scan-failed')
+          ? 'input-scan-failed'
+          : 'live-input-mismatch',
+        ...(options.includeInputDiagnostics ? { inputValidation } : {}),
+      };
     }
   }
   recordGraphConsumerExecution({
@@ -188,13 +238,5 @@ export async function readWorkspaceKnowledgeGraphSnapshot(
     operation: 'read-admitted-workspace-snapshot',
     digest: graphDocument.bodyDigest,
   });
-  return {
-    status: 'hit',
-    integrityAuthority: 'rust',
-    liveInputsVerified,
-    model: modelCandidate,
-    graph: freezeOwnedGraph(graphCandidate),
-    modelPath,
-    graphPath,
-  };
+  return { ...compatibleSnapshot, liveInputsVerified };
 }

@@ -371,7 +371,9 @@ npx workspai create frontend nextjs dashboard
 | `rust.axum`           | Rust    | Workspai npm CLI     | No                   |
 
 NestJS runs on Node.js, but its current scaffold is provided through the
-RapidKit Core bridge.
+RapidKit Core bridge. The current Core bridge and Core-backed FastAPI kits
+require Python 3.11 or newer, including when the generated application runtime
+is Node.js. Other Workspai generators do not require the Python Core runtime.
 
 ## Supported frontend generators
 
@@ -396,24 +398,27 @@ project metadata and performs the selected workspace registration.
 
 ## Agent Framework kits
 
-| Kit                           | Runtime | Tested baseline                                                              | Layout                                                                                                                                                                                               |
-| ----------------------------- | ------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent.microsoft.python`      | Python  | `agent-framework-core` `1.19.0`, Foundry `1.13.1`, `azure-identity` `1.25.3` | Isolated `agents/<instance>/` with `pyproject.toml`, credentialless `unittest`, and `.env.example`. Preview and release-admitted.                                                                    |
-| `agent.microsoft.dotnet`      | .NET    | `Microsoft.Agents.AI` `1.22.0`, Foundry `1.22.0-preview.260918.1`            | Isolated `agents/<instance>/` with the executable project plus a dedicated test project. Preview and release-admitted.                                                                               |
-| `agent.openai.python`         | Python  | `openai-agents` `0.22.3`                                                     | Isolated `agents/<instance>/` with pip-editable `pyproject.toml`, credentialless `unittest`, and `.env.example`. Stable and release-admitted.                                                        |
-| `agent.openai.typescript`     | Node.js | `@openai/agents` `0.18.0`, `zod` `4.6.5`                                     | Isolated `agents/<instance>/` with `package.json`, credentialless `node:test`, and `.env.example`                                                                                                    |
-| `agent.google-adk.python`     | Python  | `google-adk` `2.10.0`                                                        | Isolated `agents/<instance>/` with pip-editable `pyproject.toml`, credentialless `unittest`, and provider profiles `gemini-api` / `vertex-ai`. Preview and release-admitted.                         |
-| `agent.google-adk.typescript` | Node.js | `@google/adk` `2.1.0`, `zod` `4.6.5`                                         | Isolated `agents/<instance>/` with `package.json`, credentialless `node:test`, and provider profiles `gemini-api` / `vertex-ai`. Preview, release-admitted, and independent from the Python runtime. |
+| Kit                           | Runtime         | Release-admitted SDK baseline                                              | Layout                                                                                                                         |
+| ----------------------------- | --------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `agent.microsoft.python`      | Python `>=3.11` | `agent-framework-core` `1.26.0`, Foundry `1.16.2`, `azure-identity` `1.27.0` | Isolated `agents/<instance>/` with `pyproject.toml`, credentialless `unittest`, and `.env.example`. Preview.                    |
+| `agent.microsoft.dotnet`      | .NET            | `Microsoft.Agents.AI` `1.28.0`, Foundry `1.28.0-preview.261106.1`           | Isolated `agents/<instance>/` with the executable project plus a dedicated test project. Preview.                              |
+| `agent.openai.python`         | Python          | `openai-agents` `0.25.0`                                                     | Isolated `agents/<instance>/` with pip-editable `pyproject.toml`, credentialless `unittest`, and `.env.example`. Stable.        |
+| `agent.openai.typescript`     | Node.js         | `@openai/agents` `0.22.0`, `zod` `4.6.7`                                     | Isolated `agents/<instance>/` with `package.json`, credentialless `node:test`, and `.env.example`. Stable.                      |
+| `agent.google-adk.python`     | Python `>=3.11` | `google-adk` `2.15.0`                                                        | Isolated `agents/<instance>/` with pip-editable `pyproject.toml`, credentialless `unittest`, and provider profiles. Preview.    |
+| `agent.google-adk.typescript` | Node.js         | `@google/adk` `2.5.0`, `zod` `4.6.7`                                         | Isolated `agents/<instance>/` with `package.json`, credentialless `node:test`, and provider profiles. Preview.                  |
+
+All six exact baselines are admitted by the full Linux, macOS, and Windows
+[Agent Framework Adapter Matrix run 94](https://github.com/chistiq/workspai/actions/runs/45335389592).
 
 Interactive `workspai create` shows every published kit under **AI Agent** and
-labels kits whose current baseline awaits release admission. Visibility is not
-authorization: scaffolding remains blocked until the exact baseline has
-reviewed evidence. Agent kits require Workspace governance and therefore do
-not accept `--no-workspace`. Optional `--agent-name` names the instance
-directory (default `primary`). They do not install dependencies, call a model,
-or store credentials. Exact versions are promoted only after the full Linux,
-macOS, and Windows conformance matrix passes. Weekly registry discovery is
-report-only; it cannot rewrite these pins.
+labels each kit's release status. Visibility is not authorization: scaffolding
+is allowed only when the exact baseline has reviewed admission evidence. Agent
+kits require Workspace governance and therefore do not accept `--no-workspace`.
+Optional `--agent-name` names the instance directory (default `primary`). They
+do not install dependencies, call a model, or store credentials. Future
+versions are promoted only after the full Linux, macOS, and Windows conformance
+matrix passes. Weekly registry discovery is report-only; it cannot rewrite
+these pins.
 
 Create does not emit an empty root `pyproject.toml` or `.csproj`. The nested
 instance is the only Workspace Run unit. After Create, Model and Graph already
@@ -430,10 +435,13 @@ independent proof for this scaffold. See
 
 ## AI Gateway kits
 
-| Kit                             | Runtime | Tested baseline                                                         | Layout                                                                                                                |
+| Kit                             | Runtime | SDK baseline                                                            | Layout                                                                                                                |
 | ------------------------------- | ------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `gateway.openrouter.typescript` | Node.js | `@openrouter/sdk` `1.3.33`, TypeScript `5.9.3`, `@types/node` `22.20.3` | Server-owned OpenRouter Client SDK starter with `gateway.policy.json`, credentialless `node:test`, and `.env.example` |
-| `gateway.openrouter.python`     | Python  | `openrouter` `1.2.32`                                                   | Server-owned OpenRouter Client SDK starter with `gateway.policy.json`, credentialless `unittest`, and `.env.example`  |
+| `gateway.openrouter.typescript` | Node.js | `@openrouter/sdk` `1.5.131`, TypeScript `5.9.3`, `@types/node` `22.20.3` | Server-owned OpenRouter Client SDK starter with `gateway.policy.json`, credentialless `node:test`, and `.env.example` |
+| `gateway.openrouter.python`     | Python  | `openrouter` `1.3.206`                                                  | Server-owned OpenRouter Client SDK starter with `gateway.policy.json`, credentialless `unittest`, and `.env.example`  |
+
+These are proposed SDK pins; three-OS qualification is required before they
+can be described as qualified or release-admitted.
 
 Interactive `workspai create` shows these kits under **AI Gateway** with the
 hint **Unified model access and routing**. A model identifier is runtime
@@ -735,10 +743,11 @@ enclosing workspace.
 
 # Unsupported create requests
 
-Workspai does not guess a native scaffold for every ecosystem. Projects such as
-WordPress, Laravel, Symfony, Rails, generic PHP, Ruby, Rust, and other
-unregistered stacks should be created with their ecosystem tooling and then
-adopted:
+Workspai does not guess a scaffold for every ecosystem. For requests outside
+the registered kits, such as WordPress, Symfony, Rails or other generic PHP,
+Ruby and Rust applications, use ecosystem tooling and then adopt the result.
+Laravel and Axum have the explicit `php.laravel` and `rust.axum` routes listed
+above; they are not unsupported merely because their runtime is PHP or Rust.
 
 ```bash
 npx workspai adopt /path/to/project

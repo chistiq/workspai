@@ -9,7 +9,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 import fsExtra from 'fs-extra';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as graphPackageRuntime from '../graph-package-runtime.js';
 import * as generationModule from '../workspace-knowledge-graph-generation.js';
 
 import {
@@ -20,7 +21,10 @@ import type { WorkspaceKnowledgeGraph } from '../contracts/workspace-knowledge-g
 import type { WorkspaceModel } from '../workspace-model.js';
 import { hashWorkspaceModel } from '../workspace-model-hash.js';
 import { readWorkspaceKnowledgeGraphSnapshot } from '../workspace-knowledge-graph-snapshot.js';
-import { computeWorkspaceKnowledgeGraphInputFingerprint } from '../workspace-knowledge-graph.js';
+import {
+  computeWorkspaceKnowledgeGraphInputFingerprint,
+  inspectWorkspaceKnowledgeGraphInputs,
+} from '../workspace-knowledge-graph.js';
 import { buildCleanGitEnv } from '../utils/git-worktree.js';
 import { isAdmissibleWorkspaceKnowledgeGraph } from '../workspace-knowledge-graph-admission.js';
 
@@ -42,6 +46,7 @@ describe('workspace knowledge graph snapshot', () => {
   ];
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await Promise.all(roots.splice(0).map((root) => fsExtra.remove(root)));
   });
 
@@ -278,6 +283,77 @@ describe('workspace knowledge graph snapshot', () => {
     });
   });
 
+  it.each(['EACCES', 'EPERM'])(
+    'preserves %s during artifact lookup instead of reporting missing evidence',
+    async (code) => {
+      const { root } = await fixture();
+      vi.spyOn(fsExtra, 'stat').mockRejectedValueOnce(Object.assign(new Error('denied'), { code }));
+      await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+        status: 'miss',
+        reason: 'permission-denied',
+      });
+    }
+  );
+
+  it.each(['EACCES', 'EPERM'])(
+    'preserves %s while validating live input inventory without accepting stale evidence',
+    async (code) => {
+      const { root } = await fixture();
+      vi.spyOn(fsExtra, 'readdir').mockRejectedValueOnce(
+        Object.assign(new Error('denied'), { code })
+      );
+      await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+        status: 'miss',
+        reason: 'permission-denied',
+      });
+    }
+  );
+
+  it.each([
+    ['model', 'EACCES'],
+    ['model', 'EPERM'],
+    ['knowledgeGraph', 'EACCES'],
+    ['knowledgeGraph', 'EPERM'],
+  ] as const)(
+    'preserves a %s read denied with %s instead of reporting invalid JSON',
+    async (artifact, code) => {
+      const { root } = await fixture();
+      const deniedPath = path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS[artifact]);
+      const error = Object.assign(new Error('denied'), { code });
+      if (artifact === 'knowledgeGraph') {
+        vi.spyOn(graphPackageRuntime, 'readNodeWorkspaceSnapshot').mockRejectedValueOnce(error);
+      } else {
+        const original = fsExtra.readFile;
+        vi.spyOn(fsExtra, 'readFile').mockImplementation(async (file) => {
+          if (String(file) === deniedPath) throw error;
+          return original(file);
+        });
+      }
+      await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+        status: 'miss',
+        reason: 'permission-denied',
+      });
+    }
+  );
+
+  it.each(['missing', 'older', 'malformed', 'duplicate'] as const)(
+    'rejects %s package generations even with live source fingerprints',
+    async (mode) => {
+      const { root, graph: fixtureGraph } = await fixture();
+      const graph = structuredClone(fixtureGraph);
+      if (mode === 'missing') delete graph.generation;
+      else if (mode === 'older') graph.generation!.rendererVersion = '0.0.0';
+      else if (mode === 'duplicate')
+        graph.generation!.scopes.push({ ...graph.generation!.scopes[0]! });
+      else graph.generation!.scopes[0]!.providerSetDigest = 'invalid';
+      await saveGraph(root, graph);
+      await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toEqual({
+        status: 'miss',
+        reason: 'incompatible-generation',
+      });
+    }
+  );
+
   it('uses Git tree and worktree state and detects repeated edits to an already-modified file', async () => {
     const { root, graph } = await fixture({ git: true });
     expect(graph.source.inputs?.scopes[0]?.strategy).toBe('git-worktree-v2');
@@ -325,6 +401,70 @@ describe('workspace knowledge graph snapshot', () => {
       status: 'miss',
       reason: 'live-input-mismatch',
     });
+  });
+
+  it('identifies the changed logical project without exposing machine paths or source contents', async () => {
+    const { root, graph } = await fixture({ nestedGitProject: true });
+    await fsExtra.outputFile(
+      path.join(root, 'app/src/main.rs'),
+      'fn main() { println!("changed"); }\n'
+    );
+    const snapshot = await readWorkspaceKnowledgeGraphSnapshot(root, {
+      includeInputDiagnostics: true,
+    });
+    expect(snapshot).toMatchObject({
+      status: 'miss',
+      reason: 'live-input-mismatch',
+      inputValidation: {
+        matches: false,
+        omittedFindings: 0,
+        findings: [
+          {
+            scope: { kind: 'project', id: 'app' },
+            reason: 'content-changed',
+            expectedHash: graph.source.inputs!.scopes.find((scope) => scope.id === 'app')!.hash,
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(snapshot)).not.toContain(root);
+    expect(JSON.stringify(snapshot)).not.toContain('println!');
+    if (snapshot.status !== 'miss') throw new Error('Expected miss');
+    expect(snapshot.inputValidation?.findings[0].actualHash).toMatch(/^[a-f0-9]{64}$/);
+    // Existing callers retain their original, small failure envelope.
+    expect(await readWorkspaceKnowledgeGraphSnapshot(root)).not.toHaveProperty('inputValidation');
+  });
+
+  it('bounds findings while validating every scope and preserving a false aggregate verdict', async () => {
+    const root = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'workspai-input-findings-'));
+    roots.push(root);
+    const projects = Array.from({ length: 10 }, (_, i) => ({
+      id: `project-${i}`,
+      path: `project-${i}`,
+    }));
+    for (const project of projects)
+      await fsExtra.outputFile(path.join(root, project.path, 'main.py'), 'value = 1\n');
+    const expected = await computeWorkspaceKnowledgeGraphInputFingerprint({
+      workspacePath: root,
+      projects,
+      projectFileLimit: 100,
+      workspaceFileLimit: 100,
+    });
+    expect(
+      (await inspectWorkspaceKnowledgeGraphInputs({ workspacePath: root, projects, expected }))
+        .matches
+    ).toBe(true);
+    for (const project of projects)
+      await fsExtra.outputFile(path.join(root, project.path, 'main.py'), 'value = 2\n');
+    const validation = await inspectWorkspaceKnowledgeGraphInputs({
+      workspacePath: root,
+      projects,
+      expected,
+    });
+    expect(validation.matches).toBe(false);
+    expect(validation.findings).toHaveLength(8);
+    expect(validation.omittedFindings).toBe(2);
+    expect(validation.findings.every((finding) => finding.scope.kind === 'project')).toBe(true);
   });
 
   it('does not invalidate Git-backed graph evidence when managed outputs change', async () => {

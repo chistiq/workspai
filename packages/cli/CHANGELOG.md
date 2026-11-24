@@ -7,6 +7,315 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.83.0] - 2026-11-24
+
+Released November 24, 2026.
+
+### Changed
+
+- Install and validate RapidKit Core 0.6.3 by default. The Core engine now
+  requires Python `>=3.11,<4.0`. This applies to Core-backed scaffolding and
+  module installation, including NestJS scaffolding through the bridge.
+- Synchronize the FastAPI Standard, FastAPI DDD, and NestJS Standard
+  templates with Core 0.6.3. Bundle the 52 validated free modules with their
+  canonical IDs, capabilities, framework support, and declared dependencies.
+- Update the source-ready OpenRouter gateway pins to TypeScript `1.5.131`
+  and Python `1.3.206`.
+- Qualify reviewed Agent Framework proposals on `main` through manual and
+  weekly matrix runs. Export the verified baseline and admission receipt as one patch.
+- Admit Microsoft Agent Framework Python `1.26.0` and .NET `1.28.0`, OpenAI
+  Agents Python `0.25.0` and TypeScript `0.22.0`, and Google ADK Python `2.15.0`
+  and TypeScript `2.5.0`. Microsoft Agent Framework Python now requires Python 3.11+.
+
+### Added
+
+- Add `npm --workspace workspai run sync-core` to refresh the kit templates
+  and offline module catalog from a local Core checkout.
+
+### Fixed
+
+- Render a valid Python version constraint in offline FastAPI projects.
+- Keep stdout valid JSON for `workspai modules list --json-schema 1`.
+- Check the Python interpreter and Core version before accepting a bridge
+  runner. Support the published Core console entry point.
+- Generate module embeddings on demand when a cached vector is missing or its
+  input no longer matches the current catalog.
+- Save Agent Framework discovery reports even when registry or GitHub
+  evidence blocks promotion. Keep reviewed proposals separate from the
+  bundled baseline and validate the final admission after promotion.
+- Stop package-manager descendants when a bounded `workspace run start`
+  check finishes so they cannot keep writing to the project afterward.
+
+## [0.82.0] - 2026-11-20
+
+Released November 20, 2026.
+
+### Added
+
+- Add `agent context --view route`, a versioned, byte-bounded packet with up to
+  three project-scoped actions for discovery, Graph access, and verification.
+  The full task context remains the default for existing consumers.
+- Preserve the verified project root and action working directory across
+  follow-ups. `project lifecycle plan --strict` requires an existing path in
+  the selected project and returns exit code 2 for a refused plan.
+- Recognize root-owned pytest checks in locked uv workspaces and select an
+  unambiguous Node or Bun test script for an explicitly selected test file.
+  Track the source and test owner manifests separately and expose scoped setup
+  and runner prerequisites as evidence.
+- Use corroborated, fresh Graph relations and scoped TypeScript or JavaScript
+  compiler aliases to surface shared source files. Keep the native search
+  fallback for unavailable or inconclusive Graph evidence.
+- Update generated entry guidance, including the Copilot gate, to request the
+  compact route and pass a known test path on the first call. Reuse an
+  applicable test action across follow-ups.
+
+### Fixed
+
+- Resolve local compiler aliases when the registered project root is reached
+  through a filesystem alias, preserving shared dependency evidence in task routes.
+- Keep source extraction and portable grounding available for readable projects
+  when a different registered checkout has been removed.
+- Recreate a deleted managed central workspace on explicit re-adoption after
+  validating the prior project link. Preview without writes, reset only its
+  stale discovery entry, and roll back workspace/project/registry changes if
+  sealing fails. Occupied paths, modified bindings and custom destinations
+  remain blocked; ordinary commands do not recreate missing workspaces.
+- Preserve denied canonical evidence and membership reads as access failures,
+  including artifact lookup. Ask for host read permission and retry the same
+  project workspace binding; never report denied reads as corrupt Graph JSON,
+  switch workspace or recommend an intelligence refresh to recover access.
+- Keep returned project Graph matches usable in partial task packets. Surface
+  their completed status, distinguish `graph.retrieval.status: no-matches`,
+  and prevent IDE picker failures from triggering duplicate retrieval.
+- Remove foreign Goal continuation and broad refresh/bootstrap suggestions from
+  project task views with only advisory verification findings, retaining the
+  findings and structural validation requirements.
+- Canonicalize filesystem identity at project-discovery and graph-freshness
+  boundaries. Equivalent temporary/workspace paths no longer duplicate an
+  adopted project or invalidate workspace evidence; Git-root selection accepts
+  the same physical repository across platform-specific path spellings.
+- Separate structural grounding freshness from expired workspace verification
+  reports so adoption can seal current source evidence without renewing Doctor,
+  Analyze or Readiness TTLs. Keep stale reports visible and strict bootstrap
+  degraded, while structural staleness remains blocking.
+- Recover re-adoption from an intact local workspace link with missing project
+  membership only after identity, contract and collision checks. Preserve normal
+  membership enforcement, transactional rollback and authored instructions.
+- Gate scoped lifecycle runs with canonical project Doctor evidence rather than
+  unrelated workspace release findings. Reject ambiguous/empty selectors,
+  conflicting external registrations and contradictory Doctor scopes.
+- Preserve scoped Doctor warnings for strict runs. Do not require `node_modules`
+  for a standalone Node manifest proving no dependency requirements; keep
+  dependency and workspace ownership checks conservative for other manifests.
+- Rank long task queries by their subject, retain Unicode identifiers and return
+  explicit no-match recovery. Normalize proof paths before project ownership
+  checks and attach test-discovery bounds to their owning project.
+- Supply one compact, manifest-derived task Skill instead of requiring the
+  workspace Skill catalog; omit proven foreign Skills from project host entries.
+  Include declared Python validation extras in setup without inventing dependencies.
+  Keep unrelated Goal warnings without exposing foreign Goal continuation routes.
+
+- Refuse an unverified umbrella cwd before descendant lifecycle discovery;
+  require project selection for missing source paths and nested project boundaries
+  instead of substituting parent context. Keep explicit native projects and
+  ordinary monorepo packages supported without automatic adoption.
+- Return structured argv recovery preserving project, task, host, valid Graph
+  match counts and byte budgets. Rebase canonical/nested roots and distinguish
+  requests for missing selection input from executable retries.
+- Require explicit project binding in compact agent gates and scope comparison
+  before packet use; clarify prerequisite inspection and disclosure of unavailable
+  grounding so a successful command is not mistaken for successful architecture use.
+- Include the actual project-workspace resolution route in task context, distinguish
+  the central managed default from parent and other linked workspaces without
+  emitting local paths, and preserve stale/ambiguous bindings as blocked instead
+  of misclassifying them as unmanaged.
+- Let an agent request user approval before reading a project-scoped Graph from
+  the managed central or another canonical workspace. Validate exact project
+  membership on retry, keep the source scope unchanged, and never adopt, relink,
+  refresh or disclose the workspace path as part of this read-only route.
+- Make project-versus-workspace command scope explicit in task packets. Treat the
+  packet's bounded Graph query as complete, keep separate Graph search optional,
+  and distinguish unavailable host tools or permission failures from stale graph
+  evidence. Do not recommend a workspace-wide refresh for a project-only task.
+- Generate a compact shared entry and a native Copilot gate in
+  `.github/copilot-instructions.md`, preserving authored bytes, tracked
+  deletions and safe instruction symlinks across refresh and grounding modes.
+- Verify current entry blocks and imported dependencies against manifest
+  bindings instead of accepting file existence as proof of an intact gate.
+  Legacy unbound entries report degraded host coverage.
+- Distinguish generated artifact readiness and prepared task context from
+  unobserved host loading and model compliance; keep detailed operating rules
+  in the bounded task packet instead of duplicating them in always-loaded files.
+- Block invalid current effects before either project or workspace verification.
+  Evaluate the latest observation of each logical/canonical file while retaining
+  every receipt in the immutable ledger, including update/delete/recreate
+  sequences and overlapping project aliases.
+- Resolve effect artifacts inside the registered project's canonical root before
+  selecting the project gate; traversal and escaping symlinks use the full gate,
+  and adopted projects and workspace path aliases keep their canonical ownership.
+- Preserve the governed freshness boundary through workspace fallback and strict
+  verification. Require actual post-effect runtime execution, reject reused or
+  plan-only results, and retain execution timing and mode in keyed stage history.
+- Keep project and transitive-dependent checks mandatory even when the Model has
+  no structural diff; skipped or indeterminate checks cannot seal a Change.
+- Publish and independently validate current capsule artifact projections while
+  keeping legacy v1 histories readable, without trusting omitted receipt entries.
+- Advance the Goal Pack kernel revision so the new project-verification
+  criterion cannot reuse immutable Goal IDs produced by the prior compiler.
+
+### Changed
+
+- Follow the renamed `workspai-vscode` checkout for consumer contract sync; keep
+  the legacy environment override compatible.
+
+- Align current guides, scenario examples and release qualification with scoped
+  execution, inline task Skills, explicit project selection and bounded Graph
+  recovery. Simplify README create/adopt paths while preserving product slogans
+  and distinguishing prepared context from observed model use.
+- Keep a valid agent-context budget refusal available to host tools as structured
+  JSON by default; automation can opt into a nonzero refusal with `--strict`.
+- Add a project-scoped Proof-Carrying Change verifier for single-project Goals;
+  it checks the selected project and affected transitive dependents while
+  preserving workspace graph-integrity and policy gates. Workspace mutations,
+  workspace-scoped Goals, and strict verification retain the full workspace gate.
+- Teach generated agent guidance and the saved-output example to branch on
+  `insufficient-budget` before reading grounding or Graph fields.
+- Keep the published CLI command inventory snapshot aligned with the new
+  `agent context --strict` option.
+- Clarify that Proof-Carrying Change prediction applies within governed changes,
+  and document that strict verification requires workspace-wide readiness and
+  freshness.
+- Make task execution roots explicit: lifecycle stages carry a project-relative
+  working directory, and task context explains that source reads do not change
+  the terminal's current directory.
+- Resolve `workspace:` evidence against the canonical workspace using the
+  documented `workspacePath` field, without treating it as project-local data
+  or repeating grounding checks.
+- Clarify package-script argument behavior, temporary Git fixture overrides,
+  and when repository-generated artifacts should be refreshed.
+
+## [0.81.0] - 2026-11-13
+
+### Added
+
+- Add `workspai agent context --task <request>` for a single bounded,
+  project-scoped read packet combining canonical grounding, relevant Graph
+  discovery and nearest-manifest lifecycle checks. Missing Workspai evidence
+  remains explicit without blocking native project work; oversized packets
+  return a typed whole-packet refusal.
+- Add `workspai project lifecycle plan --json` for compact, manifest-derived
+  lifecycle commands across detected runtime units. `--path` selects the closest
+  package boundary and `--max-bytes` enforces an exact UTF-8 budget; unmapped
+  paths and oversized complete plans return explicit non-partial outcomes.
+- Add opt-in `workspace graph search --view agent --json` with an exact UTF-8
+  wire budget, ranked match explanations, primary proofs, package boundaries and
+  relevant and unscoped diagnostics. Oversized responses return a typed budget refusal rather
+  than silently removing selected matches or findings.
+- Return revision-bound `graph evidence` expansion arguments for full details;
+  changed source or evidence requires a fresh search. Existing search output
+  remains available, with `--view full` for full selected entity/proof fields.
+- Add optional workspace-local delivery receipts so later compact searches in
+  the same conversation can omit unchanged matches only when source revision
+  and scope still match; missing or stale receipts return complete results.
+- Index bounded test-source discovery with portable paths and lexical references,
+  without promoting test fixtures into production architecture or claiming test
+  execution. Source and test files expose their nearest package manifest paths.
+- Add an opt-in `agent bootstrap --view agent --json` consumer projection with
+  an exact UTF-8 output budget, source receipt lineage, explicit successful-check
+  omissions and typed `insufficient-budget` rejection. Full v1 receipts remain
+  the default; all warnings, failures, readiness and claim limits are retained.
+
+### Changed
+
+- Only report evaluation token-reduction percentages for task-aligned runs with
+  the same recorded model configuration and complete, consistently measured
+  token usage; raw deltas remain visible when comparisons are not admissible.
+- Generate task-proportional, language-aware answer guidance across host adapters
+  and operational Skills while preserving approval, transaction and verification
+  requirements. Compact bootstrap views continue from completed preflight steps
+  and route applicable Goal packs before scoped Skills and Graph retrieval.
+- Use the user's task query in the project lens retrieval route, and keep
+  workspace Skill guidance scoped to relevant context and evidence.
+- Explain scoped native-search fallback when bounded Graph evidence is
+  insufficient; missing matches do not prove that source or tests are absent.
+- Make generated mutation policy proportional: routine project-local changes
+  follow repository policy and native checks; use Goal-bound Change prediction,
+  effect receipts and strict verification when project policy, cross-boundary
+  scope or governed effects require them. Context retrieval alone creates no
+  Goal or Change.
+
+### Fixed
+
+- Keep targeted Node workspace members on their declared owner's package
+  manager, expose the owner manifest, and avoid independent member installs.
+  Excluded and independent packages retain their own lifecycle.
+- Identify freshness failures by logical scope and reason with bounded findings,
+  omission counts and hashes instead of an unexplained `live-input-mismatch`.
+  Task grounding and retrieval reuse one validated snapshot within the command;
+  strict freshness and claim restrictions remain intact.
+- Remove mandatory workspace report reads and workspace-wide verification
+  fallbacks from local runtime/test/delivery/API/dependency Skills. Use task continuation and
+  scoped evidence; keep release and cross-boundary governance requirements.
+- Explain test prerequisites, reuse of running setup/checks, longer polling and
+  separate reporting of setup failure, tests not started and test failures.
+- Run generated task entry before source search and implementation/test reads,
+  while allowing minimal path/instruction discovery and native fallback. Explain
+  parsing saved JSON tool output as data regardless of file extension, avoiding
+  execution and full-packet error echoes.
+- Attach project references to source extraction and call-binding diagnostics.
+  Compact project views omit only proven foreign findings, disclose omission
+  counts, retain global/unknown/cross-project warnings and label coverage and
+  freshness summaries as workspace aggregates. Full Graph evidence is unchanged;
+  older unscoped diagnostics remain visible until intelligence is refreshed.
+- Use task context as the primary generated entry across project instructions,
+  portable Skills and host adapters; omit completed reads and Graph queries
+  from the task continuation instead of requiring another bootstrap.
+- Apply proportional mutation and response guidance consistently to workspace
+  instructions, customization reports and agent profiles. Generated profiles
+  expose terminal execution for their documented CLI reads and native checks.
+- Share the whole task-context byte budget across components, return exact
+  aggregate retry sizes and reject component-limit failures without partial
+  evidence or ineffective budget retries. Resolve nested starts against the
+  canonical project before selecting lifecycle commands.
+- Accept integrity-bound legacy v1 entry and bootstrap mutation policies
+  without rewriting metadata or silently relaxing their restrictions.
+- Respect project scope for exact Graph relation evidence and shared-entity
+  source proofs during discovery and evidence expansion.
+- Reuse immutable Graph project-scope indexes and token postings for language
+  affinity instead of repeatedly scanning the graph for each candidate.
+- Reject persisted Graph snapshots from older provider generations, retain
+  camel-case attribute tokens during retrieval and prioritize selected file
+  proofs within the existing agent proof budget. Compact test references are
+  filtered to the caller's query.
+- Detect Rust application frameworks from production dependency declarations,
+  including renamed and inherited dependencies, rather than shared workspace
+  catalogs, development dependencies or incidental framework text.
+- Preserve authored `AGENTS.md` whitespace, line endings and final-newline state
+  when adding, refreshing or removing project grounding blocks.
+
+## [0.80.0] - 2026-10-28
+
+### Added
+
+- Admit the current Microsoft Agent Framework, OpenAI Agents SDK, and Google
+  ADK baselines for all six adapters after the complete Linux, macOS, and
+  Windows qualification matrix passed in run 92.
+
+### Changed
+
+- Update Microsoft Agent Framework to Python `1.23.0` and .NET `1.26.0`,
+  OpenAI Agents to Python `0.24.0` and TypeScript `0.21.0`, and Google ADK to
+  Python `2.13.0` and TypeScript `2.3.0`. Google ADK Python now requires
+  Python `>=3.11`.
+- Refresh source-ready OpenRouter Client SDK pins to TypeScript `1.5.13` and
+  Python `1.3.86`; gateway kits remain unqualified and Attach remains
+  unsupported.
+
+### Fixed
+
+- Pin the Agent Framework Linux qualification lanes to Ubuntu 24.04 so
+  Python `3.10.11` remains available after `ubuntu-latest` moved to Ubuntu 26.
+
 ## [0.79.1] - 2026-10-04
 
 ### Added

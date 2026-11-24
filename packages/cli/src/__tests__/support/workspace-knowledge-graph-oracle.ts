@@ -1,5 +1,7 @@
-// Frozen pre-cutover composer. Explicit test/comparison oracle; never a production fallback.
+// Published CLI 0.83.0 producer oracle. Test-only; never a runtime fallback.
 import path from 'path';
+import { isFilesystemReadDenied } from '../../utils/filesystem-read-errors.js';
+import { createProjectImportAliasResolver } from '../../utils/project-import-aliases.js';
 import { createHash } from 'crypto';
 import { createReadStream } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -7,7 +9,6 @@ import { promisify } from 'node:util';
 import fsExtra from 'fs-extra';
 import { isPythonVirtualEnvironmentDirectory } from '../../utils/workspace-scan-policy.js';
 import { parseAllDocuments } from 'yaml';
-import { referenceCollectRustUseImports as collectRustUseImports } from '../../graph-package-runtime.js';
 
 import type { WorkspaceContract } from '../../utils/workspace-contract.js';
 import type { ProjectGovernanceProfile } from '../../utils/project-governance.js';
@@ -303,20 +304,6 @@ function isManagedArchitectureProjection(root: string, candidate: string): boole
   );
 }
 
-/** Host inventory policy shared by fingerprints and the independent producer. */
-export function workspaceKnowledgeGraphIncludesInput(root: string, locator: string): boolean {
-  const candidate = path.resolve(root, locator);
-  const relative = toPosix(path.relative(root, candidate));
-  return (
-    !relative
-      .split('/')
-      .some(
-        (segment) =>
-          IGNORED_DIRECTORIES.has(segment) || isPythonVirtualEnvironmentDirectory(segment)
-      ) && !isManagedArchitectureProjection(root, candidate)
-  );
-}
-
 const TEST_OR_FIXTURE_DIRECTORIES = new Set([
   'test',
   'tests',
@@ -345,6 +332,7 @@ function isTestOrFixtureArtifact(root: string, filePath: string): boolean {
     segments.some((segment) => TEST_OR_FIXTURE_DIRECTORIES.has(segment)) ||
     /(?:\.test|\.spec|_test)\.[a-z0-9]+$/i.test(base) ||
     /^test_.+\.[a-z0-9]+$/i.test(base) ||
+    /^(?:tests?|specs?)\.[a-z0-9]+$/i.test(base) ||
     /(?:tests?|specs?)\.(?:cs|fs|vb|java|kt|kts)$/i.test(base)
   );
 }
@@ -359,6 +347,18 @@ function isExampleArtifact(root: string, filePath: string): boolean {
 
 function isNonProductionArtifact(root: string, filePath: string): boolean {
   return isTestOrFixtureArtifact(root, filePath) || isExampleArtifact(root, filePath);
+}
+
+function isTestSourceArtifact(root: string, filePath: string): boolean {
+  const segments = toPosix(path.relative(root, filePath)).toLowerCase().split('/');
+  return (
+    SOURCE_EXTENSIONS.has(path.extname(filePath).toLowerCase()) &&
+    isTestOrFixtureArtifact(root, filePath) &&
+    !segments.some((segment) =>
+      ['fixture', 'fixtures', '__fixtures__', 'testdata'].includes(segment)
+    ) &&
+    !isExampleArtifact(root, filePath)
+  );
 }
 
 function isGeneratedArtifact(root: string, filePath: string): boolean {
@@ -395,6 +395,41 @@ const MANIFEST_NAMES = new Set([
 ]);
 
 const ARCHITECTURE_CONTROL_NAMES = new Set([...MANIFEST_NAMES, 'go.work', 'go.work.sum']);
+
+/** Directory evidence, not an inferred primary framework for the whole repo. */
+function packageManifestLocator(project: ResolvedProject, files: readonly string[]) {
+  const manifestsByDirectory = new Map<string, string[]>();
+  for (const file of files) {
+    if (!MANIFEST_NAMES.has(path.basename(file)) || isNonProductionArtifact(project.root, file))
+      continue;
+    const directory = path.dirname(file);
+    const manifests = manifestsByDirectory.get(directory) ?? [];
+    manifests.push(
+      safeArtifact(
+        path.posix.join(project.artifactPrefix, toPosix(path.relative(project.root, file)))
+      )
+    );
+    manifestsByDirectory.set(directory, manifests);
+  }
+  return (file: string): string[] => {
+    let directory = path.dirname(file);
+    while (true) {
+      const manifests = manifestsByDirectory.get(directory);
+      if (manifests) return [...manifests].sort();
+      if (directory === project.root) return [];
+      const parent = path.dirname(directory);
+      const relative = path.relative(project.root, parent);
+      if (
+        parent === directory ||
+        relative === '..' ||
+        relative.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(relative)
+      )
+        return [];
+      directory = parent;
+    }
+  };
+}
 
 const HTTP_METHODS = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace']);
 const SOURCE_EXTENSIONS = new Set([
@@ -758,10 +793,10 @@ function adaptiveGraphScanBudget(input: {
     deepFileBudget,
     Math.min(input.semanticOverride ?? semanticDefault, Math.max(eligible, deepFileBudget), 250_000)
   );
-  // Source-structure should extract the files already admitted to the deep
-  // window. A 25% slice left large polyglot inventories at the 2,000 floor
-  // even after deep scan had already selected several thousand candidates.
-  const sourceDefault = Math.min(20_000, Math.max(2_000, Math.min(eligible, deepFileBudget)));
+  const sourceDefault = Math.min(
+    20_000,
+    Math.max(2_000, Math.ceil(Math.min(eligible, deepFileBudget) * 0.25))
+  );
   const sourceExtractionFileBudget = Math.max(
     100,
     Math.min(input.sourceOverride ?? sourceDefault, deepFileBudget, 50_000)
@@ -844,6 +879,8 @@ const C_FAMILY_INCLUDE_PATTERNS = [
   { pattern: /^\s*#\s*include\s*["<]([^">]+)[">]/, detail: 'include' },
 ] as const;
 
+const RUST_IMPORT_PATTERNS = [{ pattern: /^\s*use\s+([A-Za-z0-9_:*.-]+)/, detail: 'use' }] as const;
+
 const JVM_IMPORT_PATTERNS = [
   { pattern: /^\s*import\s+(?:static\s+)?([A-Za-z0-9_.*]+)\s*;?/, detail: 'import' },
 ] as const;
@@ -898,7 +935,7 @@ function importPatternsForFile(filePath: string) {
   if (['.c', '.cc', '.cpp', '.h', '.hpp'].includes(extension)) {
     return C_FAMILY_INCLUDE_PATTERNS;
   }
-  if (extension === '.rs') return [];
+  if (extension === '.rs') return RUST_IMPORT_PATTERNS;
   if (['.java', '.kt', '.kts', '.scala'].includes(extension)) return JVM_IMPORT_PATTERNS;
   if (['.cs', '.fs', '.fsx', '.vb'].includes(extension)) return DOTNET_IMPORT_PATTERNS;
   if (extension === '.go') return GO_IMPORT_PATTERNS;
@@ -916,7 +953,8 @@ function resolveLocalImportTarget(
   specifier: string,
   candidateFiles: ReadonlySet<string>,
   projectRoot?: string,
-  importKind?: string
+  importKind?: string,
+  aliasedBases: string[] = []
 ): string | null {
   const pythonImporter = path.extname(importerPath).toLowerCase() === '.py';
   const bases: string[] = [];
@@ -933,7 +971,7 @@ function resolveLocalImportTarget(
       bases.push(path.resolve(path.dirname(importerPath), specifier));
       if (projectRoot) bases.push(path.resolve(projectRoot, specifier));
     } else {
-      return null;
+      bases.push(...aliasedBases);
     }
   }
   const candidates = new Set<string>();
@@ -1073,6 +1111,74 @@ function sourceCodeForExtraction(filePath: string, contents: string): string {
     filePath,
     maskPythonCommentsAndDocstrings(filePath, contents)
   );
+}
+
+function testReferenceIdentifiers(filePath: string, contents: string): string[] {
+  const hashComments = ['.py', '.rb', '.sh', '.ex', '.exs', '.r', '.jl', '.pl', '.ps1'].includes(
+    path.extname(filePath).toLowerCase()
+  );
+  const rust = path.extname(filePath).toLowerCase() === '.rs';
+  let code = '';
+  let cursor = 0;
+  while (cursor < contents.length) {
+    const rest = contents.slice(cursor);
+    if (rest.startsWith('//') || (hashComments && rest.startsWith('#'))) {
+      const end = contents.indexOf('\n', cursor);
+      cursor = end < 0 ? contents.length : end;
+      code += ' ';
+      continue;
+    }
+    if (rest.startsWith('/*')) {
+      const end = contents.indexOf('*/', cursor + 2);
+      cursor = end < 0 ? contents.length : end + 2;
+      code += ' ';
+      continue;
+    }
+    const raw = rust ? /^(?:br|r)(#{0,32})"/u.exec(rest) : null;
+    if (raw) {
+      const endMarker = `"${raw[1]}`;
+      const end = contents.indexOf(endMarker, cursor + raw[0].length);
+      cursor = end < 0 ? contents.length : end + endMarker.length;
+      code += ' ';
+      continue;
+    }
+    const character = contents[cursor];
+    // Rust lifetime annotations are not character literals.
+    const lifetime = rust && character === "'" ? /^'[A-Za-z_]\w*(?![\w'])/u.exec(rest) : null;
+    if (lifetime && rest[lifetime[0].length] !== "'") {
+      code += lifetime[0];
+      cursor += lifetime[0].length;
+      continue;
+    }
+    if (character === '"' || character === "'" || character === '`') {
+      const triple = contents.startsWith(character.repeat(3), cursor);
+      const delimiter = triple ? character.repeat(3) : character;
+      cursor += delimiter.length;
+      while (cursor < contents.length) {
+        if (contents[cursor] === '\\') {
+          cursor += 2;
+          continue;
+        }
+        if (contents.startsWith(delimiter, cursor)) {
+          cursor += delimiter.length;
+          break;
+        }
+        cursor += 1;
+      }
+      code += ' ';
+      continue;
+    }
+    code += character;
+    cursor += 1;
+  }
+  const identifiers = new Set<string>();
+  for (const match of code.matchAll(
+    /\b([A-Za-z_]\w{2,79})\s*(?:\(|::|\.)|(?:[:*&]|->)\s*([A-Za-z_]\w{2,79})/gu
+  )) {
+    identifiers.add(match[1] ?? match[2]);
+    if (identifiers.size >= 256) break;
+  }
+  return [...identifiers].sort();
 }
 
 const ROUTE_PATTERNS = [
@@ -1239,7 +1345,8 @@ function portableAttributes(
 async function listFiles(
   root: string,
   maxFiles: number,
-  excludedRoots: readonly string[] = []
+  excludedRoots: readonly string[] = [],
+  preserveReadErrors = false
 ): Promise<string[]> {
   const files: string[] = [];
   const queue = [root];
@@ -1256,7 +1363,8 @@ async function listFiles(
     let entries: fsExtra.Dirent[];
     try {
       entries = await fsExtra.readdir(current, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (preserveReadErrors && isFilesystemReadDenied(error)) throw error;
       continue;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -1304,6 +1412,44 @@ function resolveKnowledgeProjectRoot(
   });
 }
 
+/** Resolve filesystem aliases before computing portable inventory-relative hashes. */
+function canonicalFingerprintPath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  try {
+    return fsExtra.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function canonicalFingerprintFilePaths(rootInput: string, files: readonly string[]): string[] {
+  const lexicalRoot = path.resolve(rootInput);
+  const canonicalRoot = canonicalFingerprintPath(lexicalRoot);
+  return files.map((file) => {
+    const lexicalFile = path.resolve(file);
+    const lexicalRelative = path.relative(lexicalRoot, lexicalFile);
+    if (
+      lexicalRelative === '' ||
+      (lexicalRelative !== '..' &&
+        !lexicalRelative.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(lexicalRelative))
+    ) {
+      return path.resolve(canonicalRoot, lexicalRelative);
+    }
+    // Custom inventories can retain a different path spelling from the root.
+    // Resolve those exceptional entries physically; normal filesystem scans
+    // stay on the fast lexical path and avoid one realpath syscall per file.
+    return canonicalFingerprintPath(lexicalFile);
+  });
+}
+
+function resolveKnowledgeProjectFingerprintRoot(
+  workspacePath: string,
+  project: KnowledgeGraphFingerprintProject
+): string {
+  return canonicalFingerprintPath(resolveKnowledgeProjectRoot(workspacePath, project));
+}
+
 type KnowledgeGraphFingerprintInventories = {
   workspaceFiles?: readonly string[];
   projectFiles?: ReadonlyMap<string, readonly string[]>;
@@ -1312,12 +1458,16 @@ type KnowledgeGraphFingerprintInventories = {
   scanBudgetsByProject?: ReadonlyMap<string, ProjectGraphScanBudget>;
 };
 
-async function contentHash(filePath: string): Promise<string> {
-  return new Promise((resolve) => {
+async function contentHash(filePath: string, preserveReadErrors = false): Promise<string> {
+  return new Promise((resolve, reject) => {
     const hash = createHash('sha256');
     const stream = createReadStream(filePath);
     stream.on('data', (chunk) => hash.update(chunk));
     stream.on('error', (error: NodeJS.ErrnoException) => {
+      if (preserveReadErrors && isFilesystemReadDenied(error)) {
+        reject(error);
+        return;
+      }
       resolve(`unreadable:${error.code ?? 'unknown'}`);
     });
     stream.on('end', () => resolve(hash.digest('hex')));
@@ -1462,11 +1612,12 @@ async function gitProjectFileInventory(
 async function projectFileInventory(
   root: string,
   fileLimit: number,
-  excludedRoots: readonly string[] = []
+  excludedRoots: readonly string[] = [],
+  preserveReadErrors = false
 ): Promise<ProjectFileInventory> {
   const gitInventory = await gitProjectFileInventory(root, fileLimit, excludedRoots);
   if (gitInventory) return gitInventory;
-  const observed = await listFiles(root, fileLimit + 1, excludedRoots);
+  const observed = await listFiles(root, fileLimit + 1, excludedRoots, preserveReadErrors);
   const truncated = observed.length > fileLimit;
   return {
     files: truncated ? balancedProjectFileSelection(observed, fileLimit, root) : observed,
@@ -1484,6 +1635,7 @@ async function gitFingerprintScope(input: {
   root: string;
   files: readonly string[];
   fileLimit: number;
+  preserveReadErrors?: boolean;
 }): Promise<WorkspaceKnowledgeGraphInputFingerprint['scopes'][number] | null> {
   try {
     // Ask Git for the repository-relative scope instead of comparing absolute
@@ -1584,7 +1736,8 @@ async function gitFingerprintScope(input: {
         return {
           path: scopeRelativePath,
           hash: await contentHash(
-            path.resolve(input.root, ...scopeRelativePath.split('/').filter(Boolean))
+            path.resolve(input.root, ...scopeRelativePath.split('/').filter(Boolean)),
+            input.preserveReadErrors
           ),
         };
       }
@@ -1603,19 +1756,20 @@ async function gitFingerprintScope(input: {
       fileLimit: input.fileLimit,
       truncated: input.files.length >= input.fileLimit,
     };
-  } catch {
+  } catch (error) {
+    if (input.preserveReadErrors && isFilesystemReadDenied(error)) throw error;
     return null;
   }
 }
 
-async function persistedGitFingerprintMatches(input: {
+async function persistedGitFingerprintHash(input: {
   kind: 'workspace' | 'project';
   id: string;
   root: string;
   fileLimit: number;
-  expectedHash: string;
+  preserveReadErrors?: boolean;
   excludedRoots?: readonly string[];
-}): Promise<boolean | null> {
+}): Promise<string | null> {
   try {
     const rawScopePrefix = (await gitOutput(input.root, ['rev-parse', '--show-prefix']))
       .toString('utf8')
@@ -1702,10 +1856,14 @@ async function persistedGitFingerprintMatches(input: {
           try {
             const stats = await fsExtra.lstat(absolutePath);
             if (!stats.isFile() || stats.isSymbolicLink()) return null;
-          } catch {
+          } catch (error) {
+            if (input.preserveReadErrors && isFilesystemReadDenied(error)) throw error;
             return null;
           }
-          return { path: scopeRelativePath, hash: await contentHash(absolutePath) };
+          return {
+            path: scopeRelativePath,
+            hash: await contentHash(absolutePath, input.preserveReadErrors),
+          };
         }
       )
     ).filter((entry): entry is { path: string; hash: string } => entry !== null);
@@ -1715,8 +1873,9 @@ async function persistedGitFingerprintMatches(input: {
     digest.update(tree);
     digest.update(createHash('sha256').update(diff).digest());
     for (const entry of extras) digest.update(`${entry.path}\0${entry.hash}\0`);
-    return digest.digest('hex') === input.expectedHash;
-  } catch {
+    return digest.digest('hex');
+  } catch (error) {
+    if (input.preserveReadErrors && isFilesystemReadDenied(error)) throw error;
     return null;
   }
 }
@@ -1747,16 +1906,20 @@ async function fingerprintScope(input: {
   root: string;
   files: readonly string[];
   fileLimit: number;
+  preserveReadErrors?: boolean;
   eligibleFileCount?: number;
   eligibleFileCountExact?: boolean;
   inventoryStrategy?: ProjectFileInventory['strategy'];
   selection?: WorkspaceKnowledgeGraphInputFingerprint['scopes'][number]['selection'];
 }): Promise<WorkspaceKnowledgeGraphInputFingerprint['scopes'][number]> {
-  const inventory = [...new Set(input.files)].sort((left, right) => left.localeCompare(right));
+  const root = canonicalFingerprintPath(input.root);
+  const inventory = [...new Set(canonicalFingerprintFilePaths(input.root, input.files))].sort(
+    (left, right) => left.localeCompare(right)
+  );
   const eligibleFileCount = input.eligibleFileCount ?? inventory.length;
   const truncated = eligibleFileCount > input.fileLimit || inventory.length > input.fileLimit;
   const boundedFiles = inventory.slice(0, input.fileLimit);
-  const gitFingerprint = await gitFingerprintScope({ ...input, files: boundedFiles });
+  const gitFingerprint = await gitFingerprintScope({ ...input, root, files: boundedFiles });
   const inventoryMetadata = {
     eligibleFileCount,
     eligibleFileCountExact: input.eligibleFileCountExact ?? !truncated,
@@ -1768,8 +1931,8 @@ async function fingerprintScope(input: {
     return { ...gitFingerprint, fileCount: boundedFiles.length, truncated, ...inventoryMetadata };
   }
   const entries = await mapWithConcurrency(boundedFiles, 16, async (filePath) => ({
-    path: toPosix(path.relative(input.root, filePath)),
-    hash: await contentHash(filePath),
+    path: toPosix(path.relative(root, filePath)),
+    hash: await contentHash(filePath, input.preserveReadErrors),
   }));
   entries.sort((left, right) => left.path.localeCompare(right.path));
   const hash = createHash('sha256');
@@ -1800,10 +1963,10 @@ export async function computeWorkspaceKnowledgeGraphInputFingerprint(input: {
   workspaceFileLimit: number;
   inventories?: KnowledgeGraphFingerprintInventories;
 }): Promise<WorkspaceKnowledgeGraphInputFingerprint> {
-  const workspacePath = path.resolve(input.workspacePath);
+  const workspacePath = canonicalFingerprintPath(input.workspacePath);
   const projects = [...input.projects].sort((left, right) => left.id.localeCompare(right.id));
   const projectRoots = projects.map((project) =>
-    resolveKnowledgeProjectRoot(workspacePath, project)
+    resolveKnowledgeProjectFingerprintRoot(workspacePath, project)
   );
   const workspaceInventory =
     input.inventories?.workspaceInventory ??
@@ -1841,7 +2004,7 @@ export async function computeWorkspaceKnowledgeGraphInputFingerprint(input: {
       inventoryStrategy: scopedWorkspaceInventory.strategy,
     }),
     ...projects.map(async (project) => {
-      const root = resolveKnowledgeProjectRoot(workspacePath, project);
+      const root = resolveKnowledgeProjectFingerprintRoot(workspacePath, project);
       const providedFiles = input.inventories?.projectFiles?.get(project.id);
       const inventory =
         input.inventories?.projectInventories?.get(project.id) ??
@@ -1913,92 +2076,161 @@ function workspaceKnowledgeGraphInputAggregate(
  * use the exact git-worktree-v2 digest without walking every tracked file;
  * scopes that cannot prove that fast path fall back to the complete inventory.
  */
+export type WorkspaceGraphInputFinding = {
+  scope: { kind: 'workspace' | 'project'; id: string };
+  reason:
+    | 'aggregate-mismatch'
+    | 'membership-mismatch'
+    | 'content-changed'
+    | 'inventory-changed'
+    | 'scan-failed';
+  expectedHash?: string;
+  actualHash?: string;
+};
+
+export type WorkspaceGraphInputValidation = {
+  matches: boolean;
+  findings: WorkspaceGraphInputFinding[];
+  omittedFindings: number;
+};
+
+/** Read-only diagnostics use logical scopes and hashes, never absolute paths or contents. */
+export async function inspectWorkspaceKnowledgeGraphInputs(input: {
+  workspacePath: string;
+  projects: readonly KnowledgeGraphFingerprintProject[];
+  expected: WorkspaceKnowledgeGraphInputFingerprint;
+  preserveReadErrors?: boolean;
+}): Promise<WorkspaceGraphInputValidation> {
+  const findings: WorkspaceGraphInputFinding[] = [];
+  let omittedFindings = 0;
+  const add = (finding: WorkspaceGraphInputFinding): void => {
+    if (findings.length < 8) findings.push(finding);
+    else omittedFindings += 1;
+  };
+  const result = (): WorkspaceGraphInputValidation => ({
+    matches: findings.length === 0 && omittedFindings === 0,
+    findings,
+    omittedFindings,
+  });
+  if (workspaceKnowledgeGraphInputAggregate(input.expected.scopes).hash !== input.expected.hash) {
+    add({ scope: { kind: 'workspace', id: 'workspace' }, reason: 'aggregate-mismatch' });
+    return result();
+  }
+  const workspacePath = canonicalFingerprintPath(input.workspacePath);
+  const projects = [...input.projects].sort((left, right) => left.id.localeCompare(right.id));
+  const projectRoots = projects.map((project) =>
+    resolveKnowledgeProjectFingerprintRoot(workspacePath, project)
+  );
+  const projectById = new Map(projects.map((project) => [project.id, project] as const));
+  const expectedIds = input.expected.scopes
+    .filter((scope) => scope.kind === 'project')
+    .map((scope) => scope.id)
+    .sort();
+  if (JSON.stringify(expectedIds) !== JSON.stringify(projects.map((project) => project.id))) {
+    add({ scope: { kind: 'workspace', id: 'workspace' }, reason: 'membership-mismatch' });
+  }
+
+  for (const expectedScope of input.expected.scopes) {
+    const scope = { kind: expectedScope.kind, id: expectedScope.id };
+    try {
+      const project =
+        expectedScope.kind === 'project' ? projectById.get(expectedScope.id) : undefined;
+      if (expectedScope.kind === 'project' && !project) {
+        add({ scope, reason: 'membership-mismatch' });
+        continue;
+      }
+      const root = project
+        ? resolveKnowledgeProjectFingerprintRoot(workspacePath, project)
+        : workspacePath;
+
+      if (expectedScope.strategy === 'git-worktree-v2') {
+        const actualHash = await persistedGitFingerprintHash({
+          kind: expectedScope.kind,
+          id: expectedScope.id,
+          root,
+          fileLimit: expectedScope.fileLimit,
+          preserveReadErrors: input.preserveReadErrors,
+          ...(expectedScope.kind === 'workspace' ? { excludedRoots: projectRoots } : {}),
+        });
+        if (actualHash !== null) {
+          if (actualHash !== expectedScope.hash)
+            add({ scope, reason: 'content-changed', expectedHash: expectedScope.hash, actualHash });
+          continue;
+        }
+      }
+
+      const rawInventory = await projectFileInventory(
+        root,
+        expectedScope.fileLimit,
+        expectedScope.kind === 'workspace' ? projectRoots : [],
+        input.preserveReadErrors
+      );
+      const files =
+        expectedScope.kind === 'workspace'
+          ? rawInventory.files.filter(
+              (file) =>
+                !projectRoots.some(
+                  (projectRoot) =>
+                    file === projectRoot || file.startsWith(`${projectRoot}${path.sep}`)
+                )
+            )
+          : rawInventory.files;
+      const inventory: ProjectFileInventory = {
+        ...rawInventory,
+        files,
+        eligibleFileCount:
+          rawInventory.eligibleFileCountExact && !rawInventory.truncated
+            ? files.length
+            : rawInventory.eligibleFileCount,
+      };
+      const selection = expectedScope.selection
+        ? {
+            strategy: 'component-language-round-robin-v1' as const,
+            semanticFileCount: Math.min(
+              inventory.files.length,
+              expectedScope.selection.semanticFileBudget
+            ),
+            semanticFileBudget: expectedScope.selection.semanticFileBudget,
+            deepFileCount: Math.min(inventory.files.length, expectedScope.selection.deepFileBudget),
+            deepFileBudget: expectedScope.selection.deepFileBudget,
+            sourceExtractionFileBudget: expectedScope.selection.sourceExtractionFileBudget,
+          }
+        : undefined;
+      const actualScope = await fingerprintScope({
+        kind: expectedScope.kind,
+        id: expectedScope.id,
+        root,
+        files: inventory.files,
+        fileLimit: expectedScope.fileLimit,
+        preserveReadErrors: input.preserveReadErrors,
+        eligibleFileCount: inventory.eligibleFileCount,
+        eligibleFileCountExact: inventory.eligibleFileCountExact,
+        inventoryStrategy: inventory.strategy,
+        ...(selection ? { selection } : {}),
+      });
+      if (hashCanonicalJson(actualScope) !== hashCanonicalJson(expectedScope)) {
+        add({
+          scope,
+          reason: actualScope.hash !== expectedScope.hash ? 'content-changed' : 'inventory-changed',
+          expectedHash: expectedScope.hash,
+          actualHash: actualScope.hash,
+        });
+      }
+    } catch (error) {
+      if (input.preserveReadErrors && isFilesystemReadDenied(error)) throw error;
+      add({ scope, reason: 'scan-failed' });
+    }
+  }
+  return result();
+}
+
+/** Compatibility predicate; diagnostic reads retain the same fingerprint checks. */
 export async function workspaceKnowledgeGraphInputsMatchLiveState(input: {
   workspacePath: string;
   projects: readonly KnowledgeGraphFingerprintProject[];
   expected: WorkspaceKnowledgeGraphInputFingerprint;
 }): Promise<boolean> {
-  if (workspaceKnowledgeGraphInputAggregate(input.expected.scopes).hash !== input.expected.hash) {
-    return false;
-  }
-  const workspacePath = path.resolve(input.workspacePath);
-  const projects = [...input.projects].sort((left, right) => left.id.localeCompare(right.id));
-  const projectRoots = projects.map((project) =>
-    resolveKnowledgeProjectRoot(workspacePath, project)
-  );
-  const projectById = new Map(projects.map((project) => [project.id, project] as const));
-
-  for (const expectedScope of input.expected.scopes) {
-    const project =
-      expectedScope.kind === 'project' ? projectById.get(expectedScope.id) : undefined;
-    if (expectedScope.kind === 'project' && !project) return false;
-    const root = project ? resolveKnowledgeProjectRoot(workspacePath, project) : workspacePath;
-
-    if (expectedScope.strategy === 'git-worktree-v2') {
-      const fastMatch = await persistedGitFingerprintMatches({
-        kind: expectedScope.kind,
-        id: expectedScope.id,
-        root,
-        fileLimit: expectedScope.fileLimit,
-        expectedHash: expectedScope.hash,
-        ...(expectedScope.kind === 'workspace' ? { excludedRoots: projectRoots } : {}),
-      });
-      if (fastMatch !== null) {
-        if (!fastMatch) return false;
-        continue;
-      }
-    }
-
-    const rawInventory = await projectFileInventory(
-      root,
-      expectedScope.fileLimit,
-      expectedScope.kind === 'workspace' ? projectRoots : []
-    );
-    const files =
-      expectedScope.kind === 'workspace'
-        ? rawInventory.files.filter(
-            (file) =>
-              !projectRoots.some(
-                (projectRoot) =>
-                  file === projectRoot || file.startsWith(`${projectRoot}${path.sep}`)
-              )
-          )
-        : rawInventory.files;
-    const inventory: ProjectFileInventory = {
-      ...rawInventory,
-      files,
-      eligibleFileCount:
-        rawInventory.eligibleFileCountExact && !rawInventory.truncated
-          ? files.length
-          : rawInventory.eligibleFileCount,
-    };
-    const selection = expectedScope.selection
-      ? {
-          strategy: 'component-language-round-robin-v1' as const,
-          semanticFileCount: Math.min(
-            inventory.files.length,
-            expectedScope.selection.semanticFileBudget
-          ),
-          semanticFileBudget: expectedScope.selection.semanticFileBudget,
-          deepFileCount: Math.min(inventory.files.length, expectedScope.selection.deepFileBudget),
-          deepFileBudget: expectedScope.selection.deepFileBudget,
-          sourceExtractionFileBudget: expectedScope.selection.sourceExtractionFileBudget,
-        }
-      : undefined;
-    const actualScope = await fingerprintScope({
-      kind: expectedScope.kind,
-      id: expectedScope.id,
-      root,
-      files: inventory.files,
-      fileLimit: expectedScope.fileLimit,
-      eligibleFileCount: inventory.eligibleFileCount,
-      eligibleFileCountExact: inventory.eligibleFileCountExact,
-      inventoryStrategy: inventory.strategy,
-      ...(selection ? { selection } : {}),
-    });
-    if (hashCanonicalJson(actualScope) !== hashCanonicalJson(expectedScope)) return false;
-  }
-  return true;
+  return (await inspectWorkspaceKnowledgeGraphInputs(input)).matches;
 }
 
 async function readStructuredDocuments(filePath: string): Promise<JsonRecord[]> {
@@ -3604,7 +3836,7 @@ const pythonProjectManifestProvider: Provider = {
 
 const sourceLanguageProvider: Provider = {
   id: 'source-language-inventory',
-  version: '1.2.0',
+  version: '1.2.1',
   scanTier: 'complete-inventory',
   applicable(context) {
     return context.projects.some((project) =>
@@ -3753,6 +3985,7 @@ const sourceLanguageProvider: Provider = {
           code: 'graph.provider.source_language_inventory.limit_reached',
           severity: 'warning',
           message: `Language inventory for ${project.id} reached the ${inventoryState.fileLimit}-file emergency bound. Counts are lower bounds.`,
+          entityIds: [stableId('project', `project:${project.id}`)],
           recommendation:
             'Increase inventoryFileLimitPerProject or split the repository into explicit project boundaries before treating language counts as complete.',
         });
@@ -3761,9 +3994,93 @@ const sourceLanguageProvider: Provider = {
   },
 };
 
+/** Test source is discovery evidence, never production API or execution proof. */
+const testSourceProvider: Provider = {
+  id: 'test-source-evidence',
+  version: '1.0.1',
+  scanTier: 'adaptive-deep',
+  applicable(context) {
+    return context.projects.some((project) =>
+      (context.filesByProject.get(project.id) ?? []).some((file) =>
+        isTestSourceArtifact(project.root, file)
+      )
+    );
+  },
+  async run(context) {
+    for (const project of context.projects) {
+      const packageManifestsFor = packageManifestLocator(
+        project,
+        context.filesByProject.get(project.id) ?? []
+      );
+      const candidates = (context.filesByProject.get(project.id) ?? []).filter((file) =>
+        isTestSourceArtifact(project.root, file)
+      );
+      const limit =
+        context.scanBudgetsByProject.get(project.id)?.sourceExtractionFileBudget ?? 2_000;
+      const files = balancedSourceSelection(candidates, limit, project.root);
+      let indexed = 0;
+      for (const file of files) {
+        try {
+          const stats = await fsExtra.stat(file);
+          if (stats.size > 2 * 1024 * 1024) continue;
+          const contents = await fsExtra.readFile(file, 'utf8');
+          // Bounded lexical references make test discovery possible without
+          // publishing test literals or asserting semantic coverage/call edges.
+          const identifiers = testReferenceIdentifiers(file, contents);
+          const artifact = context.state.artifactPath(file, project);
+          const proof = await context.state.addProof({
+            provider: this.id,
+            artifact,
+            absolutePath: file,
+            derivation: 'extracted',
+            trust: 'observed',
+            confidence: 'high',
+            detail: 'Test source discovery only; references are lexical, not executed coverage',
+          });
+          const entity = context.state.addEntity({
+            kind: 'file',
+            key: `file:${project.id}:${artifact}`,
+            label: artifact,
+            projectId: project.id,
+            aliases: [path.basename(file)],
+            attributes: {
+              artifact,
+              language: sourceLanguage(file, project.runtime),
+              role: 'test',
+              packageManifests: packageManifestsFor(file),
+              referencedIdentifiers: identifiers,
+              referenceSemantics: 'lexical-only',
+            },
+            proofIds: [proof],
+          });
+          context.state.addRelation({
+            from: stableId('project', `project:${project.id}`),
+            to: entity,
+            kind: 'contains',
+            proofIds: [proof],
+          });
+          indexed += 1;
+        } catch {
+          // Unreadable source cannot establish discovery or test coverage.
+        }
+      }
+      if (indexed < candidates.length) {
+        context.state.diagnostics.push({
+          code: 'graph.provider.test_source_evidence.incomplete',
+          severity: 'info',
+          message: `Test source discovery for ${project.id} indexed ${indexed}/${candidates.length} candidate files.`,
+          entityIds: [stableId('project', `project:${project.id}`)],
+          recommendation:
+            'Use scoped native search for missing tests; increase graphSourceBudget when appropriate. No executed test coverage is claimed.',
+        });
+      }
+    }
+  },
+};
+
 const sourceStructureProvider: Provider = {
   id: 'source-structure',
-  version: '1.2.1',
+  version: '1.5.2',
   scanTier: 'adaptive-deep',
   applicable(context) {
     return context.projects.some((project) =>
@@ -3780,6 +4097,7 @@ const sourceStructureProvider: Provider = {
         (file) => !isNonProductionArtifact(project.root, file)
       );
       const resolutionInventory = context.filesByProject.get(project.id) ?? projectInventory;
+      const packageManifestsFor = packageManifestLocator(project, resolutionInventory);
       const extractionLimit =
         context.scanBudgetsByProject.get(project.id)?.sourceExtractionFileBudget ?? 2_000;
       // Keep symbol and binding work proportional to the explicit source
@@ -3792,6 +4110,8 @@ const sourceStructureProvider: Provider = {
           !isNonProductionArtifact(project.root, file)
       );
       const files = balancedSourceSelection(fullSourceCandidates, extractionLimit, project.root);
+      if (!files.length) continue;
+      const resolveAliases = createProjectImportAliasResolver(project.root);
       // Extraction stays deliberately bounded, but local import resolution
       // must see the complete fingerprint inventory. Otherwise imports from a
       // sampled file to a valid file outside the extraction window become
@@ -3852,6 +4172,7 @@ const sourceStructureProvider: Provider = {
             artifact,
             language: sourceLanguage(file, project.runtime),
             bytes: Buffer.byteLength(contents),
+            packageManifests: packageManifestsFor(file),
             ...(generated ? { generated: true } : {}),
           },
           proofIds: [fileProof],
@@ -3863,12 +4184,7 @@ const sourceStructureProvider: Provider = {
           proofIds: [fileProof],
         });
 
-        const imports =
-          path.extname(file).toLowerCase() === '.rs'
-            ? collectRustUseImports(sourceContents)
-                .slice(0, 250)
-                .map((item) => ({ name: item.path, line: item.line, detail: 'use' }))
-            : captureSourceFindings(sourceContents, importPatternsForFile(file), 250);
+        const imports = captureSourceFindings(sourceContents, importPatternsForFile(file), 250);
         for (const imported of imports) {
           const proof = await context.state.addProof({
             provider: this.id,
@@ -3885,7 +4201,8 @@ const sourceStructureProvider: Provider = {
             imported.name,
             usableFiles,
             project.root,
-            imported.detail
+            imported.detail,
+            resolveAliases(file, imported.name)
           );
           if (localTarget) {
             const targetArtifact = context.state.artifactPath(localTarget, project);
@@ -4028,7 +4345,6 @@ const sourceStructureProvider: Provider = {
           if (route.detail !== 'swagger route' && isCommentOnlyRouteMatch(file, routeLine))
             continue;
           const method = inferHttpMethod(routeLine, route.detail);
-          const routePath = route.name || '/';
           const proof = await context.state.addProof({
             provider: this.id,
             artifact,
@@ -4037,14 +4353,14 @@ const sourceStructureProvider: Provider = {
             derivation: 'extracted',
             trust: 'observed',
             confidence: 'medium',
-            detail: `${method} ${routePath}`,
+            detail: `${method} ${route.name}`,
           });
           const endpoint = context.state.addEntity({
             kind: 'endpoint',
-            key: `source-endpoint:${project.id}:${artifact}:${method}:${routePath}`,
-            label: `${method} ${routePath}`,
+            key: `source-endpoint:${project.id}:${artifact}:${method}:${route.name}`,
+            label: `${method} ${route.name || '/'}`,
             projectId: project.id,
-            attributes: { method, path: routePath, source: artifact },
+            attributes: { method, path: route.name || '/', source: artifact },
             proofIds: [proof],
           });
           context.state.addRelation({
@@ -4060,6 +4376,7 @@ const sourceStructureProvider: Provider = {
         context.state.diagnostics.push({
           code: 'graph.provider.source_structure.limit_reached',
           severity: 'info',
+          entityIds: [stableId('project', `project:${project.id}`)],
           message: `Source extraction for ${project.id} sampled ${files.length} file(s) from ${fullSourceCandidates.length} complete-inventory source candidate(s).`,
           recommendation:
             'Use bounded graph search, evidence, and path queries for proof-backed retrieval; do not treat the sampled symbol inventory as exhaustive.',
@@ -4069,6 +4386,7 @@ const sourceStructureProvider: Provider = {
         context.state.diagnostics.push({
           code: 'graph.provider.source_structure.symbol_limit_reached',
           severity: 'info',
+          entityIds: [stableId('project', `project:${project.id}`)],
           message: `Symbol extraction for ${project.id} reached its adaptive ${symbolBudget}-symbol budget across ${files.length} selected source file(s).`,
           recommendation:
             'Increase graphSourceBudget when a more exhaustive symbol inventory is worth the additional graph size and extraction cost.',
@@ -4078,6 +4396,7 @@ const sourceStructureProvider: Provider = {
         context.state.diagnostics.push({
           code: 'graph.provider.source_structure.unresolved_local_imports',
           severity: 'warning',
+          entityIds: [stableId('project', `project:${project.id}`)],
           message: `${unresolvedLocalImports} local import(s) in ${project.id} could not be resolved to an indexed source file.`,
           recommendation:
             'Check path aliases, generated sources, extension mapping, or provider limits before treating the import graph as complete.',
@@ -4096,14 +4415,14 @@ const sourceStructureProvider: Provider = {
  */
 const sourceSymbolBindingProvider: Provider = {
   id: 'source-symbol-binding',
-  version: '1.0.0',
+  version: '1.1.0',
   scanTier: 'derived',
   applicable(context) {
     return [...context.state.entities.values()].some((entity) => entity.kind === 'symbol');
   },
   async run(context) {
-    let ambiguousBindings = 0;
     for (const project of context.projects) {
+      let ambiguousBindings = 0;
       const sourceFileBudget =
         context.scanBudgetsByProject.get(project.id)?.sourceExtractionFileBudget ?? 2_000;
       const maxBindings = Math.min(100_000, Math.max(10_000, sourceFileBudget * 10));
@@ -4111,7 +4430,9 @@ const sourceSymbolBindingProvider: Provider = {
       const entities = [...context.state.entities.values()].filter(
         (entity) => entity.projectId === project.id
       );
-      const fileEntities = entities.filter((entity) => entity.kind === 'file');
+      const fileEntities = entities.filter(
+        (entity) => entity.kind === 'file' && entity.attributes.role !== 'test'
+      );
       const symbols = new Map(
         entities.filter((entity) => entity.kind === 'symbol').map((entity) => [entity.id, entity])
       );
@@ -4207,20 +4528,22 @@ const sourceSymbolBindingProvider: Provider = {
         context.state.diagnostics.push({
           code: 'graph.provider.source_symbol_binding.limit_reached',
           severity: 'info',
+          entityIds: [stableId('project', `project:${project.id}`)],
           message: `Source call binding for ${project.id} reached its adaptive ${maxBindings}-relation budget.`,
           recommendation:
             'Increase graphSourceBudget or use compiler/language-server semantic evidence when more exhaustive call topology is required.',
         });
       }
-    }
-    if (ambiguousBindings > 0) {
-      context.state.diagnostics.push({
-        code: 'graph.provider.source_symbol_binding.ambiguous_calls',
-        severity: 'info',
-        message: `${ambiguousBindings} call site(s) were left unbound because more than one proven local symbol matched.`,
-        recommendation:
-          'Provide compiler or language-server semantic evidence when exact overload or dynamic dispatch resolution is required.',
-      });
+      if (ambiguousBindings > 0) {
+        context.state.diagnostics.push({
+          code: 'graph.provider.source_symbol_binding.ambiguous_calls',
+          severity: 'info',
+          entityIds: [stableId('project', `project:${project.id}`)],
+          message: `${ambiguousBindings} call site(s) in ${project.id} were left unbound because more than one proven local symbol matched.`,
+          recommendation:
+            'Provide compiler or language-server semantic evidence when exact overload or dynamic dispatch resolution is required.',
+        });
+      }
     }
   },
 };
@@ -4961,7 +5284,7 @@ const serviceContractProvider: Provider = {
 
 const openApiProvider: Provider = {
   id: 'openapi',
-  version: '1.1.0',
+  version: '1.1.1',
   scanTier: 'complete-inventory',
   applicable(context) {
     return context.projects.some((project) =>
@@ -4980,6 +5303,7 @@ const openApiProvider: Provider = {
             code: 'graph.provider.openapi.parse_failed',
             severity: 'warning',
             message: `Could not parse ${context.state.artifactPath(file, project)}: ${error instanceof Error ? error.message : String(error)}`,
+            entityIds: [stableId('project', `project:${project.id}`)],
           });
           continue;
         }
@@ -6642,6 +6966,7 @@ const PROVIDERS: Provider[] = [
   vscodeExtensionManifestProvider,
   pythonProjectManifestProvider,
   sourceLanguageProvider,
+  testSourceProvider,
   sourceStructureProvider,
   sourceSymbolBindingProvider,
   runtimeBridgeSemanticProvider,
@@ -6659,6 +6984,24 @@ const PROVIDERS: Provider[] = [
   documentationProvider,
   decisionProvider,
 ];
+
+/** A live source fingerprint alone cannot qualify an older extractor's output. */
+export function workspaceKnowledgeGraphProvidersMatchRuntime(
+  graph: WorkspaceKnowledgeGraph
+): boolean {
+  const versions = new Map<string, string>();
+  for (const provider of graph.providers) {
+    if (
+      !provider ||
+      typeof provider.id !== 'string' ||
+      typeof provider.version !== 'string' ||
+      versions.has(provider.id)
+    )
+      return false;
+    versions.set(provider.id, provider.version);
+  }
+  return PROVIDERS.every((provider) => versions.get(provider.id) === provider.version);
+}
 
 function providerInputCoverage(
   provider: Provider,
@@ -6695,6 +7038,26 @@ function providerInputCoverage(
         eligibleFiles,
         suppliedFiles: 0,
         selectionStrategy: tier === 'derived' ? ('derived' as const) : ('complete' as const),
+      };
+    }
+    if (provider.id === 'test-source-evidence') {
+      const candidates = (context.filesByProject.get(project.id) ?? []).filter((file) =>
+        isTestSourceArtifact(project.root, file)
+      );
+      const fileBudget = budget?.sourceExtractionFileBudget ?? 2_000;
+      const suppliedFiles = Math.min(candidates.length, fileBudget);
+      return {
+        scope: 'project' as const,
+        scopeId: project.id,
+        tier,
+        status:
+          inventory?.truncated || suppliedFiles < candidates.length
+            ? ('bounded' as const)
+            : ('complete' as const),
+        eligibleFiles: candidates.length,
+        suppliedFiles,
+        fileBudget,
+        selectionStrategy: 'component-language-round-robin-v1' as const,
       };
     }
     if (tier === 'derived') {
@@ -6831,9 +7194,9 @@ export async function buildWorkspaceKnowledgeGraph(
       return {
         ...project,
         root,
-        // A project that is the workspace root has no extra directory. Using the
-        // project id there invents a path segment the files do not have.
-        artifactPrefix: outsideWorkspace ? `external/${project.id}` : toPosix(workspaceRelative),
+        artifactPrefix: outsideWorkspace
+          ? `external/${project.id}`
+          : toPosix(workspaceRelative || project.id),
       };
     })
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -7013,6 +7376,7 @@ export async function buildWorkspaceKnowledgeGraph(
     'vscode-extension-manifest',
     'python-project-manifest',
     'source-language-inventory',
+    'test-source-evidence',
     'source-structure',
     'source-symbol-binding',
     'runtime-bridge-semantics',

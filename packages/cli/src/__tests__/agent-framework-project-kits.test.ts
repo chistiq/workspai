@@ -52,7 +52,6 @@ describe('agent framework project kits', () => {
     expect(resolveAgentFrameworkProjectKit('agent.google-adk.python')?.adapterId).toBe(
       'google-adk-python'
     );
-    // Promotion binds every visible baseline to the reviewed cross-platform evidence.
     expect(isAdmittedAgentFrameworkProjectKit('agent.microsoft.python')).toBe(true);
     expect(isAdmittedAgentFrameworkProjectKit('agent.microsoft.dotnet')).toBe(true);
     expect(isAdmittedAgentFrameworkProjectKit('agent.openai.python')).toBe(true);

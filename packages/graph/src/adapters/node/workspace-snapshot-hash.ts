@@ -49,7 +49,9 @@ async function readBoundedSnapshot(path: string): Promise<Buffer | null> {
     } finally {
       await file.close();
     }
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'EACCES' || code === 'EPERM') throw error;
     return null;
   }
 }

@@ -9,6 +9,7 @@ use std::fmt;
 use std::hash::Hash;
 use std::mem::size_of;
 use std::sync::Mutex;
+use unicode_normalization::UnicodeNormalization;
 
 const MAX_SEARCH_DOCUMENTS: usize = crate::MAX_NODES as usize;
 const MAX_SEARCH_ARRAY_VALUES: usize = 100_000;
@@ -764,7 +765,7 @@ impl<'de> Deserialize<'de> for SearchAttributesInput {
 }
 
 fn normalize(value: &str) -> String {
-    value.trim().to_lowercase()
+    value.trim().nfc().collect::<String>().to_lowercase()
 }
 
 fn for_each_normalized_term(
@@ -2256,6 +2257,46 @@ fn plan_search_query(request: &Value) -> Result<SearchQueryPlan, ()> {
     if raw_terms.len() > MAX_SEARCH_TERMS {
         return Err(());
     }
+    let subject_terms = raw_terms
+        .iter()
+        .filter(|term| !NATURAL_LANGUAGE_STOPWORDS.contains(&term.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let filtered_subject = subject_terms
+        .iter()
+        .filter(|term| {
+            !matches!(
+                term.as_str(),
+                "add"
+                    | "check"
+                    | "checks"
+                    | "default"
+                    | "enable"
+                    | "enabled"
+                    | "exclude"
+                    | "excluding"
+                    | "fix"
+                    | "include"
+                    | "maintain"
+                    | "maintaining"
+                    | "please"
+                    | "preserve"
+                    | "preserving"
+                    | "regression"
+                    | "run"
+                    | "test"
+                    | "verify"
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let raw_terms = if subject_terms.len() >= 10 && filtered_subject.len() >= 2 {
+        filtered_subject
+    } else if subject_terms.is_empty() {
+        raw_terms
+    } else {
+        subject_terms
+    };
     let scope_terms: HashSet<String> = project_id
         .map(tokenize)
         .unwrap_or_default()

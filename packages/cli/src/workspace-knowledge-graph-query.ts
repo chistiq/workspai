@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { isOwnedImmutableGraph } from './graph-owned-immutability.js';
 import {
   executeWorkspaceAlgorithm,
@@ -21,13 +22,14 @@ export type WorkspaceKnowledgeResolvedTarget =
   | { found: false; query: string; candidates: string[] };
 
 function normalized(value: string): string {
-  return value.trim().toLowerCase();
+  return value.normalize('NFC').trim().toLowerCase();
 }
 
 type WorkspaceKnowledgeQueryIndex = {
   request: Record<string, unknown>;
   handles: Map<string, number>;
   proofsById: Map<string, WorkspaceKnowledgeProof>;
+  projectRoots: Array<{ id: string; path: string }>;
 };
 
 function entityLanguage(entity: WorkspaceKnowledgeEntity): string | null {
@@ -100,6 +102,9 @@ function queryIndex(graph: WorkspaceKnowledgeGraph): WorkspaceKnowledgeQueryInde
       entity.id,
       entity.label,
       entity.identity.key,
+      ...(entity.kind === 'file' && typeof entity.attributes.artifact === 'string'
+        ? [entity.attributes.artifact]
+        : []),
       ...(entity.kind === 'project' && entity.projectId ? [entity.projectId] : []),
       ...entity.identity.aliases,
     ].map((alias) => intern(normalized(alias))),
@@ -170,6 +175,20 @@ function queryIndex(graph: WorkspaceKnowledgeGraph): WorkspaceKnowledgeQueryInde
     },
     handles,
     proofsById: new Map(graph.proofs.map((proof) => [proof.id, proof])),
+    projectRoots: graph.entities
+      .flatMap((entity) =>
+        entity.kind === 'project' && entity.projectId && typeof entity.attributes.path === 'string'
+          ? [
+              {
+                id: entity.projectId,
+                path: path.posix
+                  .normalize(entity.attributes.path.replace(/\\/gu, '/'))
+                  .replace(/\/$/u, ''),
+              },
+            ]
+          : []
+      )
+      .sort((a, b) => b.path.length - a.path.length),
   };
   const result = openWorkspaceQueryIndex(index.request) as { ready?: unknown };
   if (result.ready !== true) throw new Error('GRAPH_QUERY_INDEX_OPEN_RESPONSE');
@@ -295,6 +314,28 @@ export function entityMatchesProjectScope(
   return result.matches;
 }
 
+/** Workspace-level evidence is shared; another project's source proof is not. */
+export function knowledgeProofMatchesProjectScope(
+  graph: WorkspaceKnowledgeGraph,
+  proof: WorkspaceKnowledgeProof,
+  projectId?: string
+): boolean {
+  if (!projectId) return true;
+  if (typeof proof.artifact !== 'string') return false;
+  const artifact = path.posix.normalize(proof.artifact.replace(/\\/gu, '/'));
+  if (
+    artifact === '..' ||
+    artifact.startsWith('../') ||
+    path.posix.isAbsolute(artifact) ||
+    /^[A-Za-z]:/u.test(artifact)
+  )
+    return false;
+  const owner = queryIndex(graph).projectRoots.find(
+    (root) => root.path === '.' || artifact === root.path || artifact.startsWith(`${root.path}/`)
+  );
+  return owner === undefined || owner.id === projectId;
+}
+
 export function resolveKnowledgeTarget(
   graph: WorkspaceKnowledgeGraph,
   query: string,
@@ -333,8 +374,119 @@ export function queryKnowledgeEvidence(
     proofs: [...proofIds]
       .map((id) => index.proofsById.get(id))
       .filter((proof): proof is WorkspaceKnowledgeProof => Boolean(proof))
+      .filter((proof) => knowledgeProofMatchesProjectScope(graph, proof, projectId))
       .sort((a, b) => a.id.localeCompare(b.id)),
   };
+}
+
+export type ProjectRouteRelationHint = {
+  entityId: string;
+  proof: WorkspaceKnowledgeProof;
+  relationId: string;
+  kind: 'imports' | 'calls' | 'tests';
+};
+
+/** Use one hop of already indexed evidence, never an unbounded search or a foreign path. */
+export function projectRouteRelationHint(
+  graph: WorkspaceKnowledgeGraph,
+  project: string,
+  seeds: Array<{ id: string; artifact: string }>
+): ProjectRouteRelationHint | undefined {
+  project = resolveGraphProjectScopeId(graph, project);
+  const index = queryIndex(graph);
+  const seedPaths = new Set(seeds.map((seed) => seed.artifact));
+  const candidates = new Map<
+    string,
+    ProjectRouteRelationHint & { sources: Set<string>; call: boolean }
+  >();
+  for (const seed of seeds.slice(0, 4)) {
+    const aliasResult = selectNative(index, {
+      query: 'resolve',
+      project: optionalHandle(index, project),
+      exact: null,
+      alias: index.handles.get(normalized(seed.artifact)) ?? null,
+    });
+    const files = decodePositions(
+      aliasResult.found === true ? [aliasResult.position] : aliasResult.positions,
+      graph.entities
+    ).filter(
+      (entity) =>
+        entity.projectId === project &&
+        entity.kind === 'file' &&
+        entity.attributes.artifact === seed.artifact
+    );
+    const seedTarget =
+      files.length === 1
+        ? undefined
+        : resolveKnowledgeTargetWithIndex(graph, seed.id, project, index);
+    const anchor =
+      files.length === 1
+        ? files[0]
+        : seedTarget?.found && seedTarget.targetType === 'entity'
+          ? seedTarget.entity
+          : undefined;
+    if (anchor?.projectId !== project) continue;
+    const incident = selectNative(index, {
+      query: 'incident',
+      project: optionalHandle(index, project),
+      id: index.handles.get(anchor.id) ?? null,
+    });
+    const relations = decodePositions(incident.relations, graph.relations);
+    const neighbors = decodePositions(incident.neighbors, graph.entities);
+    if (neighbors.length !== relations.length || relations.length > 96)
+      throw new Error('GRAPH_ROUTE_RELATION_RESPONSE');
+    for (const [position, relation] of relations.entries()) {
+      const { kind } = relation;
+      if (kind !== 'imports' && kind !== 'calls' && kind !== 'tests') continue;
+      if (kind !== 'tests' && relation.from !== anchor.id) continue;
+      if (
+        relation.confidence === 'low' ||
+        relation.trust === 'ambiguous' ||
+        relation.derivation === 'inferred'
+      )
+        continue;
+      const proofOfEdge = relation.proofIds.some((id) => {
+        const proof = index.proofsById.get(id);
+        return (
+          proof?.freshness === 'fresh' && knowledgeProofMatchesProjectScope(graph, proof, project)
+        );
+      });
+      if (!proofOfEdge) continue;
+      const other = neighbors[position];
+      if (other?.projectId !== project || !['file', 'symbol', 'test-suite'].includes(other.kind))
+        continue;
+      const proof = other.proofIds
+        .map((id) => index.proofsById.get(id))
+        .find(
+          (entry) =>
+            entry?.freshness === 'fresh' && knowledgeProofMatchesProjectScope(graph, entry, project)
+        );
+      if (!proof || seedPaths.has(proof.artifact)) continue;
+      const previous = candidates.get(proof.artifact);
+      const sources = previous?.sources ?? new Set<string>();
+      sources.add(seed.artifact);
+      if (!previous || kind === 'calls' || kind === 'tests') {
+        candidates.set(proof.artifact, {
+          entityId: other.id,
+          proof,
+          relationId: relation.id,
+          kind,
+          sources,
+          call: kind === 'calls' || previous?.call === true,
+        });
+      }
+    }
+  }
+  // Two independent anchors or direct test evidence can displace a lexical
+  // result. A lone import is common infrastructure and supplies weak ranking.
+  return [...candidates.values()]
+    .filter((candidate) => candidate.sources.size >= 2 || candidate.kind === 'tests')
+    .sort(
+      (a, b) =>
+        b.sources.size - a.sources.size ||
+        Number(b.call) - Number(a.call) ||
+        a.proof.artifact.localeCompare(b.proof.artifact)
+    )[0];
 }
 
 export type WorkspaceKnowledgePathHop = {
@@ -495,6 +647,165 @@ const AGENT_SEARCH_LIMITS = {
   attributeStringCharacters: 256,
 } as const;
 
+function searchableEntityText(entity: WorkspaceKnowledgeEntity): string {
+  const attributes = Object.values(entity.attributes).flatMap((value) =>
+    Array.isArray(value) ? value : [value]
+  );
+  return [
+    entity.id,
+    entity.kind,
+    entity.label,
+    entity.projectId ?? '',
+    entity.identity.key,
+    ...entity.identity.aliases,
+    ...attributes.map((value) => String(value ?? '')),
+  ].join(' ');
+}
+
+const NATURAL_LANGUAGE_STOPWORDS = new Set([
+  'a',
+  'an',
+  'and',
+  'are',
+  'as',
+  'at',
+  'be',
+  'been',
+  'being',
+  'by',
+  'can',
+  'check',
+  'could',
+  'did',
+  'do',
+  'does',
+  'find',
+  'for',
+  'from',
+  'give',
+  'had',
+  'has',
+  'have',
+  'how',
+  'i',
+  'in',
+  'into',
+  'is',
+  'it',
+  'its',
+  'may',
+  'might',
+  'of',
+  'on',
+  'or',
+  'our',
+  'show',
+  'should',
+  'that',
+  'the',
+  'their',
+  'them',
+  'then',
+  'there',
+  'these',
+  'they',
+  'this',
+  'those',
+  'tell',
+  'to',
+  'was',
+  'we',
+  'were',
+  'what',
+  'when',
+  'where',
+  'which',
+  'who',
+  'why',
+  'will',
+  'with',
+  'would',
+  'you',
+  'your',
+]);
+
+const SEARCH_TOKEN_CANONICAL_FORMS = new Map<string, string>([
+  ['authenticate', 'auth'],
+  ['authenticated', 'auth'],
+  ['authentication', 'auth'],
+  ['authorization', 'auth'],
+  ['authorizing', 'auth'],
+  ['built', 'build'],
+  ['config', 'configuration'],
+  ['configs', 'configuration'],
+  ['dependencies', 'dependency'],
+  ['connected', 'connect'],
+  ['connecting', 'connect'],
+  ['connection', 'connect'],
+  ['connections', 'connect'],
+  ['diagnostics', 'diagnostic'],
+  ['defined', 'define'],
+  ['definition', 'define'],
+  ['definitions', 'define'],
+  ['events', 'event'],
+  ['messages', 'message'],
+  ['parsed', 'parse'],
+  ['parser', 'parse'],
+  ['parsing', 'parse'],
+  ['saved', 'save'],
+  ['handled', 'handle'],
+  ['handling', 'handle'],
+  ['implemented', 'implement'],
+  ['implementing', 'implement'],
+  ['implementations', 'implementation'],
+  ['implements', 'implement'],
+  ['reliable', 'reliability'],
+  ['tested', 'test'],
+  ['testing', 'test'],
+  ['tests', 'test'],
+  ['tools', 'tool'],
+  ['verification', 'verify'],
+  ['verified', 'verify'],
+  ['verifies', 'verify'],
+  ['verifying', 'verify'],
+]);
+
+function searchTokens(value: string): string[] {
+  const tokenize = (candidate: string): string[] =>
+    normalized(candidate)
+      .replace(/\bc\+\+/gu, ' cplusplus ')
+      .replace(/\bc#/gu, ' csharp ')
+      .split(/[^\p{L}\p{M}\p{N}]+/u)
+      .filter(
+        (term) =>
+          term.length > 1 ||
+          term === 'c' ||
+          term === 'r' ||
+          (/^\p{L}$/u.test(term) && !/^[a-z]$/u.test(term))
+      )
+      .map((term) => SEARCH_TOKEN_CANONICAL_FORMS.get(term) ?? term);
+  return [
+    ...new Set([
+      ...tokenize(value),
+      ...tokenize(value.replace(/([\p{Ll}\p{Nd}])([\p{Lu}])/gu, '$1 $2')),
+    ]),
+  ];
+}
+
+/** Lexical explanation for a returned entity. Ranking and limits are owned by the engine. */
+export function knowledgeSearchMatchTerms(
+  entity: WorkspaceKnowledgeEntity,
+  query: string
+): string[] {
+  const tokens = new Set(searchTokens(searchableEntityText(entity)));
+  return searchTokens(query).filter(
+    (term) =>
+      !NATURAL_LANGUAGE_STOPWORDS.has(term) &&
+      (tokens.has(term) ||
+        (term.length >= 5 && [...tokens].some((token) => token.startsWith(term))))
+  );
+}
+
 type NativeAgentEntityPlan = {
   aliasCount: number;
   attributes: Array<{ key: string; limit: number }>;
@@ -638,6 +949,7 @@ export function searchKnowledgeGraph(
     selected: scored.positions.map((position) => searchPositions[position]),
     perOwner: relationsPerEntity,
     agent: agentProjection,
+    fileKind: index.handles.get('file') ?? null,
     ...(agentProjection
       ? {
           projectionInputs: matchedEntities.map((entity) => ({

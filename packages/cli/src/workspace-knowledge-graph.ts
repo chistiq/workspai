@@ -1,4 +1,5 @@
 import path from 'path';
+import { isFilesystemReadDenied } from './utils/filesystem-read-errors.js';
 import { createHash } from 'crypto';
 import { createReadStream } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -193,6 +194,11 @@ const MANIFEST_NAMES = new Set([
   'WORKSPACE.bazel',
 ]);
 
+/** Local manifest filenames recognized by the workspace inventory. */
+export function isWorkspaceGraphManifest(locator: string): boolean {
+  return MANIFEST_NAMES.has(path.posix.basename(locator));
+}
+
 const ARCHITECTURE_CONTROL_NAMES = new Set([...MANIFEST_NAMES, 'go.work', 'go.work.sum']);
 
 function sourceLanguage(filePath: string, primaryRuntime?: string): string {
@@ -381,7 +387,8 @@ function toPosix(value: string): string {
 async function listFiles(
   root: string,
   maxFiles: number,
-  excludedRoots: readonly string[] = []
+  excludedRoots: readonly string[] = [],
+  preserveReadErrors = false
 ): Promise<string[]> {
   const files: string[] = [];
   const queue = [root];
@@ -398,7 +405,8 @@ async function listFiles(
     let entries: fsExtra.Dirent[];
     try {
       entries = await fsExtra.readdir(current, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (preserveReadErrors && isFilesystemReadDenied(error)) throw error;
       continue;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -446,6 +454,44 @@ function resolveKnowledgeProjectRoot(
   });
 }
 
+/** Resolve filesystem aliases before computing portable inventory-relative hashes. */
+function canonicalFingerprintPath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  try {
+    return fsExtra.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function canonicalFingerprintFilePaths(rootInput: string, files: readonly string[]): string[] {
+  const lexicalRoot = path.resolve(rootInput);
+  const canonicalRoot = canonicalFingerprintPath(lexicalRoot);
+  return files.map((file) => {
+    const lexicalFile = path.resolve(file);
+    const lexicalRelative = path.relative(lexicalRoot, lexicalFile);
+    if (
+      lexicalRelative === '' ||
+      (lexicalRelative !== '..' &&
+        !lexicalRelative.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(lexicalRelative))
+    ) {
+      return path.resolve(canonicalRoot, lexicalRelative);
+    }
+    // Custom inventories can retain a different path spelling from the root.
+    // Resolve those exceptional entries physically; normal filesystem scans
+    // stay on the fast lexical path and avoid one realpath syscall per file.
+    return canonicalFingerprintPath(lexicalFile);
+  });
+}
+
+function resolveKnowledgeProjectFingerprintRoot(
+  workspacePath: string,
+  project: KnowledgeGraphFingerprintProject
+): string {
+  return canonicalFingerprintPath(resolveKnowledgeProjectRoot(workspacePath, project));
+}
+
 type KnowledgeGraphFingerprintInventories = {
   workspaceFiles?: readonly string[];
   projectFiles?: ReadonlyMap<string, readonly string[]>;
@@ -454,12 +500,16 @@ type KnowledgeGraphFingerprintInventories = {
   scanBudgetsByProject?: ReadonlyMap<string, ProjectGraphScanBudget>;
 };
 
-async function contentHash(filePath: string): Promise<string> {
-  return new Promise((resolve) => {
+async function contentHash(filePath: string, preserveReadErrors = false): Promise<string> {
+  return new Promise((resolve, reject) => {
     const hash = createHash('sha256');
     const stream = createReadStream(filePath);
     stream.on('data', (chunk) => hash.update(chunk));
     stream.on('error', (error: NodeJS.ErrnoException) => {
+      if (preserveReadErrors && isFilesystemReadDenied(error)) {
+        reject(error);
+        return;
+      }
       resolve(`unreadable:${error.code ?? 'unknown'}`);
     });
     stream.on('end', () => resolve(hash.digest('hex')));
@@ -604,11 +654,12 @@ async function gitProjectFileInventory(
 async function projectFileInventory(
   root: string,
   fileLimit: number,
-  excludedRoots: readonly string[] = []
+  excludedRoots: readonly string[] = [],
+  preserveReadErrors = false
 ): Promise<ProjectFileInventory> {
   const gitInventory = await gitProjectFileInventory(root, fileLimit, excludedRoots);
   if (gitInventory) return gitInventory;
-  const observed = await listFiles(root, fileLimit + 1, excludedRoots);
+  const observed = await listFiles(root, fileLimit + 1, excludedRoots, preserveReadErrors);
   const truncated = observed.length > fileLimit;
   return {
     files: truncated ? balancedProjectFileSelection(observed, fileLimit, root) : observed,
@@ -626,6 +677,7 @@ async function gitFingerprintScope(input: {
   root: string;
   files: readonly string[];
   fileLimit: number;
+  preserveReadErrors?: boolean;
 }): Promise<WorkspaceKnowledgeGraphInputFingerprint['scopes'][number] | null> {
   try {
     // Ask Git for the repository-relative scope instead of comparing absolute
@@ -726,7 +778,8 @@ async function gitFingerprintScope(input: {
         return {
           path: scopeRelativePath,
           hash: await contentHash(
-            path.resolve(input.root, ...scopeRelativePath.split('/').filter(Boolean))
+            path.resolve(input.root, ...scopeRelativePath.split('/').filter(Boolean)),
+            input.preserveReadErrors
           ),
         };
       }
@@ -745,19 +798,20 @@ async function gitFingerprintScope(input: {
       fileLimit: input.fileLimit,
       truncated: input.files.length >= input.fileLimit,
     };
-  } catch {
+  } catch (error) {
+    if (input.preserveReadErrors && isFilesystemReadDenied(error)) throw error;
     return null;
   }
 }
 
-async function persistedGitFingerprintMatches(input: {
+async function persistedGitFingerprintHash(input: {
   kind: 'workspace' | 'project';
   id: string;
   root: string;
   fileLimit: number;
-  expectedHash: string;
+  preserveReadErrors?: boolean;
   excludedRoots?: readonly string[];
-}): Promise<boolean | null> {
+}): Promise<string | null> {
   try {
     const rawScopePrefix = (await gitOutput(input.root, ['rev-parse', '--show-prefix']))
       .toString('utf8')
@@ -844,10 +898,14 @@ async function persistedGitFingerprintMatches(input: {
           try {
             const stats = await fsExtra.lstat(absolutePath);
             if (!stats.isFile() || stats.isSymbolicLink()) return null;
-          } catch {
+          } catch (error) {
+            if (input.preserveReadErrors && isFilesystemReadDenied(error)) throw error;
             return null;
           }
-          return { path: scopeRelativePath, hash: await contentHash(absolutePath) };
+          return {
+            path: scopeRelativePath,
+            hash: await contentHash(absolutePath, input.preserveReadErrors),
+          };
         }
       )
     ).filter((entry): entry is { path: string; hash: string } => entry !== null);
@@ -857,8 +915,9 @@ async function persistedGitFingerprintMatches(input: {
     digest.update(tree);
     digest.update(createHash('sha256').update(diff).digest());
     for (const entry of extras) digest.update(`${entry.path}\0${entry.hash}\0`);
-    return digest.digest('hex') === input.expectedHash;
-  } catch {
+    return digest.digest('hex');
+  } catch (error) {
+    if (input.preserveReadErrors && isFilesystemReadDenied(error)) throw error;
     return null;
   }
 }
@@ -889,16 +948,20 @@ async function fingerprintScope(input: {
   root: string;
   files: readonly string[];
   fileLimit: number;
+  preserveReadErrors?: boolean;
   eligibleFileCount?: number;
   eligibleFileCountExact?: boolean;
   inventoryStrategy?: ProjectFileInventory['strategy'];
   selection?: WorkspaceKnowledgeGraphInputFingerprint['scopes'][number]['selection'];
 }): Promise<WorkspaceKnowledgeGraphInputFingerprint['scopes'][number]> {
-  const inventory = [...new Set(input.files)].sort((left, right) => left.localeCompare(right));
+  const root = canonicalFingerprintPath(input.root);
+  const inventory = [...new Set(canonicalFingerprintFilePaths(input.root, input.files))].sort(
+    (left, right) => left.localeCompare(right)
+  );
   const eligibleFileCount = input.eligibleFileCount ?? inventory.length;
   const truncated = eligibleFileCount > input.fileLimit || inventory.length > input.fileLimit;
   const boundedFiles = inventory.slice(0, input.fileLimit);
-  const gitFingerprint = await gitFingerprintScope({ ...input, files: boundedFiles });
+  const gitFingerprint = await gitFingerprintScope({ ...input, root, files: boundedFiles });
   const inventoryMetadata = {
     eligibleFileCount,
     eligibleFileCountExact: input.eligibleFileCountExact ?? !truncated,
@@ -910,8 +973,8 @@ async function fingerprintScope(input: {
     return { ...gitFingerprint, fileCount: boundedFiles.length, truncated, ...inventoryMetadata };
   }
   const entries = await mapWithConcurrency(boundedFiles, 16, async (filePath) => ({
-    path: toPosix(path.relative(input.root, filePath)),
-    hash: await contentHash(filePath),
+    path: toPosix(path.relative(root, filePath)),
+    hash: await contentHash(filePath, input.preserveReadErrors),
   }));
   entries.sort((left, right) => left.path.localeCompare(right.path));
   const hash = createHash('sha256');
@@ -942,10 +1005,10 @@ export async function computeWorkspaceKnowledgeGraphInputFingerprint(input: {
   workspaceFileLimit: number;
   inventories?: KnowledgeGraphFingerprintInventories;
 }): Promise<WorkspaceKnowledgeGraphInputFingerprint> {
-  const workspacePath = path.resolve(input.workspacePath);
+  const workspacePath = canonicalFingerprintPath(input.workspacePath);
   const projects = [...input.projects].sort((left, right) => left.id.localeCompare(right.id));
   const projectRoots = projects.map((project) =>
-    resolveKnowledgeProjectRoot(workspacePath, project)
+    resolveKnowledgeProjectFingerprintRoot(workspacePath, project)
   );
   const workspaceInventory =
     input.inventories?.workspaceInventory ??
@@ -983,7 +1046,7 @@ export async function computeWorkspaceKnowledgeGraphInputFingerprint(input: {
       inventoryStrategy: scopedWorkspaceInventory.strategy,
     }),
     ...projects.map(async (project) => {
-      const root = resolveKnowledgeProjectRoot(workspacePath, project);
+      const root = resolveKnowledgeProjectFingerprintRoot(workspacePath, project);
       const providedFiles = input.inventories?.projectFiles?.get(project.id);
       const inventory =
         input.inventories?.projectInventories?.get(project.id) ??
@@ -1055,92 +1118,161 @@ function workspaceKnowledgeGraphInputAggregate(
  * use the exact git-worktree-v2 digest without walking every tracked file;
  * scopes that cannot prove that fast path fall back to the complete inventory.
  */
+export type WorkspaceGraphInputFinding = {
+  scope: { kind: 'workspace' | 'project'; id: string };
+  reason:
+    | 'aggregate-mismatch'
+    | 'membership-mismatch'
+    | 'content-changed'
+    | 'inventory-changed'
+    | 'scan-failed';
+  expectedHash?: string;
+  actualHash?: string;
+};
+
+export type WorkspaceGraphInputValidation = {
+  matches: boolean;
+  findings: WorkspaceGraphInputFinding[];
+  omittedFindings: number;
+};
+
+/** Read-only diagnostics use logical scopes and hashes, never absolute paths or contents. */
+export async function inspectWorkspaceKnowledgeGraphInputs(input: {
+  workspacePath: string;
+  projects: readonly KnowledgeGraphFingerprintProject[];
+  expected: WorkspaceKnowledgeGraphInputFingerprint;
+  preserveReadErrors?: boolean;
+}): Promise<WorkspaceGraphInputValidation> {
+  const findings: WorkspaceGraphInputFinding[] = [];
+  let omittedFindings = 0;
+  const add = (finding: WorkspaceGraphInputFinding): void => {
+    if (findings.length < 8) findings.push(finding);
+    else omittedFindings += 1;
+  };
+  const result = (): WorkspaceGraphInputValidation => ({
+    matches: findings.length === 0 && omittedFindings === 0,
+    findings,
+    omittedFindings,
+  });
+  if (workspaceKnowledgeGraphInputAggregate(input.expected.scopes).hash !== input.expected.hash) {
+    add({ scope: { kind: 'workspace', id: 'workspace' }, reason: 'aggregate-mismatch' });
+    return result();
+  }
+  const workspacePath = canonicalFingerprintPath(input.workspacePath);
+  const projects = [...input.projects].sort((left, right) => left.id.localeCompare(right.id));
+  const projectRoots = projects.map((project) =>
+    resolveKnowledgeProjectFingerprintRoot(workspacePath, project)
+  );
+  const projectById = new Map(projects.map((project) => [project.id, project] as const));
+  const expectedIds = input.expected.scopes
+    .filter((scope) => scope.kind === 'project')
+    .map((scope) => scope.id)
+    .sort();
+  if (JSON.stringify(expectedIds) !== JSON.stringify(projects.map((project) => project.id))) {
+    add({ scope: { kind: 'workspace', id: 'workspace' }, reason: 'membership-mismatch' });
+  }
+
+  for (const expectedScope of input.expected.scopes) {
+    const scope = { kind: expectedScope.kind, id: expectedScope.id };
+    try {
+      const project =
+        expectedScope.kind === 'project' ? projectById.get(expectedScope.id) : undefined;
+      if (expectedScope.kind === 'project' && !project) {
+        add({ scope, reason: 'membership-mismatch' });
+        continue;
+      }
+      const root = project
+        ? resolveKnowledgeProjectFingerprintRoot(workspacePath, project)
+        : workspacePath;
+
+      if (expectedScope.strategy === 'git-worktree-v2') {
+        const actualHash = await persistedGitFingerprintHash({
+          kind: expectedScope.kind,
+          id: expectedScope.id,
+          root,
+          fileLimit: expectedScope.fileLimit,
+          preserveReadErrors: input.preserveReadErrors,
+          ...(expectedScope.kind === 'workspace' ? { excludedRoots: projectRoots } : {}),
+        });
+        if (actualHash !== null) {
+          if (actualHash !== expectedScope.hash)
+            add({ scope, reason: 'content-changed', expectedHash: expectedScope.hash, actualHash });
+          continue;
+        }
+      }
+
+      const rawInventory = await projectFileInventory(
+        root,
+        expectedScope.fileLimit,
+        expectedScope.kind === 'workspace' ? projectRoots : [],
+        input.preserveReadErrors
+      );
+      const files =
+        expectedScope.kind === 'workspace'
+          ? rawInventory.files.filter(
+              (file) =>
+                !projectRoots.some(
+                  (projectRoot) =>
+                    file === projectRoot || file.startsWith(`${projectRoot}${path.sep}`)
+                )
+            )
+          : rawInventory.files;
+      const inventory: ProjectFileInventory = {
+        ...rawInventory,
+        files,
+        eligibleFileCount:
+          rawInventory.eligibleFileCountExact && !rawInventory.truncated
+            ? files.length
+            : rawInventory.eligibleFileCount,
+      };
+      const selection = expectedScope.selection
+        ? {
+            strategy: 'component-language-round-robin-v1' as const,
+            semanticFileCount: Math.min(
+              inventory.files.length,
+              expectedScope.selection.semanticFileBudget
+            ),
+            semanticFileBudget: expectedScope.selection.semanticFileBudget,
+            deepFileCount: Math.min(inventory.files.length, expectedScope.selection.deepFileBudget),
+            deepFileBudget: expectedScope.selection.deepFileBudget,
+            sourceExtractionFileBudget: expectedScope.selection.sourceExtractionFileBudget,
+          }
+        : undefined;
+      const actualScope = await fingerprintScope({
+        kind: expectedScope.kind,
+        id: expectedScope.id,
+        root,
+        files: inventory.files,
+        fileLimit: expectedScope.fileLimit,
+        preserveReadErrors: input.preserveReadErrors,
+        eligibleFileCount: inventory.eligibleFileCount,
+        eligibleFileCountExact: inventory.eligibleFileCountExact,
+        inventoryStrategy: inventory.strategy,
+        ...(selection ? { selection } : {}),
+      });
+      if (hashCanonicalJson(actualScope) !== hashCanonicalJson(expectedScope)) {
+        add({
+          scope,
+          reason: actualScope.hash !== expectedScope.hash ? 'content-changed' : 'inventory-changed',
+          expectedHash: expectedScope.hash,
+          actualHash: actualScope.hash,
+        });
+      }
+    } catch (error) {
+      if (input.preserveReadErrors && isFilesystemReadDenied(error)) throw error;
+      add({ scope, reason: 'scan-failed' });
+    }
+  }
+  return result();
+}
+
+/** Compatibility predicate; diagnostic reads retain the same fingerprint checks. */
 export async function workspaceKnowledgeGraphInputsMatchLiveState(input: {
   workspacePath: string;
   projects: readonly KnowledgeGraphFingerprintProject[];
   expected: WorkspaceKnowledgeGraphInputFingerprint;
 }): Promise<boolean> {
-  if (workspaceKnowledgeGraphInputAggregate(input.expected.scopes).hash !== input.expected.hash) {
-    return false;
-  }
-  const workspacePath = path.resolve(input.workspacePath);
-  const projects = [...input.projects].sort((left, right) => left.id.localeCompare(right.id));
-  const projectRoots = projects.map((project) =>
-    resolveKnowledgeProjectRoot(workspacePath, project)
-  );
-  const projectById = new Map(projects.map((project) => [project.id, project] as const));
-
-  for (const expectedScope of input.expected.scopes) {
-    const project =
-      expectedScope.kind === 'project' ? projectById.get(expectedScope.id) : undefined;
-    if (expectedScope.kind === 'project' && !project) return false;
-    const root = project ? resolveKnowledgeProjectRoot(workspacePath, project) : workspacePath;
-
-    if (expectedScope.strategy === 'git-worktree-v2') {
-      const fastMatch = await persistedGitFingerprintMatches({
-        kind: expectedScope.kind,
-        id: expectedScope.id,
-        root,
-        fileLimit: expectedScope.fileLimit,
-        expectedHash: expectedScope.hash,
-        ...(expectedScope.kind === 'workspace' ? { excludedRoots: projectRoots } : {}),
-      });
-      if (fastMatch !== null) {
-        if (!fastMatch) return false;
-        continue;
-      }
-    }
-
-    const rawInventory = await projectFileInventory(
-      root,
-      expectedScope.fileLimit,
-      expectedScope.kind === 'workspace' ? projectRoots : []
-    );
-    const files =
-      expectedScope.kind === 'workspace'
-        ? rawInventory.files.filter(
-            (file) =>
-              !projectRoots.some(
-                (projectRoot) =>
-                  file === projectRoot || file.startsWith(`${projectRoot}${path.sep}`)
-              )
-          )
-        : rawInventory.files;
-    const inventory: ProjectFileInventory = {
-      ...rawInventory,
-      files,
-      eligibleFileCount:
-        rawInventory.eligibleFileCountExact && !rawInventory.truncated
-          ? files.length
-          : rawInventory.eligibleFileCount,
-    };
-    const selection = expectedScope.selection
-      ? {
-          strategy: 'component-language-round-robin-v1' as const,
-          semanticFileCount: Math.min(
-            inventory.files.length,
-            expectedScope.selection.semanticFileBudget
-          ),
-          semanticFileBudget: expectedScope.selection.semanticFileBudget,
-          deepFileCount: Math.min(inventory.files.length, expectedScope.selection.deepFileBudget),
-          deepFileBudget: expectedScope.selection.deepFileBudget,
-          sourceExtractionFileBudget: expectedScope.selection.sourceExtractionFileBudget,
-        }
-      : undefined;
-    const actualScope = await fingerprintScope({
-      kind: expectedScope.kind,
-      id: expectedScope.id,
-      root,
-      files: inventory.files,
-      fileLimit: expectedScope.fileLimit,
-      eligibleFileCount: inventory.eligibleFileCount,
-      eligibleFileCountExact: inventory.eligibleFileCountExact,
-      inventoryStrategy: inventory.strategy,
-      ...(selection ? { selection } : {}),
-    });
-    if (hashCanonicalJson(actualScope) !== hashCanonicalJson(expectedScope)) return false;
-  }
-  return true;
+  return (await inspectWorkspaceKnowledgeGraphInputs(input)).matches;
 }
 
 export function knowledgeEntityId(kind: WorkspaceKnowledgeEntityKind, key: string): string {

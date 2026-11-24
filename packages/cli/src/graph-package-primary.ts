@@ -9,9 +9,13 @@ import type { BuildWorkspaceKnowledgeGraphOptions } from './workspace-knowledge-
 import {
   computeWorkspaceKnowledgeGraphInputFingerprint,
   knowledgeEntityId,
+  isWorkspaceGraphManifest,
   workspaceKnowledgeGraphIncludesInput,
 } from './workspace-knowledge-graph.js';
-import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
+import type {
+  WorkspaceKnowledgeEntity,
+  WorkspaceKnowledgeGraph,
+} from './contracts/workspace-knowledge-graph-contract.js';
 import { WORKSPACE_KNOWLEDGE_GRAPH_SCHEMA_VERSION } from './contracts/workspace-knowledge-graph-contract.js';
 import { buildPreparedProjectPackageGraph } from './graph-package-project-build.js';
 import { renderCanonicalGraphAsWorkspaceKnowledgeGraph } from './graph-package-compatibility-renderer.js';
@@ -20,6 +24,43 @@ import { resolveWorkspaceProjectFilesystemPath } from './utils/workspace-project
 import { mergeWorkspaceKnowledgeRecords } from './graph-package-workspace-algorithms.js';
 import { recordGraphConsumerExecution } from './graph-consumer-execution.js';
 export { GRAPH_PACKAGE_COMPATIBILITY_RENDERER_VERSION } from './workspace-knowledge-graph-generation.js';
+
+function fileMetadataProjection(entities: readonly WorkspaceKnowledgeEntity[], prefix: string) {
+  const manifestsByDirectory = new Map<string, string[]>();
+  for (const entity of entities) {
+    const artifact = entity.attributes.artifact;
+    if (typeof artifact !== 'string' || !isWorkspaceGraphManifest(artifact)) continue;
+    const directory = path.posix.dirname(artifact);
+    const manifests = manifestsByDirectory.get(directory) ?? [];
+    const location = path.posix.join(prefix, artifact);
+    if (!manifests.includes(location)) manifests.push(location);
+    manifestsByDirectory.set(directory, manifests);
+  }
+
+  return (entity: WorkspaceKnowledgeEntity): WorkspaceKnowledgeEntity['attributes'] => {
+    const attributes = entity.attributes;
+    const artifact = attributes.artifact;
+    if (typeof artifact !== 'string') return attributes;
+    const location = path.posix.join(prefix, artifact);
+    let directory = path.posix.dirname(artifact);
+    while (directory !== '.' && !manifestsByDirectory.has(directory)) {
+      const parent = path.posix.dirname(directory);
+      if (parent === directory) break;
+      directory = parent;
+    }
+    const manifests = manifestsByDirectory.get(directory);
+    const basename = path.posix.basename(artifact);
+    const testFile =
+      /(?:\.test|\.spec|_test)\.[a-z0-9]+$/iu.test(basename) || /^test_.+\.py$/iu.test(basename);
+    return {
+      ...attributes,
+      artifact: location,
+      ...(typeof attributes.path === 'string' ? { path: location } : {}),
+      ...(entity.kind === 'file' && testFile ? { role: 'test' } : {}),
+      ...(manifests?.length ? { packageManifests: [...manifests].sort() } : {}),
+    };
+  };
+}
 
 /** One production producer. Errors never invoke the previous TypeScript composer. */
 export async function buildPackagePrimaryWorkspaceKnowledgeGraph(
@@ -129,20 +170,28 @@ export async function buildPackagePrimaryWorkspaceKnowledgeGraph(
     );
     const proofIds = new Map(graph.proofs.map((proof) => [proof.id, `${project.id}:${proof.id}`]));
     const relative = path.relative(workspacePath, project.absolutePath).split(path.sep).join('/');
-    const prefix =
-      relative === '..' || relative.startsWith('../') ? `external/${project.id}` : relative;
+    const prefix = relative === '..' || relative.startsWith('../') ? project.path : relative;
+    const scopedProjectEntity = isWorkspaceScope
+      ? undefined
+      : knowledgeEntityId('project', `project:${project.id}`);
+    graph.diagnostics = graph.diagnostics.map((diagnostic) => ({
+      ...diagnostic,
+      ...(scopedProjectEntity ? { entityIds: [scopedProjectEntity] } : {}),
+    }));
     graph.proofs = graph.proofs.map((proof) => ({
       ...proof,
       id: proofIds.get(proof.id)!,
       provider: `${project.id}:${proof.provider}`,
       artifact: path.posix.join(prefix, proof.artifact),
     }));
+    const projectFileMetadata = fileMetadataProjection(graph.entities, prefix);
     graph.entities = graph.entities
       .filter((entity) => entity.kind !== 'workspace' && entity.kind !== 'project')
       .map((entity) => {
         const { projectId: _scopeProjectId, ...body } = entity;
         return {
           ...body,
+          attributes: projectFileMetadata(entity),
           ...(!isWorkspaceScope ? { projectId: project.id } : {}),
           identity: {
             ...entity.identity,

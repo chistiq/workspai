@@ -28,6 +28,7 @@ export type AgentFrameworkVersionBaseline = {
   policy: 'latest-admitted';
   releaseChannel: AgentFrameworkReleaseChannel;
   frameworkVersion: string;
+  minimumPython?: string;
   packages: readonly AgentFrameworkPackageBaseline[];
   automaticUpgrade: false;
   admissionRequired: true;
@@ -41,7 +42,7 @@ export type AgentFrameworkVersionBaselineDocument = {
 
 const VERSION_PATTERN = /^\d+(?:\.\d+)*(?:[a-z0-9.-]*)$/i;
 
-function assertBaselineDocument(
+export function assertAgentFrameworkVersionBaselineDocument(
   value: unknown
 ): asserts value is AgentFrameworkVersionBaselineDocument {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -68,6 +69,10 @@ function assertBaselineDocument(
       baseline.policy !== 'latest-admitted' ||
       (baseline.releaseChannel !== 'stable' && baseline.releaseChannel !== 'preview') ||
       !VERSION_PATTERN.test(baseline.frameworkVersion) ||
+      (baseline.minimumPython !== undefined &&
+        (baseline.runtime !== 'python' ||
+          typeof baseline.minimumPython !== 'string' ||
+          !/^3\.\d+$/.test(baseline.minimumPython))) ||
       baseline.automaticUpgrade !== false ||
       baseline.admissionRequired !== true ||
       !Array.isArray(baseline.packages) ||
@@ -126,7 +131,7 @@ function assertBaselineDocument(
   }
 }
 
-assertBaselineDocument(versionBaselineDocument);
+assertAgentFrameworkVersionBaselineDocument(versionBaselineDocument);
 const validatedVersionBaselineDocument =
   versionBaselineDocument as AgentFrameworkVersionBaselineDocument;
 
@@ -184,7 +189,7 @@ export function packageVersion(
 }
 
 export function formatAgentFrameworkVersionPolicy(baseline: AgentFrameworkVersionBaseline): string {
-  return `${baseline.frameworkVersion} · Workspai verified ${baseline.releaseChannel} baseline`;
+  return `${baseline.frameworkVersion} · ${baseline.releaseChannel} upstream candidate · Workspai admission required`;
 }
 
 export function isStableRegistryVersion(version: string): boolean {

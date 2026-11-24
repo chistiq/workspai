@@ -1,7 +1,7 @@
 {
   "name": "workspai",
   "private": true,
-  "version": "0.79.1",
+  "version": "0.83.0",
   "description": "Workspai monorepo for Workspace Intelligence packages.",
   "author": "Chistiq",
   "license": "MIT",
@@ -27,6 +27,9 @@
     "postcss": {
       ".": "8.5.25",
       "nanoid": "3.3.18"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "11.0.8"
     }
   },
   "scripts": {
@@ -70,9 +73,9 @@
     "prepush:check": "corepack npm run check:cross-platform-lockfile && corepack npm --workspace workspai run contracts:prepush && corepack npm run check:brand && corepack npm run check:package-quality && corepack npm run check:package-boundaries && corepack npm run check:package-mirrors && corepack npm --workspace workspai run quality:push && corepack npm --workspace wspai run smoke"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "^4.1.11",
-    "@vitest/ui": "^4.1.11",
+    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/ui": "^4.1.12",
     "husky": "^9.1.7",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }
