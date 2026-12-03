@@ -152,9 +152,10 @@ describe('project workspace binding', () => {
     expect(first).toContain('--for-agent copilot');
     expect(first).toContain('--project "<verified source root>" --view route');
     expect(first).toContain('`execution.projectRoot.relativePath`');
-    expect(first).toContain("use each action's cwd explicitly");
-    expect(first).toContain('Include `--path` for a known relevant test file.');
-    expect(first).toContain('Reuse candidates and applicable test actions.');
+    expect(first).toContain("set the tool's working directory before running");
+    expect(first).toContain('Include `--path` for a known test or source file.');
+    expect(first).toContain('Reuse candidates and checks in `actions`.');
+    expect(first).toContain('Confirm the source belongs to the reported manifest.');
     expect(result.hostCoverage?.find((host) => host.id === 'copilot')).toMatchObject({
       discovery: 'native',
       status: 'ready',
@@ -1101,7 +1102,8 @@ describe('project workspace binding', () => {
     expect(context.agentRouting).toMatchObject({
       enforcement: 'required',
       mandatoryPreflight: {
-        command: 'workspai agent context --task "<user request>" --for-agent generic --project .',
+        command:
+          'workspai agent context --task "<user request>" --for-agent generic --project . --view route',
         successCondition: 'ready-or-disclosed-partial',
       },
       workspaceLocator: {

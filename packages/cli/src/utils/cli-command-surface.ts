@@ -110,6 +110,7 @@ export const NPM_ONLY_SCOPED_COMMANDS = [
   ['ai', 'update-embeddings'],
   ['agent', 'bootstrap'],
   ['agent', 'context'],
+  ['agent', 'handoff'],
   ['agent', 'framework'],
   ['agent', 'framework', 'list'],
   ['agent', 'framework', 'plan'],

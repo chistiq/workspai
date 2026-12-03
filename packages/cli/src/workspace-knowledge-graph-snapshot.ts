@@ -15,14 +15,21 @@ import type { WorkspaceGraphInputValidation } from './workspace-knowledge-graph.
 import { firstExistingWorkspaceArtifactPath } from './utils/artifact-path-compat.js';
 import { isFilesystemReadDenied } from './utils/filesystem-read-errors.js';
 
+type WorkspaceKnowledgeGraphSnapshot = {
+  model: WorkspaceModel;
+  graph: WorkspaceKnowledgeGraph;
+  modelPath: string;
+  graphPath: string;
+};
+
+type SnapshotReadOptions = {
+  includeInputDiagnostics?: boolean;
+  /** Expose a compatible, source-bound predecessor solely for incremental rebuilds. */
+  includeRefreshBase?: boolean;
+};
+
 export type WorkspaceKnowledgeGraphSnapshotResult =
-  | {
-      status: 'hit';
-      model: WorkspaceModel;
-      graph: WorkspaceKnowledgeGraph;
-      modelPath: string;
-      graphPath: string;
-    }
+  | ({ status: 'hit' } & WorkspaceKnowledgeGraphSnapshot)
   | {
       status: 'miss';
       reason:
@@ -39,7 +46,28 @@ export type WorkspaceKnowledgeGraphSnapshotResult =
         | 'provider-mismatch'
         | 'source-mismatch';
       inputValidation?: WorkspaceGraphInputValidation;
+      refreshBase?: WorkspaceKnowledgeGraphSnapshot;
     };
+
+/** Use the incremental path for input changes belonging wholly to the selected project. */
+export function isAgentTaskGraphRefreshEligible(
+  snapshot: WorkspaceKnowledgeGraphSnapshotResult,
+  project: string
+): boolean {
+  if (snapshot.status !== 'miss' || snapshot.reason !== 'live-input-mismatch') return false;
+  const validation = snapshot.inputValidation;
+  return (
+    validation !== undefined &&
+    validation.omittedFindings === 0 &&
+    validation.findings.length > 0 &&
+    validation.findings.every(
+      ({ scope, reason }) =>
+        scope.kind === 'project' &&
+        scope.id === project &&
+        (reason === 'content-changed' || reason === 'inventory-changed')
+    )
+  );
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -90,7 +118,7 @@ async function readJson(path: string): Promise<unknown> {
  */
 export async function readWorkspaceKnowledgeGraphSnapshot(
   workspacePath: string,
-  options: { includeInputDiagnostics?: boolean } = {}
+  options: SnapshotReadOptions = {}
 ): Promise<WorkspaceKnowledgeGraphSnapshotResult> {
   try {
     return await readSnapshot(workspacePath, options);
@@ -102,7 +130,7 @@ export async function readWorkspaceKnowledgeGraphSnapshot(
 
 async function readSnapshot(
   workspacePath: string,
-  options: { includeInputDiagnostics?: boolean }
+  options: SnapshotReadOptions
 ): Promise<WorkspaceKnowledgeGraphSnapshotResult> {
   const [modelPath, graphPath] = await Promise.all([
     firstExistingWorkspaceArtifactPath(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model, {
@@ -170,12 +198,14 @@ async function readSnapshot(
     return { status: 'miss', reason: 'input-scan-failed' };
   }
   if (!inputValidation.matches) {
+    const scanFailed = inputValidation.findings.some((finding) => finding.reason === 'scan-failed');
     return {
       status: 'miss',
-      reason: inputValidation.findings.some((finding) => finding.reason === 'scan-failed')
-        ? 'input-scan-failed'
-        : 'live-input-mismatch',
+      reason: scanFailed ? 'input-scan-failed' : 'live-input-mismatch',
       ...(options.includeInputDiagnostics ? { inputValidation } : {}),
+      ...(options.includeRefreshBase && !scanFailed
+        ? { refreshBase: { model: modelCandidate, graph: graphCandidate, modelPath, graphPath } }
+        : {}),
     };
   }
   return {

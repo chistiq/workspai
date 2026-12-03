@@ -1,0 +1,330 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { execa } from 'execa';
+import fs from 'fs-extra';
+import { open } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { runAgentHandoff } from '../agent-handoff.js';
+import { buildWorkspaceModel, writeWorkspaceModel } from '../workspace-model.js';
+import { readWorkspaceKnowledgeGraphSnapshot } from '../workspace-knowledge-graph-snapshot.js';
+import { syncProjectIntelligenceLens } from '../project-intelligence-lens.js';
+
+const fixtures: string[] = [];
+const task = 'When I go back to service selection, keep the brief. Verify in the browser.';
+const cli = path.resolve('dist/index.js');
+
+async function invokeHandoff(root: string, args: string[], input: string | Buffer) {
+  const eventFile = path.join(root, 'event.json');
+  await fs.writeFile(eventFile, input);
+  const descriptor = await open(eventFile, 'r');
+  try {
+    return await execa(process.execPath, [cli, 'agent', 'handoff', ...args], {
+      cwd: root,
+      stdin: descriptor.fd,
+    });
+  } finally {
+    await descriptor.close();
+  }
+}
+
+async function workspaceFixture() {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'workspai-agent-handoff-'));
+  fixtures.push(root);
+  const workspace = path.join(root, 'workspace');
+  const web = path.join(workspace, 'web');
+  const worker = path.join(workspace, 'worker');
+  await fs.outputFile(path.join(workspace, '.workspai-workspace'), 'lab\n');
+  await fs.outputJson(path.join(workspace, '.workspai/workspace.json'), {
+    workspace_name: 'lab',
+    profile: 'polyglot',
+  });
+  await fs.outputJson(path.join(workspace, '.workspai/workspace.contract.json'), {
+    schemaVersion: 1,
+    kind: 'rapidkit.workspace.contract',
+    workspace: { name: 'lab', profile: 'polyglot' },
+    projects: [
+      { slug: 'web', relativePath: 'web', runtime: 'node' },
+      { slug: 'worker', relativePath: 'worker', runtime: 'go' },
+    ].map((entry) => ({
+      ...entry,
+      relationship: 'managed',
+      modules: [],
+      ports: [],
+      contracts: { owns: [], apis: [], publishes: [], consumes: [], dependsOn: [], env: [] },
+    })),
+  });
+  for (const [directory, name, runtime] of [
+    [web, 'web', 'node'],
+    [worker, 'worker', 'go'],
+  ]) {
+    await fs.outputJson(path.join(directory, '.workspai/project.json'), {
+      schema_version: '1.0',
+      name,
+      runtime,
+    });
+  }
+  await fs.outputJson(path.join(web, 'package.json'), {
+    name: 'web',
+    scripts: {
+      lint: 'node record-check.cjs',
+      dev: 'next dev',
+    },
+  });
+  await fs.outputFile(
+    path.join(web, 'record-check.cjs'),
+    'require("node:fs").writeFileSync("executed-check.json", JSON.stringify({ cwd: process.cwd() }));\n'
+  );
+  await fs.outputFile(
+    path.join(web, 'src/request-form.tsx'),
+    'export function RequestForm({ brief }: { brief: string }) { return <form>{brief}</form>; }\n'
+  );
+  await fs.outputFile(path.join(worker, 'go.mod'), 'module example.net/serviceworker\n');
+  await fs.outputFile(path.join(worker, 'worker.go'), 'package worker\nfunc Worker() {}\n');
+  await syncProjectIntelligenceLens({
+    workspacePath: workspace,
+    projectPath: web,
+    projectName: 'web',
+    relationship: 'managed',
+    mode: 'managed',
+  });
+  return { root, workspace, web, worker };
+}
+
+afterEach(async () => {
+  await Promise.all(fixtures.splice(0).map((root) => fs.remove(root)));
+});
+
+describe('agent host handoff', () => {
+  it('keeps named checks and framework evidence in the route prepared for a selected project', async () => {
+    const { workspace, web, worker } = await workspaceFixture();
+    await fs.outputJson(path.join(web, 'package.json'), {
+      name: 'web',
+      packageManager: 'pnpm@10.0.0',
+      dependencies: { next: '16.0.0' },
+      scripts: { test: 'vitest run', 'audit:catalog': 'node catalog.cjs' },
+    });
+    await fs.outputFile(path.join(worker, 'Makefile'), 'audit-catalog:\n\tgo test ./...\n');
+    const result = await runAgentHandoff({
+      host: 'generic',
+      explicitProject: fs.realpathSync(web),
+      payload: {
+        cwd: workspace,
+        task: 'Update the form and run the audit:catalog check.',
+        path: 'src/request-form.tsx',
+      },
+    });
+    expect(result).toMatchObject({
+      status: 'prepared',
+      route: {
+        scope: { project: 'web' },
+        actions: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'lifecycle.review',
+            scope: 'project',
+            effect: 'read',
+            reason: 'requested-checks',
+            manifest: 'package.json',
+            stack: {
+              runtime: 'node',
+              ecosystem: 'npm',
+              packageManager: 'pnpm',
+              framework: { key: 'nextjs', confidence: 'high', source: 'manifest' },
+            },
+            validation: expect.objectContaining({
+              checks: [
+                expect.objectContaining({
+                  argvSequence: [{ executable: 'pnpm', args: ['run', 'audit:catalog'] }],
+                  cwd: '.',
+                  manifest: 'package.json',
+                  provenance: 'declared-script',
+                }),
+              ],
+              requestedChecks: [
+                { name: 'audit:catalog', status: 'found', manifest: 'package.json' },
+              ],
+            }),
+          }),
+        ]),
+      },
+    });
+    await expect(
+      runAgentHandoff({
+        host: 'generic',
+        explicitProject: fs.realpathSync(web),
+        payload: { cwd: workspace, task, path: '../worker/worker.go' },
+      })
+    ).resolves.toMatchObject({ status: 'skipped', reason: 'invalid-input' });
+  });
+
+  it('uses the trusted project selection across three launch roots without guessing from prompt text', async () => {
+    const { root, workspace, web } = await workspaceFixture();
+    const canonicalWeb = fs.realpathSync(web);
+    const sessionId = 'private-session-id';
+    const requestId = 'private-request-id';
+    for (const cwd of [root, workspace, web]) {
+      const { stdout } = await invokeHandoff(
+        root,
+        cwd === web ? [] : ['--project', web],
+        JSON.stringify({ cwd, task, sessionId, requestId })
+      );
+      const response = JSON.parse(stdout);
+      expect(response.status, JSON.stringify(response)).toBe('prepared');
+      expect(response).toMatchObject({
+        schemaVersion: 'workspai.agent-handoff.v1',
+        status: 'prepared',
+        projectRoot: canonicalWeb,
+        receipt: {
+          host: 'generic',
+          routeHash: response.route.integrity.payloadHash,
+          hostDelivery: 'not-observed',
+          firstToolCwd: 'not-observed',
+        },
+        route: {
+          scope: { project: 'web', workspace: 'lab', workspaceResolution: { source: 'parent' } },
+          actions: expect.arrayContaining([
+            expect.objectContaining({
+              id: 'lifecycle.review',
+              validation: {
+                checks: [expect.objectContaining({ command: 'npm run lint', cwd: '.' })],
+                behavior: expect.objectContaining({
+                  preview: expect.objectContaining({ command: 'npm run dev', cwd: '.' }),
+                }),
+              },
+            }),
+          ]),
+        },
+      });
+      expect(path.resolve(fs.realpathSync(cwd), response.rootFromSessionCwd)).toBe(canonicalWeb);
+      expect(stdout).not.toContain(task);
+      expect(stdout).not.toContain(sessionId);
+      expect(stdout).not.toContain(requestId);
+      if (cwd === root) {
+        const lint = response.route.actions.find(
+          (action: { id: string }) => action.id === 'lifecycle.review'
+        ).validation.checks[0];
+        const [step] = lint.argvSequence;
+        await execa(step.executable, step.args, {
+          cwd: path.resolve(response.projectRoot, lint.cwd),
+        });
+        const check = await fs.readJson(path.join(web, 'executed-check.json'));
+        expect(fs.realpathSync(check.cwd)).toBe(canonicalWeb);
+      }
+    }
+
+    await expect(
+      runAgentHandoff({
+        host: 'generic',
+        payload: { cwd: workspace, task, project: web },
+      })
+    ).resolves.toMatchObject({ status: 'project-selection-required', reason: 'workspace-root' });
+    await expect(
+      runAgentHandoff({
+        host: 'generic',
+        payload: { cwd: root, task: `Fix ${web}`, project: web },
+      })
+    ).resolves.toMatchObject({ status: 'skipped', reason: 'unmanaged-directory' });
+    const nested = path.join(web, 'another-repo');
+    await fs.ensureDir(path.join(nested, '.git'));
+    await expect(
+      runAgentHandoff({
+        host: 'generic',
+        payload: { cwd: nested, task },
+      })
+    ).resolves.toMatchObject({
+      status: 'project-selection-required',
+      reason: 'project-binding-unverified',
+    });
+  });
+
+  it('returns the scoped graph candidate without refreshing or writing host files', async () => {
+    const { workspace, web } = await workspaceFixture();
+    const model = await buildWorkspaceModel({ workspacePath: workspace, includeEvidence: true });
+    const modelFile = await writeWorkspaceModel(model, workspace);
+    const graphFile = path.join(workspace, '.workspai/reports/workspace-knowledge-graph.json');
+    const evidence = await Promise.all([fs.readFile(modelFile), fs.readFile(graphFile)]);
+    const snapshot = await readWorkspaceKnowledgeGraphSnapshot(workspace, {
+      includeInputDiagnostics: true,
+    });
+    expect(snapshot.status, snapshot.status === 'miss' ? snapshot.reason : '').toBe('hit');
+    const result = await runAgentHandoff({
+      host: 'generic',
+      payload: { cwd: path.join(web, 'src'), task: 'Inspect RequestForm and the brief field' },
+    });
+    expect(result).toMatchObject({
+      status: 'prepared',
+      rootFromSessionCwd: '..',
+      route: {
+        scope: { project: 'web' },
+        graph: { status: 'candidates' },
+        actions: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'source.inspect',
+            files: [expect.objectContaining({ path: 'src/request-form.tsx' })],
+          }),
+        ]),
+      },
+    });
+    await fs.appendFile(path.join(web, 'src/request-form.tsx'), '\nexport const later = true;\n');
+    await expect(
+      runAgentHandoff({
+        host: 'generic',
+        payload: { cwd: web, task: 'Verify RequestForm in the browser' },
+      })
+    ).resolves.toMatchObject({
+      status: 'prepared',
+      route: { graph: { status: 'unavailable' } },
+    });
+    expect(await Promise.all([fs.readFile(modelFile), fs.readFile(graphFile)])).toEqual(evidence);
+  });
+
+  it.each([
+    ['codex', 'UserPromptSubmit'],
+    ['claude', 'UserPromptSubmit'],
+    ['gemini', 'BeforeAgent'],
+  ] as const)('returns %s native context for the accepted event only', async (host, event) => {
+    const { web } = await workspaceFixture();
+    const payload = { cwd: web, prompt: task, hook_event_name: event };
+    const result = await runAgentHandoff({ host, payload });
+    const wire = JSON.stringify(result);
+    expect(result).toMatchObject({
+      hookSpecificOutput: {
+        ...(host !== 'gemini' ? { hookEventName: event } : {}),
+        additionalContext: expect.stringContaining('workspai.agent-task-route.v1'),
+      },
+    });
+    expect(wire).not.toContain(web.replaceAll('\\', '\\\\'));
+    expect(wire).not.toContain(task);
+    await expect(
+      runAgentHandoff({ host, payload: { ...payload, hook_event_name: 'PreToolUse' } })
+    ).resolves.toEqual({});
+  });
+
+  it('preserves Copilot model-facing prompt and uses the transformed event output shape', async () => {
+    const { web } = await workspaceFixture();
+    const transformedPrompt = 'Attached host instructions\n\n' + task;
+    const result = await runAgentHandoff({
+      host: 'copilot',
+      payload: { cwd: web, prompt: task, transformedPrompt },
+    });
+    expect(result).toEqual({
+      modifiedTransformedPrompt: expect.stringContaining(
+        `${transformedPrompt}\n\nWorkspai prepared`
+      ),
+    });
+    await expect(
+      runAgentHandoff({
+        host: 'copilot',
+        payload: { cwd: web, prompt: task },
+      })
+    ).resolves.toEqual({});
+  });
+
+  it('treats malformed, oversized and invalid UTF-8 input as a no-op on the native wire', async () => {
+    const { root } = await workspaceFixture();
+    for (const input of ['{', Buffer.from([0xc3, 0x28]), ' '.repeat(128 * 1024 + 1)]) {
+      const { stdout, exitCode } = await invokeHandoff(root, ['--for-agent', 'codex'], input);
+      expect(exitCode).toBe(0);
+      expect(JSON.parse(stdout)).toEqual({});
+    }
+  });
+});

@@ -3,6 +3,12 @@ import path from 'path';
 
 export type NodePackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
 
+export const bunMarkers = ['bun.lock', 'bun.lockb', 'bunfig.toml', '.bunfig.toml'] as const;
+
+export function hasBunMarkers(projectPath: string): boolean {
+  return bunMarkers.some((name) => fs.existsSync(path.join(projectPath, name)));
+}
+
 function declaredNodePackageManager(projectPath: string): NodePackageManager | null {
   try {
     const packageJson = JSON.parse(
@@ -19,10 +25,7 @@ function declaredNodePackageManager(projectPath: string): NodePackageManager | n
 export function detectNodePackageManager(projectPath: string): NodePackageManager {
   const declared = declaredNodePackageManager(projectPath);
   if (declared) return declared;
-  if (
-    fs.existsSync(path.join(projectPath, 'bun.lock')) ||
-    fs.existsSync(path.join(projectPath, 'bunfig.toml'))
-  ) {
+  if (hasBunMarkers(projectPath)) {
     return 'bun';
   }
   if (fs.existsSync(path.join(projectPath, 'pnpm-lock.yaml'))) {
@@ -39,6 +42,10 @@ export function detectNodePackageManager(projectPath: string): NodePackageManage
   }
 
   return 'npm';
+}
+
+export function detectNodeRuntime(projectPath: string): 'node' | 'bun' {
+  return detectNodePackageManager(projectPath) === 'bun' ? 'bun' : 'node';
 }
 
 export function formatNodeScriptCommand(

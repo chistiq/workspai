@@ -1,7 +1,15 @@
 import fs from 'fs';
 import path from 'path';
+import { parse, type ParseError } from 'jsonc-parser';
 
 import { detectNodePackageManager, type NodePackageManager } from './utils/node-package-manager.js';
+import {
+  boundaryOwnsDirectory,
+  findNodeWorkspaceOwner,
+  nodeWorkspaceBoundaries,
+  workspacePatternsFromPackageJson,
+  type WorkspaceBoundary,
+} from './utils/manifest-workspace-boundaries.js';
 import {
   argvPathFrom,
   getDefaultPythonCommand,
@@ -10,6 +18,7 @@ import {
   portablePathFrom,
   resolvePythonLifecycleInterpreter,
 } from './utils/platform-capabilities.js';
+import { hasProjectBoundaryMarker, isInsideProject } from './utils/scoped-project-path.js';
 
 export const POLYGLOT_LIFECYCLE_PLAN_SCHEMA_VERSION = 'polyglot-lifecycle-plan.v1' as const;
 
@@ -75,6 +84,7 @@ export type PolyglotLifecyclePlan = {
   polyglot: boolean;
   runtimes: string[];
   units: PolyglotRuntimeUnit[];
+  taskPathRequired?: true;
 };
 
 const SKIP_DIRECTORIES = new Set([
@@ -112,7 +122,10 @@ function goMainPackage(root: string): string | null {
     }
     for (const entry of entries) {
       if (entry.isDirectory()) {
-        if (!SKIP_DIRECTORIES.has(entry.name)) visit(path.join(directory, entry.name), depth + 1);
+        const child = path.join(directory, entry.name);
+        if (!SKIP_DIRECTORIES.has(entry.name) && !hasProjectBoundaryMarker(child)) {
+          visit(child, depth + 1);
+        }
         continue;
       }
       if (!entry.isFile() || !entry.name.endsWith('.go') || entry.name.endsWith('_test.go'))
@@ -158,7 +171,9 @@ function listManifests(root: string, maxDepth: number): string[] {
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
       const target = path.join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (!SKIP_DIRECTORIES.has(entry.name)) visit(target, depth + 1);
+        if (!SKIP_DIRECTORIES.has(entry.name) && !hasProjectBoundaryMarker(target)) {
+          visit(target, depth + 1);
+        }
         continue;
       }
       if (
@@ -188,6 +203,17 @@ function listManifests(root: string, maxDepth: number): string[] {
     }
   };
   visit(root, 0);
+  return manifests;
+}
+
+function listAncestorManifests(root: string, sourcePath: string): string[] {
+  const manifests: string[] = [];
+  let directory = fs.statSync(sourcePath).isDirectory() ? sourcePath : path.dirname(sourcePath);
+  while (isInsideProject(root, directory)) {
+    manifests.push(...listManifests(directory, 0));
+    if (path.relative(root, directory) === '') break;
+    directory = path.dirname(directory);
+  }
   return manifests;
 }
 
@@ -291,7 +317,7 @@ function isNestedTestFixtureManifest(projectRoot: string, manifest: string): boo
   return segments.length - testIndex > 2;
 }
 
-function hasNodeLifecycleEvidence(manifest: string): boolean {
+function hasNodeLifecycleEvidence(manifest: string, includeTaskScripts: boolean): boolean {
   if (path.basename(manifest) !== 'package.json') return true;
   try {
     const root = path.dirname(manifest);
@@ -311,6 +337,10 @@ function hasNodeLifecycleEvidence(manifest: string): boolean {
       ['preinstall', 'install', 'postinstall', 'prepare', 'init', 'test', 'build', 'start'].some(
         (name) => typeof scripts[name] === 'string'
       ) ||
+      (includeTaskScripts &&
+        Object.values(scripts).some(
+          (script) => typeof script === 'string' && script.trim() !== ''
+        )) ||
       ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'].some((name) =>
         fs.existsSync(path.join(root, name))
       ) ||
@@ -367,106 +397,10 @@ function isOwnedCmakeSubproject(projectRoot: string, manifest: string): boolean 
   return false;
 }
 
-type WorkspaceBoundary = {
-  root: string;
-  patterns: string[];
-  exclusions: string[];
-};
-
 function quotedArrayValues(contents: string, key: string): string[] {
   const match = contents.match(new RegExp(`^\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, 'm'));
   if (!match?.[1]) return [];
   return [...match[1].matchAll(/["']([^"']+)["']/g)].map((entry) => entry[1] ?? '');
-}
-
-function workspacePatternsFromPackageJson(manifest: string): string[] {
-  try {
-    const payload = JSON.parse(fs.readFileSync(manifest, 'utf8')) as {
-      workspaces?: unknown;
-    };
-    if (Array.isArray(payload.workspaces)) {
-      return payload.workspaces.filter((value): value is string => typeof value === 'string');
-    }
-    if (
-      payload.workspaces &&
-      typeof payload.workspaces === 'object' &&
-      !Array.isArray(payload.workspaces)
-    ) {
-      const packages = (payload.workspaces as { packages?: unknown }).packages;
-      return Array.isArray(packages)
-        ? packages.filter((value): value is string => typeof value === 'string')
-        : [];
-    }
-  } catch {
-    // A malformed package manifest cannot safely claim workspace ownership.
-  }
-  return [];
-}
-
-function workspacePatternsFromPnpm(manifest: string): string[] {
-  if (!fs.existsSync(manifest)) return [];
-  try {
-    const contents = fs.readFileSync(manifest, 'utf8');
-    const inline = contents.match(/^packages\s*:\s*\[([^\]]*)\]/m)?.[1];
-    if (inline !== undefined) {
-      return [...inline.matchAll(/["']([^"']+)["']/g)].map((entry) => entry[1] ?? '');
-    }
-    const packagesBlock = contents.match(/^packages\s*:\s*\n((?:^[ \t]+-.*\n?)*)/m)?.[1] ?? '';
-    return [...packagesBlock.matchAll(/^[ \t]+-[ \t]+["']?([^"'#\n]+?)["']?[ \t]*$/gm)].map(
-      (entry) => (entry[1] ?? '').trim()
-    );
-  } catch {
-    return [];
-  }
-}
-
-function globPatternMatches(value: string, pattern: string): boolean {
-  const normalized = pattern.replace(/^\.\//, '').replace(/\/$/, '');
-  let expression = '^';
-  for (let index = 0; index < normalized.length; index += 1) {
-    const character = normalized[index] ?? '';
-    if (character === '*' && normalized[index + 1] === '*') {
-      expression += '.*';
-      index += 1;
-    } else if (character === '*') {
-      expression += '[^/]*';
-    } else if (character === '?') {
-      expression += '[^/]';
-    } else {
-      expression += character.replace(/[|\\{}()[\]^$+?.]/g, '\\$&');
-    }
-  }
-  return new RegExp(`${expression}$`).test(value);
-}
-
-function boundaryOwnsDirectory(boundary: WorkspaceBoundary, directory: string): boolean {
-  const relative = portableRelative(boundary.root, directory);
-  if (relative === '.' || relative.startsWith('../')) return false;
-  const included = boundary.patterns.some(
-    (pattern) => !pattern.startsWith('!') && globPatternMatches(relative, pattern)
-  );
-  if (!included) return false;
-  return !boundary.exclusions.some((pattern) => globPatternMatches(relative, pattern));
-}
-
-function nodeWorkspaceBoundaries(manifests: string[]): WorkspaceBoundary[] {
-  return manifests
-    .filter((manifest) => path.basename(manifest) === 'package.json')
-    .map((manifest) => {
-      const root = path.dirname(manifest);
-      const declaredPatterns = [
-        ...workspacePatternsFromPackageJson(manifest),
-        ...workspacePatternsFromPnpm(path.join(root, 'pnpm-workspace.yaml')),
-      ];
-      return {
-        root,
-        patterns: declaredPatterns.filter((pattern) => !pattern.startsWith('!')),
-        exclusions: declaredPatterns
-          .filter((pattern) => pattern.startsWith('!'))
-          .map((pattern) => pattern.slice(1)),
-      };
-    })
-    .filter((boundary) => boundary.patterns.length > 0);
 }
 
 function cargoWorkspaceBoundaries(manifests: string[]): WorkspaceBoundary[] {
@@ -683,9 +617,9 @@ function pythonLifecycleStages(input: {
 }
 
 function nodeStages(
-  root: string,
   contents: string,
-  workspaceOwner?: WorkspaceBoundary
+  runner: NodePackageManager,
+  workspaceOwned: boolean
 ): PolyglotLifecycleStage[] {
   let scripts: Record<string, unknown> = {};
   try {
@@ -696,16 +630,34 @@ function nodeStages(
   } catch {
     // The install stage remains usable for a malformed scripts object.
   }
-  const runner = detectNodePackageManager(workspaceOwner?.root ?? root);
   const run = (name: string): string => `${runner} run ${name}`;
   return [
     // Workspace dependency installation belongs to the owning root. A targeted
     // member view must not recommend an independent install or lockfile.
-    ...(!workspaceOwner ? [stage('init', `${runner} install`)] : []),
+    ...(!workspaceOwned ? [stage('init', `${runner} install`)] : []),
     ...(typeof scripts.test === 'string' ? [stage('test', run('test'))] : []),
     ...(typeof scripts.build === 'string' ? [stage('build', run('build'))] : []),
     ...(typeof scripts.start === 'string' ? [stage('start', run('start'))] : []),
   ];
+}
+
+export function parseDenoLifecycleTasks(contents: string): Record<string, string> {
+  try {
+    const errors: ParseError[] = [];
+    const payload: { tasks?: unknown } | null = parse(contents, errors, {
+      allowTrailingComma: true,
+    });
+    if (errors.length || !payload || !Object.hasOwn(payload, 'tasks')) return {};
+    const { tasks } = payload;
+    if (!tasks || typeof tasks !== 'object' || Array.isArray(tasks)) return {};
+    return Object.fromEntries(
+      Object.entries(tasks).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string'
+      )
+    );
+  } catch {
+    return {};
+  }
 }
 
 function pythonTestCommand(
@@ -784,28 +736,16 @@ function manifestUnit(
   let runtime: PolyglotRuntimeUnit['runtime'];
   let ecosystem: PolyglotRuntimeUnit['ecosystem'];
   let stages: PolyglotLifecycleStage[];
+  let nodeRunner: NodePackageManager | undefined;
   if (name === 'package.json') {
-    const bunOwned =
-      fs.existsSync(path.join(root, 'bun.lock')) ||
-      fs.existsSync(path.join(root, 'bun.lockb')) ||
-      fs.existsSync(path.join(root, 'bunfig.toml')) ||
-      fs.existsSync(path.join(root, '.bunfig.toml'));
-    runtime = bunOwned ? 'bun' : 'node';
-    ecosystem = bunOwned ? 'bun' : 'npm';
-    stages = nodeStages(root, contents, nodeWorkspaceOwner);
+    nodeRunner = detectNodePackageManager(nodeWorkspaceOwner?.root ?? root);
+    runtime = nodeRunner === 'bun' ? 'bun' : 'node';
+    ecosystem = nodeRunner === 'bun' ? 'bun' : 'npm';
+    stages = nodeStages(contents, nodeRunner, nodeWorkspaceOwner !== undefined);
   } else if (name === 'deno.json' || name === 'deno.jsonc') {
     runtime = 'deno';
     ecosystem = 'deno';
-    let tasks: Record<string, unknown> = {};
-    try {
-      const payload = JSON.parse(contents) as { tasks?: unknown };
-      if (payload.tasks && typeof payload.tasks === 'object' && !Array.isArray(payload.tasks)) {
-        tasks = payload.tasks as Record<string, unknown>;
-      }
-    } catch {
-      // JSONC configuration remains a valid Deno boundary even when comments
-      // prevent conservative JSON parsing; only evidence-backed defaults emit.
-    }
+    const tasks = parseDenoLifecycleTasks(contents);
     stages = [
       ...(typeof tasks.test === 'string'
         ? [stage('test', 'deno task test')]
@@ -987,7 +927,7 @@ function manifestUnit(
     root: relativeRoot,
     manifest: relativeManifest,
     stages,
-    ...(nodeWorkspaceOwner
+    ...(nodeWorkspaceOwner && nodeRunner
       ? {
           workspaceOwner: {
             root: portableRelative(projectRoot, nodeWorkspaceOwner.root),
@@ -995,7 +935,7 @@ function manifestUnit(
               projectRoot,
               path.join(nodeWorkspaceOwner.root, 'package.json')
             ),
-            packageManager: detectNodePackageManager(nodeWorkspaceOwner.root),
+            packageManager: nodeRunner,
           },
         }
       : {}),
@@ -1004,10 +944,17 @@ function manifestUnit(
 
 export function buildPolyglotLifecyclePlan(
   projectPath: string,
-  options: { maxDepth?: number; includeExamples?: boolean; includeWorkspaceMembers?: boolean } = {}
+  options: {
+    maxDepth?: number;
+    includeExamples?: boolean;
+    includeWorkspaceMembers?: boolean;
+    taskContext?: { canonicalSourcePath?: string };
+  } = {}
 ): PolyglotLifecyclePlan {
   const projectRoot = path.resolve(projectPath);
-  const manifests = listManifests(projectRoot, Math.max(0, Math.min(options.maxDepth ?? 4, 12)));
+  const manifests = options.taskContext?.canonicalSourcePath
+    ? listAncestorManifests(projectRoot, options.taskContext.canonicalSourcePath)
+    : listManifests(projectRoot, Math.max(0, Math.min(options.maxDepth ?? 4, 12)));
   const nodeBoundaries = nodeWorkspaceBoundaries(manifests);
   const cargoBoundaries = cargoWorkspaceBoundaries(manifests);
   const units = manifests
@@ -1015,7 +962,7 @@ export function buildPolyglotLifecyclePlan(
     .filter((manifest) => !isNestedTestFixtureManifest(projectRoot, manifest))
     .filter((manifest) => !isNestedGradleSubproject(projectRoot, manifest))
     .filter((manifest) => !isOwnedCmakeSubproject(projectRoot, manifest))
-    .filter((manifest) => hasNodeLifecycleEvidence(manifest))
+    .filter((manifest) => hasNodeLifecycleEvidence(manifest, options.taskContext !== undefined))
     .filter(
       (manifest) =>
         options.includeWorkspaceMembers === true ||
@@ -1029,9 +976,7 @@ export function buildPolyglotLifecyclePlan(
     .map((manifest) => {
       const owner =
         path.basename(manifest) === 'package.json'
-          ? nodeBoundaries
-              .filter((boundary) => boundaryOwnsDirectory(boundary, path.dirname(manifest)))
-              .sort((left, right) => right.root.length - left.root.length)[0]
+          ? findNodeWorkspaceOwner(nodeBoundaries, path.dirname(manifest))
           : undefined;
       return manifestUnit(projectRoot, manifest, owner);
     })
@@ -1050,5 +995,10 @@ export function buildPolyglotLifecyclePlan(
     polyglot: runtimes.length > 1,
     runtimes,
     units,
+    ...(options.taskContext &&
+    !options.taskContext.canonicalSourcePath &&
+    (nodeBoundaries.length || cargoBoundaries.length)
+      ? { taskPathRequired: true }
+      : {}),
   };
 }

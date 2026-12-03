@@ -79,6 +79,7 @@ These nested Commander commands are implemented and orchestrated by Workspai CLI
 - `product plan`
 - `agent bootstrap`
 - `agent context`
+- `agent handoff`
 - `agent framework`
 - `agent framework list`
 - `agent framework plan`

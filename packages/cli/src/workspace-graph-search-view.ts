@@ -212,7 +212,11 @@ export function buildWorkspaceGraphSearchView(
     additionalProofs += entity.proofIds.length - (primary ? 1 : 0);
     const file = primary ? byArtifact.get(primary.artifact) : undefined;
     const manifests = entity.attributes.packageManifests ?? file?.attributes.packageManifests;
-    const terms = knowledgeSearchMatchTerms(entity, options.query);
+    const terms = knowledgeSearchMatchTerms(
+      entity,
+      options.query,
+      options.matchFileSymbols && options.projectId ? graph : undefined
+    );
     return {
       id: entity.id,
       kind: entity.kind,

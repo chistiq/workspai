@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.84.0] - Unreleased
+
+Prepared December 3, 2026.
+
+### Security
+
+- Update the transitive `cross-spawn` dependency to `7.1.2` to address
+  CVE-2026-137199.
+
+### Added
+
+- Add `agent handoff` for opt-in delivery of a scoped task route through
+  Codex, Claude Code, Gemini CLI and Copilot events, plus a native-neutral JSON
+  response for programmatic host adapters. Handoff receipts identify prepared
+  context and leave actual host delivery and execution unobserved.
+- Resolve requested package scripts, Make targets, and checks declared in
+  `workspai.checks.json` from the owning package. Report unresolved checks and
+  unsupported manifests with scoped recovery guidance.
+- Add opt-in incremental Graph refresh for a task whose validated snapshot is
+  stale only within its selected project, then verify the resulting snapshot.
+
+### Changed
+
+- Align Bun runner ownership in project discovery, Doctor, and lifecycle
+  planning, including declared workspace members. Include package framework
+  evidence and package-manager identity in scoped task routes.
+- Update the source-ready OpenRouter gateway pins to TypeScript `1.5.172`
+  and Python `1.3.239`.
+- Prepare five Agent Framework SDK and support-package updates across four
+  adapters for the admission matrix.
+- Route agents to scoped manifest-backed validation when a project has no
+  primary test stage. Include applicable UI observation and declared preview
+  candidates with host availability left unobserved.
+- Resolve known source paths against their verified ancestor manifests, including
+  deep package boundaries, and carry bounded Graph recovery into task routes.
+- Publish the same task-first read order in managed instructions and project
+  metadata while preserving standalone bootstrap and legacy entry manifests.
+- Select the lifecycle manifest, check and declared preview from fresh scoped
+  source candidates when their owners agree. Defer selection when candidates
+  point to competing owners.
+- Surface authored service smoke checks and preview commands through the same
+  task route. Include scoped Make targets, Deno tasks and Composer scripts.
+- Give workspace and project entry files distinct scope and working-directory
+  guidance. Link the workspace contract from the workspace entry.
+- Recommend a uniquely owned, manifest-declared preview for an explicit browser
+  check when source discovery returns no path.
+
+### Fixed
+
+- Restore published workspace artifacts by moving their prior revisions back
+  into place. Failed restores retain recovery copies and report the original
+  publishing error.
+- Recognize the React Router framework used by the Remix kit in project
+  discovery and agent task routes.
+- Keep ambiguous language names in natural-language Graph queries from silently
+  excluding valid source. Use a scoped, proof-backed file fallback for empty
+  lexical task results.
+
+- Index local names in flat JavaScript and TypeScript object destructuring to
+  improve Graph discovery from task descriptions. Filter incidental pronouns
+  from lexical ranking.
+- Keep direct source matches ahead of shared imports in compact task routes.
+  Prioritize shared calls when the source files match a common task term.
+- Match task descriptions against complementary definitions in the same
+  scoped file to surface source paths from multi-term requests.
+
 ## [0.83.0] - 2026-11-24
 
 Released November 24, 2026.

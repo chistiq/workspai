@@ -3,6 +3,12 @@ import path from 'path';
 import { isPythonVirtualEnvironmentDirectory } from './workspace-scan-policy.js';
 
 import { detectFrontendFrameworkFromProject } from './frontend-framework-contract.js';
+import { bunMarkers, detectNodeRuntime, hasBunMarkers } from './node-package-manager.js';
+import {
+  findNodeWorkspaceOwner,
+  nodeWorkspaceBoundaries,
+} from './manifest-workspace-boundaries.js';
+import { hasProjectBoundaryMarker } from './scoped-project-path.js';
 
 export type BackendConfidence = 'high' | 'medium' | 'low';
 export type BackendSupportTier = 'first-class' | 'extended' | 'observed';
@@ -695,12 +701,13 @@ function listNestedRuntimeFiles(dirPath: string, maxDepth: number): string[] {
     if (entry.isDirectory()) {
       if (
         NESTED_RUNTIME_DISCOVERY_IGNORED_DIRECTORIES.has(entry.name) ||
-        isPythonVirtualEnvironmentDirectory(entry.name)
+        isPythonVirtualEnvironmentDirectory(entry.name) ||
+        hasProjectBoundaryMarker(nextPath)
       ) {
         continue;
       }
       results.push(...listNestedRuntimeFiles(nextPath, maxDepth - 1));
-    } else {
+    } else if (entry.isFile()) {
       results.push(nextPath);
     }
   }
@@ -1131,6 +1138,41 @@ function detectElixirBackendFromProject(projectPath: string): BackendFrameworkDe
   return buildDetection('unknown', 'low', 'unknown');
 }
 
+const packageFrameworkDetectors: Partial<
+  Record<BackendRuntimeFamily, (root: string) => BackendFrameworkDetection>
+> = {
+  python: detectPythonBackendFromProject,
+  go: detectGoBackendFromProject,
+  java: detectJavaBackendFromProject,
+  kotlin: detectJavaBackendFromProject,
+  php: detectPhpBackendFromProject,
+  ruby: detectRubyBackendFromProject,
+  rust: detectRustBackendFromProject,
+  elixir: detectElixirBackendFromProject,
+};
+
+/** Reuse framework probes for a known package owner without selecting a new runtime. */
+export function detectPackageFramework(projectPath: string, runtime: BackendRuntimeFamily) {
+  let detection: BackendFrameworkDetection | undefined;
+  if (runtime === 'node' || runtime === 'bun') {
+    detection = detectNodeApplicationFromProject(projectPath);
+    if (detection.key === 'unknown') detection = detectNodeBackendFromProject(projectPath);
+    if (detection.key === 'node' || detection.key === 'unknown') {
+      detection = detectFrontendFrameworkFromProject(projectPath);
+    }
+  } else {
+    detection = packageFrameworkDetectors[runtime]?.(projectPath);
+  }
+  if (!detection || detection.key === 'unknown' || detection.key === detection.runtime) {
+    return undefined;
+  }
+  return {
+    key: detection.key,
+    confidence: detection.confidence,
+    source: detection.source,
+  };
+}
+
 export function detectRuntimeCandidatesFromProject(projectPath: string): BackendRuntimeFamily[] {
   const candidates: BackendRuntimeFamily[] = [];
 
@@ -1159,7 +1201,8 @@ export function detectRuntimeCandidatesFromProject(projectPath: string): Backend
   if (hasFileWithSuffix(projectPath, '.csproj') || hasFileWithSuffix(projectPath, '.sln')) {
     push('dotnet');
   }
-  if (fs.existsSync(path.join(projectPath, 'package.json'))) push('node');
+  const nodeRuntime = detectNodeRuntime(projectPath);
+  if (nodeRuntime === 'node' && fs.existsSync(path.join(projectPath, 'package.json'))) push('node');
   if (
     fs.existsSync(path.join(projectPath, 'Gemfile')) ||
     hasFileWithSuffix(projectPath, '.gemspec', 0)
@@ -1186,14 +1229,7 @@ export function detectRuntimeCandidatesFromProject(projectPath: string): Backend
   ) {
     push('deno');
   }
-  if (
-    fs.existsSync(path.join(projectPath, 'bun.lockb')) ||
-    fs.existsSync(path.join(projectPath, 'bun.lock')) ||
-    fs.existsSync(path.join(projectPath, 'bunfig.toml')) ||
-    fs.existsSync(path.join(projectPath, '.bunfig.toml'))
-  ) {
-    push('bun');
-  }
+  if (nodeRuntime === 'bun' || hasBunMarkers(projectPath)) push('bun');
   if (
     fs.existsSync(path.join(projectPath, 'CMakeLists.txt')) ||
     fs.existsSync(path.join(projectPath, 'meson.build')) ||
@@ -1247,13 +1283,21 @@ export function detectNestedRuntimeCandidatesFromProject(
   if (hasName('mix.exs')) push('elixir');
   if (hasName('composer.json')) push('php');
   if (hasSuffix('.csproj', '.sln')) push('dotnet');
-  if (hasName('package.json')) push('node');
+  const packageManifests = files.filter((file) => path.basename(file) === 'package.json');
+  const boundaries = nodeWorkspaceBoundaries(packageManifests);
+  const jsRuntimes = new Set(
+    packageManifests.map((manifest) => {
+      const directory = path.dirname(manifest);
+      return detectNodeRuntime(findNodeWorkspaceOwner(boundaries, directory)?.root ?? directory);
+    })
+  );
+  if (jsRuntimes.has('node')) push('node');
   if (hasName('Gemfile') || hasSuffix('.gemspec')) push('ruby');
   if (hasName('pyproject.toml', 'setup.py', 'requirements.txt', 'requirements.in')) push('python');
   if (hasName('deps.edn', 'project.clj')) push('clojure');
   if (hasName('build.sbt')) push('scala');
   if (hasName('deno.json', 'deno.jsonc')) push('deno');
-  if (hasName('bun.lockb', 'bun.lock', 'bunfig.toml', '.bunfig.toml')) push('bun');
+  if (jsRuntimes.has('bun') || hasName(...bunMarkers)) push('bun');
   if (
     hasName('CMakeLists.txt', 'meson.build') ||
     hasSuffix('.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx')
@@ -1423,7 +1467,7 @@ export function detectBackendFrameworkFromProject(
   // runtimes. Bun projects also carry package.json and Kotlin projects often
   // carry Gradle markers; resolving Node/Java first would erase the more
   // precise runtime contract.
-  if (runtimeCandidates.includes('bun')) {
+  if (runtimeCandidates.includes('bun') && detectNodeRuntime(projectPath) === 'bun') {
     return buildDetection('bun', 'high', 'marker');
   }
   if (runtimeCandidates.includes('deno')) {

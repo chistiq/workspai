@@ -436,6 +436,25 @@ describe('backend-framework-contract', () => {
     expect(detectNestedRuntimeCandidatesFromProject(monorepo)).toEqual(['node', 'bun']);
   });
 
+  it('uses the Bun workspace declaration for its members and omits separately managed projects', async () => {
+    const root = await createTempProject('bun-workspace-declared-manager');
+    await fs.outputJson(path.join(root, 'package.json'), {
+      name: 'workspace',
+      packageManager: 'bun@1.2.0',
+      workspaces: ['apps/*'],
+    });
+    await fs.outputJson(path.join(root, 'apps/site/package.json'), {
+      name: 'site',
+      scripts: { test: 'bun test' },
+    });
+    await fs.outputJson(path.join(root, 'apps/other/.workspai/project.json'), {
+      name: 'other',
+    });
+    await fs.outputFile(path.join(root, 'apps/other/go.mod'), 'module example.net/other');
+    expect(detectNestedRuntimeCandidatesFromProject(root)).toEqual(['bun']);
+    expect(detectBackendFrameworkFromProject(root)).toMatchObject({ runtime: 'bun' });
+  });
+
   it('pins unknown normalization and returns immutable public descriptors', () => {
     expect(normalizeBackendPlatformKey(undefined)).toBe('unknown');
     expect(normalizeBackendPlatformKey('  Vue.JS  ')).toBe('vue');

@@ -125,6 +125,16 @@
         "mode": { "const": "canonical-first" },
         "bootstrapCommand": { "type": "string", "minLength": 1 },
         "taskContextCommand": { "type": "string", "minLength": 1 },
+        "taskReadOrder": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "prefixItems": [
+            { "type": "string", "pattern": "^command:workspai agent context " },
+            { "const": "continuation:actions" },
+            { "const": "source:targeted-live-files" }
+          ]
+        },
         "verifyCommand": { "type": "string", "minLength": 1 },
         "requiredReadOrder": {
           "type": "array",

@@ -17,13 +17,36 @@
         "budget"
       ],
       "properties": {
-        "schemaVersion": { "const": "workspai.project-lifecycle-context.v1" },
-        "status": { "enum": ["ready", "no-lifecycle-units"] },
-        "project": { "const": "." },
-        "selection": { "$ref": "#/$defs/selection" },
-        "units": { "type": "array", "items": { "$ref": "#/$defs/unit" } },
-        "omittedUnits": { "const": 0 },
-        "budget": { "$ref": "#/$defs/usedBudget" }
+        "schemaVersion": {
+          "const": "workspai.project-lifecycle-context.v1"
+        },
+        "status": {
+          "enum": ["ready", "no-lifecycle-units"]
+        },
+        "project": {
+          "const": "."
+        },
+        "selection": {
+          "$ref": "#/$defs/selection"
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unit"
+          }
+        },
+        "validation": {
+          "$ref": "#/$defs/taskValidation"
+        },
+        "omittedUnits": {
+          "const": 0
+        },
+        "budget": {
+          "$ref": "#/$defs/usedBudget"
+        },
+        "finding": {
+          "$ref": "#/$defs/finding"
+        }
       }
     },
     {
@@ -31,35 +54,241 @@
       "additionalProperties": false,
       "required": ["schemaVersion", "status", "project", "selection", "message", "nextActions"],
       "properties": {
-        "schemaVersion": { "const": "workspai.project-lifecycle-context.v1" },
-        "status": { "enum": ["insufficient-budget", "path-not-mapped"] },
-        "project": { "const": "." },
-        "selection": { "$ref": "#/$defs/selection" },
-        "budget": { "$ref": "#/$defs/requiredBudget" },
-        "message": { "type": "string", "minLength": 1 },
+        "schemaVersion": {
+          "const": "workspai.project-lifecycle-context.v1"
+        },
+        "status": {
+          "enum": ["insufficient-budget", "path-not-mapped"]
+        },
+        "project": {
+          "const": "."
+        },
+        "selection": {
+          "$ref": "#/$defs/selection"
+        },
+        "budget": {
+          "$ref": "#/$defs/requiredBudget"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
         "nextActions": {
           "type": "array",
           "minItems": 1,
-          "items": { "type": "string", "minLength": 1 }
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "finding": {
+          "$ref": "#/$defs/finding"
         }
       },
       "allOf": [
         {
-          "if": { "properties": { "status": { "const": "insufficient-budget" } } },
-          "then": { "required": ["budget"] },
-          "else": { "not": { "required": ["budget"] } }
+          "if": {
+            "properties": {
+              "status": {
+                "const": "insufficient-budget"
+              }
+            }
+          },
+          "then": {
+            "required": ["budget"]
+          },
+          "else": {
+            "not": {
+              "required": ["budget"]
+            }
+          }
         }
       ]
     }
   ],
   "$defs": {
+    "taskValidation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["checks"],
+      "properties": {
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/$defs/validationCommand",
+            "properties": {
+              "effect": {
+                "const": "execute-project-check"
+              }
+            }
+          },
+          "maxItems": 3
+        },
+        "behavior": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "source", "hostAvailability"],
+          "properties": {
+            "kind": {
+              "const": "ui-observation"
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            },
+            "hostAvailability": {
+              "const": "not-observed"
+            },
+            "preview": {
+              "type": "object",
+              "$ref": "#/$defs/validationCommand",
+              "properties": {
+                "effect": {
+                  "const": "start-local-process"
+                }
+              }
+            }
+          }
+        },
+        "requestedChecks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/requestedCheck"
+          }
+        }
+      },
+      "anyOf": [
+        {
+          "properties": {
+            "checks": {
+              "type": "array",
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "properties": {
+            "behavior": true
+          },
+          "required": ["behavior"]
+        },
+        {
+          "required": ["requestedChecks"],
+          "properties": {
+            "requestedChecks": true
+          }
+        }
+      ]
+    },
+    "validationCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manifest", "cwd", "command", "preflight", "provenance", "effect"],
+      "properties": {
+        "manifest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preflight": {
+          "enum": ["executable-and-inputs", "executable"]
+        },
+        "provenance": {
+          "enum": ["manifest-derived", "declared-script", "declared-target", "declared-check"]
+        },
+        "effect": {
+          "enum": ["execute-project-check", "start-local-process"]
+        },
+        "kind": {
+          "enum": ["test", "lint", "typecheck", "check", "build"]
+        },
+        "argvSequence": {
+          "type": "array",
+          "$ref": "#/$defs/stage/properties/argvSequence",
+          "minItems": 1
+        },
+        "workspaceOwner": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["root", "manifest"],
+          "properties": {
+            "root": {
+              "type": "string",
+              "minLength": 1
+            },
+            "manifest": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "hookScripts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "effect": {
+                "const": "execute-project-check"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "kind": true
+            },
+            "required": ["kind"]
+          },
+          "else": {
+            "properties": {
+              "kind": false
+            }
+          }
+        }
+      ]
+    },
     "selection": {
       "type": "object",
       "additionalProperties": false,
       "required": ["path", "mode"],
       "properties": {
-        "path": { "type": ["string", "null"] },
-        "mode": { "enum": ["all-units", "closest-unit"] }
+        "path": {
+          "type": ["string", "null"]
+        },
+        "mode": {
+          "enum": ["all-units", "closest-unit"]
+        },
+        "requiresPath": {
+          "const": true
+        }
       }
     },
     "usedBudget": {
@@ -67,9 +296,18 @@
       "additionalProperties": false,
       "required": ["maxBytes", "usedBytes", "accounting"],
       "properties": {
-        "maxBytes": { "type": "integer", "minimum": 1024, "maximum": 65536 },
-        "usedBytes": { "type": "integer", "minimum": 1 },
-        "accounting": { "const": "utf8-json-with-newline" }
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65536
+        },
+        "usedBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "accounting": {
+          "const": "utf8-json-with-newline"
+        }
       }
     },
     "requiredBudget": {
@@ -77,9 +315,18 @@
       "additionalProperties": false,
       "required": ["maxBytes", "requiredBytes", "accounting"],
       "properties": {
-        "maxBytes": { "type": "integer", "minimum": 1024, "maximum": 65536 },
-        "requiredBytes": { "type": "integer", "minimum": 1 },
-        "accounting": { "const": "utf8-json-with-newline" }
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65536
+        },
+        "requiredBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "accounting": {
+          "const": "utf8-json-with-newline"
+        }
       }
     },
     "stage": {
@@ -87,24 +334,47 @@
       "additionalProperties": false,
       "required": ["stage", "command", "confidence", "preflight"],
       "properties": {
-        "stage": { "enum": ["init", "test", "build", "start"] },
-        "command": { "type": "string", "minLength": 1 },
+        "stage": {
+          "enum": ["init", "test", "build", "start"]
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
         "cwd": {
           "type": "string",
           "minLength": 1,
           "description": "Working directory relative to the canonical selected project root; source reads do not select this directory for terminal commands."
         },
-        "confidence": { "enum": ["high", "medium"] },
-        "preflight": { "enum": ["executable-and-inputs", "executable"] },
-        "focus": { "type": "string", "minLength": 1 },
-        "ownerManifest": { "type": "string", "minLength": 1 },
+        "confidence": {
+          "enum": ["high", "medium"]
+        },
+        "preflight": {
+          "enum": ["executable-and-inputs", "executable"]
+        },
+        "focus": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ownerManifest": {
+          "type": "string",
+          "minLength": 1
+        },
         "setup": {
           "type": "object",
           "additionalProperties": false,
           "required": ["executable", "args"],
           "properties": {
-            "executable": { "type": "string", "minLength": 1 },
-            "args": { "type": "array", "items": { "type": "string" } }
+            "executable": {
+              "type": "string",
+              "minLength": 1
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           }
         },
         "argvSequence": {
@@ -114,8 +384,16 @@
             "additionalProperties": false,
             "required": ["executable", "args"],
             "properties": {
-              "executable": { "type": "string", "minLength": 1 },
-              "args": { "type": "array", "items": { "type": "string" } }
+              "executable": {
+                "type": "string",
+                "minLength": 1
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             }
           }
         }
@@ -135,24 +413,216 @@
         "stages"
       ],
       "properties": {
-        "id": { "type": "string", "minLength": 1 },
-        "runtime": { "type": "string", "minLength": 1 },
-        "ecosystem": { "type": "string", "minLength": 1 },
-        "role": { "enum": ["production", "tooling", "test", "example"] },
-        "root": { "type": "string", "minLength": 1 },
-        "manifest": { "type": "string", "minLength": 1 },
-        "provenance": { "const": "manifest-derived" },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "runtime": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ecosystem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "enum": ["production", "tooling", "test", "example"]
+        },
+        "root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "manifest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "provenance": {
+          "const": "manifest-derived"
+        },
         "workspaceOwner": {
           "type": "object",
           "additionalProperties": false,
           "required": ["root", "manifest", "packageManager"],
           "properties": {
-            "root": { "type": "string", "minLength": 1 },
-            "manifest": { "type": "string", "minLength": 1 },
-            "packageManager": { "enum": ["npm", "pnpm", "yarn", "bun"] }
+            "root": {
+              "type": "string",
+              "minLength": 1
+            },
+            "manifest": {
+              "type": "string",
+              "minLength": 1
+            },
+            "packageManager": {
+              "enum": ["npm", "pnpm", "yarn", "bun"]
+            }
           }
         },
-        "stages": { "type": "array", "items": { "$ref": "#/$defs/stage" } }
+        "stages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stage"
+          }
+        },
+        "packageManager": {
+          "enum": ["npm", "pnpm", "yarn", "bun"]
+        },
+        "framework": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key", "confidence", "source"],
+          "properties": {
+            "key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "confidence": {
+              "enum": ["high", "medium", "low"]
+            },
+            "source": {
+              "enum": ["kit", "framework", "runtime", "manifest", "marker", "unknown"]
+            }
+          }
+        }
+      }
+    },
+    "finding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "manifest"],
+          "properties": {
+            "code": {
+              "const": "unsupported-manifest"
+            },
+            "manifest": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code"],
+          "properties": {
+            "code": {
+              "const": "no-supported-manifest"
+            }
+          }
+        }
+      ]
+    },
+    "requestedCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "status"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9:_-]{0,79}$"
+        },
+        "runner": {
+          "enum": ["package-script", "make"]
+        },
+        "status": {
+          "enum": [
+            "found",
+            "not-declared",
+            "ambiguous",
+            "path-required",
+            "invalid-declaration",
+            "missing-inputs"
+          ]
+        },
+        "manifest": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "checkCatalog": {
+      "title": "Repository-authored verification checks",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "checks"],
+      "properties": {
+        "schemaVersion": {
+          "const": "workspai.project-checks.v1"
+        },
+        "checks": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9:_-]{0,79}$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["executable", "args"],
+            "properties": {
+              "kind": {
+                "enum": ["test", "lint", "typecheck", "check", "build"]
+              },
+              "executable": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+              },
+              "args": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[^\\x00-\\x1f\\x7f]*$"
+                }
+              },
+              "inputs": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {
+                  "type": "string",
+                  "maxLength": 160,
+                  "pattern": "^(?:(?!\\.\\.?(?:/|$))[^/\\\\:\\x00-\\x1f\\x7f]+/)*(?!\\.\\.?(?:/|$))[^/\\\\:\\x00-\\x1f\\x7f]+$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "stack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime", "ecosystem"],
+      "properties": {
+        "runtime": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ecosystem": {
+          "type": "string",
+          "minLength": 1
+        },
+        "packageManager": {
+          "enum": ["npm", "pnpm", "yarn", "bun"]
+        },
+        "framework": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key", "confidence", "source"],
+          "properties": {
+            "key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "confidence": {
+              "enum": ["high", "medium", "low"]
+            },
+            "source": {
+              "enum": ["kit", "framework", "runtime", "manifest", "marker", "unknown"]
+            }
+          }
+        }
       }
     }
   }

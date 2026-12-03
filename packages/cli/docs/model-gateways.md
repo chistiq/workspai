@@ -25,8 +25,8 @@ classification, not a Workspai release gate.
 
 | Kit                             | Runtime         | Official Client SDK        | Reviewed   |
 | ------------------------------- | --------------- | -------------------------- | ---------- |
-| `gateway.openrouter.typescript` | Node.js `>=20`  | `@openrouter/sdk` `1.5.131` | 2026-11-23 |
-| `gateway.openrouter.python`     | Python `>=3.10` | `openrouter` `1.3.206`     | 2026-11-23 |
+| `gateway.openrouter.typescript` | Node.js `>=20`  | `@openrouter/sdk` `1.5.172` | 2026-12-03 |
+| `gateway.openrouter.python`     | Python `>=3.10` | `openrouter` `1.3.239`     | 2026-12-03 |
 
 Aliases: `openrouter.typescript`, `gateway.openrouter.ts`, `openrouter-typescript`,
 and the matching Python aliases. Bare `openrouter` is not an alias.
@@ -78,9 +78,9 @@ same commit before a Workspai release can present these kits as qualified.
 ## Intentionally unsupported languages
 
 The official Go SDK (`github.com/OpenRouterTeam/go-sdk`) was evaluated on
-2026-11-23. The upstream README classifies the current `0.x` line as beta and
+2026-12-03. The upstream README classifies the current `0.x` line as beta and
 warns that breaking changes may ship in minor releases. proxy.golang.org
-reported `v0.9.130`. Go is excluded from the stable Create surface until
+reported `v0.9.166`. Go is excluded from the stable Create surface until
 upstream classifies a release line as stable.
 
 The OpenRouter Agent SDK (`@openrouter/agent`) belongs to the agent-runtime

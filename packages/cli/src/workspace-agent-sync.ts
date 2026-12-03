@@ -898,9 +898,15 @@ function buildAgentsMarkdown(input: {
   context?: Awaited<ReturnType<typeof buildWorkspaceAgentContext>> | null;
 }): string {
   const lines = [
-    '# Workspai agent grounding',
+    '# Workspai workspace grounding',
     '',
-    'Cross-tool instructions for Copilot, Cursor, Claude Code, Codex, Grok, and other agents.',
+    'These instructions apply at the canonical workspace root.',
+    '',
+    '## Choose the task scope',
+    '',
+    '- For a single project, identify its registered source root, read its own agent entry, and follow its project task route. Run checks and previews from that project’s declared command directory.',
+    '- For workspace or cross-project work, read the contract and the affected project entries. Keep workspace commands at this root and source changes within the named project roots.',
+    `- \`./${WORKSPACE_SUPPLEMENTAL_ARTIFACTS.workspaceContract}\` defines project membership, registered paths, boundaries, and declared dependency edges. Read the relevant entries for scope, topology, or contract changes. Use \`workspai workspace contract verify --json\` here to check them.`,
     '',
     '## Read order (mandatory before workspace diagnosis)',
     '',
@@ -931,9 +937,12 @@ function buildAgentsMarkdown(input: {
     lines.push('');
   }
 
-  if (input.context?.safeCommands?.length) {
+  const workspaceCommands = input.context?.safeCommands?.filter(
+    ({ scope }) => scope === 'workspace'
+  );
+  if (workspaceCommands?.length) {
     lines.push('## Safe commands (prefer these)', '');
-    for (const command of input.context.safeCommands.slice(0, 10)) {
+    for (const command of workspaceCommands.slice(0, 10)) {
       lines.push(`- \`${command.display}\` — ${command.description}`);
     }
     lines.push('');
@@ -945,9 +954,9 @@ function buildAgentsMarkdown(input: {
     '- Treat `.workspai/reports/*` as the source of truth for health, gates, and release posture.',
     '- Prefer deterministic Workspai CLI commands over heuristic framework guesses.',
     '- Refresh missing or stale evidence before relying on its workspace claims; ordinary project work can continue with native evidence and explicit limitations.',
-    '- Keep project-scoped advice aligned with the active project named in the context pack.',
+    '- Routine local edits use native tools under the selected project’s instructions and policy.',
+    '- For a task without a clear project, establish the intended target from the request and registered membership before choosing a runtime or command.',
     `- ${AGENT_RESPONSE_GUIDANCE}`,
-    `- ${AGENT_ENTRY_GUIDANCE}`,
     '- Never claim that an active goal is satisfied until its CLI-owned verification lifecycle is `verified`.',
     ''
   );
@@ -988,6 +997,7 @@ function buildCopilotInstructions(): string {
     'Before answering workspace, release, or architecture questions:',
     '',
     '1. Read `AGENTS.md` (managed Workspai section).',
+    `   Use \`${WORKSPACE_SUPPLEMENTAL_ARTIFACTS.workspaceContract}\` for membership and declared project relationships; follow the selected project’s own entry for local work.`,
     `2. Read \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\` and only task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`.`,
     '3. Use bounded `workspace graph search` or MCP `searchWorkspaceGraph` before scanning the full repository.',
     '',

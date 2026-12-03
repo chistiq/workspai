@@ -95,6 +95,9 @@
               "type": "string",
               "minLength": 1
             },
+            "recovery": {
+              "$ref": "#/$defs/graphRecovery"
+            },
             "evidence": {
               "type": "object",
               "additionalProperties": false,
@@ -283,6 +286,102 @@
     }
   ],
   "$defs": {
+    "graphRecovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "fallback"],
+      "properties": {
+        "code": {
+          "enum": [
+            "permission-denied",
+            "missing-model",
+            "missing-graph",
+            "invalid-model",
+            "invalid-graph",
+            "missing-input-fingerprint",
+            "invalid-input-fingerprint",
+            "live-input-mismatch",
+            "input-scan-failed",
+            "stale-proof",
+            "provider-mismatch",
+            "source-mismatch"
+          ]
+        },
+        "fallback": {
+          "const": "inspect-live-source"
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["findings", "omittedFindings"],
+          "properties": {
+            "findings": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["scope", "reason"],
+                "properties": {
+                  "scope": {
+                    "enum": ["workspace", "selected-project", "other-project"]
+                  },
+                  "reason": {
+                    "enum": [
+                      "aggregate-mismatch",
+                      "membership-mismatch",
+                      "content-changed",
+                      "inventory-changed",
+                      "scan-failed"
+                    ]
+                  }
+                }
+              }
+            },
+            "omittedFindings": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "refresh": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scope", "when", "authorization", "effect", "executable", "args", "cwdBase"],
+          "properties": {
+            "scope": {
+              "const": "workspace"
+            },
+            "when": {
+              "const": "graph-required"
+            },
+            "authorization": {
+              "const": "required"
+            },
+            "effect": {
+              "const": "write-workspace-metadata"
+            },
+            "executable": {
+              "const": "workspai"
+            },
+            "args": {
+              "const": [
+                "workspace",
+                "intelligence",
+                "run",
+                "--for-agent",
+                "generic",
+                "--strict",
+                "--json"
+              ]
+            },
+            "cwdBase": {
+              "const": "canonical-workspace-root"
+            }
+          }
+        }
+      }
+    },
     "inspect": {
       "type": "object",
       "additionalProperties": false,
@@ -537,6 +636,12 @@
         "focus": {
           "type": "string",
           "minLength": 1
+        },
+        "validation": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/taskValidation"
+        },
+        "stack": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/stack"
         }
       }
     },
@@ -618,11 +723,20 @@
           "const": "after-source-change"
         },
         "reason": {
-          "const": "no-suggested-test"
+          "enum": ["no-suggested-test", "requested-checks"]
         },
         "manifest": {
           "type": "string",
           "minLength": 1
+        },
+        "validation": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/taskValidation"
+        },
+        "finding": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/finding"
+        },
+        "stack": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/stack"
         }
       }
     }

@@ -30,6 +30,7 @@ import {
   type BackendRuntimeFamily,
 } from './utils/backend-framework-contract.js';
 import { detectFrontendFrameworkFromProject } from './utils/frontend-framework-contract.js';
+import { detectNodeRuntime } from './utils/node-package-manager.js';
 import {
   assessFrontendSourceTree,
   buildFrontendDoctorProbes,
@@ -4127,8 +4128,6 @@ async function checkProjectUnnormalized(
   const projectCljPath = path.join(projectPath, 'project.clj');
   const denoJsonPath = path.join(projectPath, 'deno.json');
   const denoJsoncPath = path.join(projectPath, 'deno.jsonc');
-  const bunLockbPath = path.join(projectPath, 'bun.lockb');
-  const bunLockPath = path.join(projectPath, 'bun.lock');
   const composerJsonPath = path.join(projectPath, 'composer.json');
   const gemfilePath = path.join(projectPath, 'Gemfile');
 
@@ -4146,12 +4145,7 @@ async function checkProjectUnnormalized(
   const isDenoProject =
     (await fsExtra.pathExists(denoJsonPath)) || (await fsExtra.pathExists(denoJsoncPath));
 
-  const isBunProject =
-    isNodeProject &&
-    ((await fsExtra.pathExists(bunLockbPath)) ||
-      (await fsExtra.pathExists(bunLockPath)) ||
-      (typeof (projectJsonData?.packageManager as string | undefined) === 'string' &&
-        (projectJsonData?.packageManager as string).toLowerCase().startsWith('bun@')));
+  const isBunProject = isNodeProject && detectNodeRuntime(projectPath) === 'bun';
 
   const rootEntries = await fsExtra.readdir(projectPath).catch(() => [] as string[]);
   const hasRootDotnetManifest = rootEntries.some(
@@ -5096,7 +5090,7 @@ async function detectProjectRuntimeFamilies(projectPath: string): Promise<Projec
   };
 
   const packageJson = await exists('package.json');
-  add('bun', packageJson && ((await exists('bun.lock')) || (await exists('bun.lockb'))));
+  add('bun', packageJson && detectNodeRuntime(projectPath) === 'bun');
   add('deno', (await exists('deno.json')) || (await exists('deno.jsonc')));
   add('node', packageJson && !families.includes('bun'));
   add('python', (await exists('pyproject.toml')) || (await exists('requirements.txt')));

@@ -66,6 +66,41 @@ describe('polyglot lifecycle plan', () => {
     await Promise.all(tempDirs.splice(0).map((directory) => fs.remove(directory)));
   });
 
+  it.each(['deno.json', 'deno.jsonc'])(
+    'uses declared Deno tasks in %s with JSONC',
+    async (manifest) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-deno-lifecycle-'));
+      tempDirs.push(root);
+      await fs.outputFile(
+        path.join(root, manifest),
+        '{\n// Tests need custom Deno flags.\n"tasks": {"test": "deno test --allow-read", "build": "deno bundle main.ts", "dev": "deno run main.ts",},\n}\n'
+      );
+      await fs.outputFile(path.join(root, 'main.ts'), 'export const version = 1;\n');
+
+      const stages = [
+        expect.objectContaining({ stage: 'test', command: 'deno task test' }),
+        expect.objectContaining({ stage: 'build', command: 'deno task build' }),
+        expect.objectContaining({ stage: 'start', command: 'deno task dev' }),
+      ];
+      expect(buildPolyglotLifecyclePlan(root).units).toMatchObject([{ manifest, stages }]);
+      expect(
+        buildProjectLifecycleContext(root, { path: 'main.ts', requireExistingPath: true })
+      ).toMatchObject({ status: 'ready', units: [{ manifest, stages }] });
+    }
+  );
+
+  it.each(['{"tasks":{"test":"partial"},', '{"__proto__":{"tasks":{"test":"inherited"}}}'])(
+    'does not promote undeclared Deno tasks from invalid or inherited content (%s)',
+    async (contents) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-deno-lifecycle-'));
+      tempDirs.push(root);
+      await fs.outputFile(path.join(root, 'deno.jsonc'), contents);
+      expect(buildPolyglotLifecyclePlan(root).units).toMatchObject([
+        { stages: [expect.objectContaining({ stage: 'test', command: 'deno test' })] },
+      ]);
+    }
+  );
+
   it('models a root CMake C++ lifecycle and ignores vendored native builds', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-native-lifecycle-'));
     tempDirs.push(root);

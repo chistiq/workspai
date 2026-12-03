@@ -27,6 +27,7 @@ import {
 import { hashCanonicalJson } from './workspace-model-hash.js';
 import { readAgentEntryArtifact, type AgentEntryArtifact } from './utils/agent-entry-artifact.js';
 import { isFilesystemReadDenied } from './utils/filesystem-read-errors.js';
+import { PROJECT_TASK_CONTEXT_COMMAND, PROJECT_TASK_READ_ORDER } from './agent-output-guidance.js';
 
 export const PROJECT_AGENT_ENTRY_SCHEMA_VERSION =
   WORKSPACE_SUPPLEMENTAL_ARTIFACT_CONTRACTS.projectAgentEntry.schemaVersion;
@@ -107,6 +108,7 @@ export interface ProjectAgentEntryManifest {
     mode: 'canonical-first';
     bootstrapCommand: string;
     taskContextCommand?: string;
+    taskReadOrder?: string[];
     verifyCommand: string;
     requiredReadOrder: string[];
     sourcePolicy: {
@@ -309,8 +311,8 @@ export function buildProjectAgentEntryManifest(input: {
     protocol: {
       mode: 'canonical-first',
       bootstrapCommand: 'workspai agent bootstrap --for-agent generic --strict --json',
-      taskContextCommand:
-        'workspai agent context --task "<user request>" --for-agent generic --project . --view route',
+      taskContextCommand: PROJECT_TASK_CONTEXT_COMMAND,
+      taskReadOrder: [...PROJECT_TASK_READ_ORDER],
       verifyCommand: 'workspai project agent-entry verify --for-agent all --strict --json',
       requiredReadOrder: [
         PROJECT_AGENT_ENTRY_RELATIVE_PATH,

@@ -93,6 +93,10 @@
     ],
     [
       "agent",
+      "handoff"
+    ],
+    [
+      "agent",
       "framework"
     ],
     [
@@ -339,7 +343,7 @@
     },
     {
       "invocation": "agent context",
-      "summary": "Prepare one read-only, byte-bounded packet for a user task. Use --view route for scoped next actions derived from project binding, Graph, and lifecycle evidence.",
+      "summary": "Prepare one byte-bounded packet for a user task. The default is read-only. Use --view route for scoped next actions. When stale inputs are isolated to the selected project, --refresh-if-stale permits publishing the canonical workspace Model, Graph, and their project references.",
       "canonicalArgv": [
         "agent",
         "context",
@@ -350,7 +354,7 @@
         "defaultFormat": "human-or-json",
         "modes": [
           {
-            "selector": "--task <request> [--project <path>] [--path <relative-path>] [--workspace <path> | --workspace-default] [--view full|route]",
+            "selector": "--task <request> [--project <path>] [--path <relative-path>] [--workspace <path> | --workspace-default] [--refresh-if-stale] [--view full|route]",
             "format": "json",
             "mediaType": "application/json"
           }
@@ -405,6 +409,29 @@
         "framework",
         "plan"
       ]
+    },
+    {
+      "invocation": "agent handoff",
+      "summary": "Read one trusted host event from stdin and prepare a bounded project task route using a verified Workspai binding. Native output follows the selected host format. This command installs no hooks and does not execute the suggested actions.",
+      "canonicalArgv": [
+        "agent",
+        "handoff"
+      ],
+      "output": {
+        "defaultFormat": "json",
+        "modes": [
+          {
+            "selector": "[--for-agent generic|codex|claude|gemini|copilot] [--project <path>]",
+            "format": "json",
+            "mediaType": "application/json"
+          }
+        ]
+      },
+      "exitSemantics": {
+        "default": "Emit a host-shaped response or a structured generic outcome, including no-op outcomes.",
+        "strict": "No strict mode. A withheld or unusable route does not deny host execution.",
+        "failure": "Unrecognized CLI arguments or host identifiers fail."
+      }
     },
     {
       "invocation": "ai",
@@ -1094,7 +1121,7 @@
         "defaultFormat": "human-or-json",
         "modes": [
           {
-            "selector": "--json [--project <path>] [--path <relative-path>] [--max-bytes <bytes>] [--strict]",
+            "selector": "--json [--project <path>] [--path <relative-path>] [--check <name>] [--max-bytes <bytes>] [--strict]",
             "format": "json",
             "mediaType": "application/json"
           }

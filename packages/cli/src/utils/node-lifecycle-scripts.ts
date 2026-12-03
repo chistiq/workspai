@@ -109,15 +109,20 @@ export function resolveNodeLifecycleScript(
   command: NodeLifecycleCommand,
   options?: { framework?: string }
 ): NodeLifecycleScriptResolution | null {
-  const scripts = readPackageScripts(projectPath);
-  const scriptNames = new Set(Object.keys(scripts));
+  return resolveDeclaredNodeLifecycleScript(readPackageScripts(projectPath), command, options);
+}
 
-  if (scriptNames.has(command)) {
+export function resolveDeclaredNodeLifecycleScript(
+  scripts: Readonly<Record<string, string>>,
+  command: NodeLifecycleCommand,
+  options?: { framework?: string }
+): NodeLifecycleScriptResolution | null {
+  if (Object.hasOwn(scripts, command)) {
     return { scriptName: command, source: 'package.json' };
   }
 
   for (const candidate of collectScriptCandidates(command, options?.framework)) {
-    if (scriptNames.has(candidate)) {
+    if (Object.hasOwn(scripts, candidate)) {
       return {
         scriptName: candidate,
         source:

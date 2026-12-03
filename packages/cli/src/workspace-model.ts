@@ -2016,7 +2016,11 @@ async function inferModelDependencyGraph(
 export async function writeWorkspaceModel(
   model: WorkspaceModel,
   workspacePath: string,
-  options: { refreshKnowledgeGraph?: boolean } = {}
+  options: {
+    refreshKnowledgeGraph?: boolean;
+    beforePublish?: (graph: WorkspaceKnowledgeGraph) => Promise<void>;
+    removeLegacyProjectGraphs?: boolean;
+  } = {}
 ): Promise<string> {
   const contract = model.contracts.exists ? await loadWorkspaceContractSafely(workspacePath) : null;
   const { buildWorkspaceKnowledgeGraph } = await import('./workspace-knowledge-graph.js');
@@ -2085,6 +2089,7 @@ export async function writeWorkspaceModel(
       payload: buildProjectKnowledgeGraphReference(knowledgeGraph, project.name),
     });
   }
+  const { beforePublish } = options;
   const publishedPaths = await writeWorkspaceArtifactJsonSetAcrossRoots(
     workspacePath,
     WORKSPACE_MODEL_REPORT_PATH,
@@ -2100,9 +2105,10 @@ export async function writeWorkspaceModel(
         payload: persistedModel,
       },
       ...projectGraphArtifacts,
-    ]
+    ],
+    beforePublish ? () => beforePublish(knowledgeGraph) : undefined
   );
-  for (const artifact of projectGraphArtifacts) {
+  for (const artifact of options.removeLegacyProjectGraphs === false ? [] : projectGraphArtifacts) {
     const legacyPath = path.join(
       artifact.rootPath,
       WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph

@@ -1431,6 +1431,55 @@ describe('workspace knowledge graph', () => {
     expect(call?.proofIds.length).toBeGreaterThan(0);
   });
 
+  it('indexes flat destructured local names as source discovery evidence', async () => {
+    const root = await fixture();
+    const artifact = 'api/src/copy.tsx';
+    const localizedName = '\u0632\u0628\u0627\u0646';
+    await fsExtra.outputFile(
+      path.join(root, artifact),
+      [
+        'const example = `',
+        '  const { templateLiteral } = source;',
+        '`;',
+        '/*',
+        '  const { commentedOut } = source;',
+        '*/',
+        'const exampleWithContinuation = "\\',
+        '  const { stringLiteral } = source;";',
+        'const { defaultValue = "one, commaSeparatedText, two" } = copy;',
+        'const {',
+        `  language: ${localizedName},`,
+        '  flags,',
+        '  ...metadata,',
+        '} = copy;',
+        'flags();',
+      ].join('\n')
+    );
+    const graph = await buildWorkspaceKnowledgeGraph({
+      workspacePath: root,
+      workspace: { name: 'platform' },
+      projects: [{ id: 'api', path: 'api', runtime: 'node' }],
+      projectTopology: topology(),
+      now: NOW,
+      source: modelSource(),
+    });
+    const localBindings = graph.entities.filter(
+      (entity) => entity.attributes.symbolKind === 'destructured-binding'
+    );
+    expect(localBindings.map((entity) => entity.label).sort()).toEqual([
+      'flags',
+      'metadata',
+      localizedName,
+    ]);
+    const proofs = new Map(graph.proofs.map((proof) => [proof.id, proof]));
+    for (const binding of localBindings) {
+      expect(proofs.get(binding.proofIds[0])).toMatchObject({ artifact, line: 10 });
+      expect(graph.relations.some(({ to, kind }) => to === binding.id && kind === 'calls')).toBe(
+        false
+      );
+    }
+  });
+
   it('records ambiguous call findings separately for each owning project', async () => {
     const root = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'workspai-scoped-binding-'));
     tempDirs.push(root);

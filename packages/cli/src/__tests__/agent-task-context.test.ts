@@ -13,6 +13,7 @@ import { agentTaskContextByteBudget, buildAgentTaskContext } from '../agent-task
 import * as projectAgentEntry from '../project-agent-entry.js';
 import * as graphSnapshot from '../workspace-knowledge-graph-snapshot.js';
 import * as graphView from '../workspace-graph-search-view.js';
+import * as knowledgeGraph from '../workspace-knowledge-graph.js';
 import { syncProjectIntelligenceLens } from '../project-intelligence-lens.js';
 import { writeProjectWorkspaceLink } from '../project-workspace-link.js';
 import { buildWorkspaceModel, writeWorkspaceModel } from '../workspace-model.js';
@@ -32,6 +33,7 @@ import {
 import { hashCanonicalJson } from '../workspace-model-hash.js';
 import { buildPolyglotLifecyclePlan } from '../polyglot-lifecycle-plan.js';
 import { buildAgentBootstrapView } from '../agent-bootstrap-view.js';
+import * as workspaceArtifacts from '../utils/artifact-path-compat.js';
 
 let projectPath: string | undefined;
 
@@ -146,6 +148,21 @@ async function managedProject(
   );
   await syncProjectIntelligenceLens(lens);
   return { workspacePath, sourcePath, homeDir };
+}
+
+async function readCanonicalGraphArtifacts(workspacePath: string) {
+  return Promise.all(
+    [WORKSPACE_INTELLIGENCE_ARTIFACTS.model, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph].map(
+      async (relativePath) => {
+        const artifact = path.join(workspacePath, relativePath);
+        const [contents, stats] = await Promise.all([
+          readFile(artifact, 'utf8'),
+          fsp.stat(artifact),
+        ]);
+        return { contents, mtimeMs: stats.mtimeMs };
+      }
+    )
+  );
 }
 
 describe('agent task context', () => {
@@ -1024,8 +1041,505 @@ describe('agent task context', () => {
     });
   });
 
+  it('routes declared lint, build and UI observation even when there is no test script', async () => {
+    projectPath = await mkdtemp(path.join(tmpdir(), 'workspai-task-validation-'));
+    await fsExtra.outputJson(path.join(projectPath, 'package.json'), {
+      name: 'review-ui',
+      scripts: {
+        lint: 'eslint .',
+        typecheck: 'tsc --noEmit',
+        build: 'vite build',
+        prebuild: 'npm run check:content',
+        'check:content': 'node check-content.js',
+        dev: 'vite',
+      },
+    });
+    const target = 'src/View.tsx';
+    await fsExtra.outputFile(path.join(projectPath, target), 'export const View = () => null;');
+    const request = { projectPath, task: 'Improve keyboard navigation', path: target };
+    const route = await buildAgentTaskContext({ ...request, view: 'route' });
+    expect(route).toMatchObject({
+      status: 'partial',
+      host: { availability: 'not-observed', permission: 'not-observed', execution: 'not-observed' },
+      actions: [
+        { id: 'source.inspect', files: [{ path: target }] },
+        {
+          id: 'lifecycle.review',
+          reason: 'no-suggested-test',
+          validation: {
+            checks: [
+              {
+                kind: 'lint',
+                manifest: 'package.json',
+                cwd: '.',
+                effect: 'execute-project-check',
+                provenance: 'declared-script',
+                argvSequence: [{ executable: 'npm', args: ['run', 'lint'] }],
+              },
+              { kind: 'typecheck', command: 'npm run typecheck' },
+              { kind: 'build', command: 'npm run build', hookScripts: ['prebuild'] },
+            ],
+            behavior: {
+              kind: 'ui-observation',
+              source: target,
+              hostAvailability: 'not-observed',
+              preview: {
+                effect: 'start-local-process',
+                cwd: '.',
+                argvSequence: [{ executable: 'npm', args: ['run', 'dev'] }],
+              },
+            },
+          },
+        },
+        { id: 'graph.access' },
+      ],
+    });
+    const wire = JSON.stringify(route);
+    expect(wire).not.toContain('check-content.js');
+    expect(wire).not.toContain('Improve keyboard navigation');
+    expect(wire).not.toContain('check:content');
+
+    const plan = await execa(
+      process.execPath,
+      [
+        path.resolve('dist/index.js'),
+        'project',
+        'lifecycle',
+        'plan',
+        '--path',
+        target,
+        '--strict',
+        '--json',
+      ],
+      { cwd: projectPath }
+    );
+    if (!('actions' in route)) throw new Error('Expected a task route');
+    const check = route.actions.find((action) => action.id === 'lifecycle.review');
+    expect(JSON.parse(plan.stdout).validation).toEqual(check?.validation);
+  });
+
+  it('treats navigation verbs as prose while retaining explicit Go source filters', async () => {
+    const target = 'components/request-flow.tsx';
+    const { workspacePath, sourcePath } = await managedProject('linked', false, async (root) => {
+      await fsExtra.outputFile(
+        path.join(root, target),
+        [
+          'export function RequestFlow() {',
+          '  const service = "store";',
+          '  const brief = "A description";',
+          '  function back() { return service; }',
+          '  return <section>{back()}{brief}</section>;',
+          '}',
+        ].join('\n')
+      );
+      await fsExtra.outputFile(
+        path.join(root, 'components/home-request-starter.tsx'),
+        'export function HomeRequestStarter() { return "example"; }\n'
+      );
+      await fsExtra.outputFile(path.join(root, 'worker/go.mod'), 'module example.net/worker\n');
+      await fsExtra.outputFile(
+        path.join(root, 'worker/request.go'),
+        'package worker\nfunc GoRequest() {}\n'
+      );
+      await fsExtra.outputFile(
+        path.join(root, 'components/datepicker.tsx'),
+        'export default () => null;\n'
+      );
+    });
+    const route = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      task: 'In the Persian homepage, choosing an example and starting a request should go straight to choosing a subtype for that service; allow going back to change service without losing the brief. If writing a custom brief, show the service picker first. Verify both flows at mobile width and run relevant project checks.',
+      view: 'route',
+    });
+    expect(route).toMatchObject({
+      graph: { status: 'candidates' },
+      actions: expect.arrayContaining([
+        {
+          id: 'source.inspect',
+          scope: 'project',
+          effect: 'read',
+          files: expect.arrayContaining([expect.objectContaining({ path: target })]),
+        },
+      ]),
+    });
+    const snapshot = await graphSnapshot.readWorkspaceKnowledgeGraphSnapshot(workspacePath);
+    if (snapshot.status !== 'hit') throw new Error('Expected fresh Graph evidence');
+    const explicit = graphView.buildWorkspaceGraphSearchView(snapshot.graph, {
+      query: 'Go source request',
+      projectId: 'api',
+    });
+    if (explicit.status !== 'results') throw new Error('Expected bounded Graph evidence');
+    expect(explicit.proofs.map(({ artifact }) => artifact)).toContain(
+      'external/api/worker/request.go'
+    );
+    expect(explicit.proofs.map(({ artifact }) => artifact)).not.toContain(`external/api/${target}`);
+    const narrow = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      task: 'Check datepicker quizzical zephyr',
+      view: 'route',
+    });
+    expect(narrow).toMatchObject({
+      actions: [
+        {
+          id: 'source.inspect',
+          files: [expect.objectContaining({ path: 'components/datepicker.tsx' })],
+        },
+        expect.objectContaining({ scope: 'project' }),
+      ],
+    });
+  });
+
+  it('uses the unique declared preview for browser verification when Graph has no matches', async () => {
+    const { sourcePath } = await managedProject('linked', false, async (root) => {
+      await fsExtra.remove(path.join(root, 'packages'));
+      await fsExtra.outputJson(path.join(root, 'package.json'), {
+        name: 'browser-app',
+        scripts: { lint: 'eslint', dev: 'next dev' },
+      });
+    });
+    const request = { projectPath: sourcePath, view: 'route' as const };
+    const route = await buildAgentTaskContext({
+      ...request,
+      task: 'Verify the quizzical zephyr in the browser',
+    });
+    expect(route).toMatchObject({
+      graph: { status: 'no-matches' },
+      actions: [
+        { id: 'source.search', cwd: '.' },
+        {
+          id: 'lifecycle.review',
+          validation: {
+            behavior: {
+              kind: 'ui-observation',
+              source: 'package.json',
+              hostAvailability: 'not-observed',
+              preview: {
+                cwd: '.',
+                manifest: 'package.json',
+                argvSequence: [{ executable: 'npm', args: ['run', 'dev'] }],
+              },
+            },
+          },
+        },
+      ],
+    });
+    const incidental = await buildAgentTaskContext({
+      ...request,
+      task: 'Describe the browser policy for quizzical zephyr',
+    });
+    expect(JSON.stringify(incidental)).not.toContain('start-local-process');
+  });
+
+  it('uses the owning package preview for a fresh Graph match across agent hosts', async () => {
+    const target = 'packages/ui/src/preview-panel.tsx';
+    const { workspacePath, sourcePath } = await managedProject('linked', false, async (root) => {
+      await fsExtra.outputJson(path.join(root, 'packages/ui/package.json'), {
+        name: 'ui',
+        scripts: { lint: 'eslint src', dev: 'vite --port 49152' },
+      });
+      await fsExtra.outputFile(
+        path.join(root, target),
+        'export function PreviewPanel() { return <button type="button">Preview</button>; }\n'
+      );
+    });
+    const task = 'Fix keyboard focus in PreviewPanel and verify it in the browser';
+    const request = { projectPath: sourcePath, task, view: 'route' as const };
+    const generic = await buildAgentTaskContext({ ...request, forAgent: 'generic' });
+    if (!('actions' in generic)) throw new Error('Expected a task route');
+    expect(generic).toMatchObject({
+      graph: { status: 'candidates' },
+      host: { availability: 'not-observed', permission: 'not-observed', execution: 'not-observed' },
+      actions: [
+        { id: 'source.inspect', files: [expect.objectContaining({ path: target })] },
+        {
+          id: 'lifecycle.review',
+          manifest: 'packages/ui/package.json',
+          validation: {
+            checks: [
+              {
+                kind: 'lint',
+                cwd: 'packages/ui',
+                manifest: 'packages/ui/package.json',
+                argvSequence: [{ executable: 'npm', args: ['run', 'lint'] }],
+              },
+            ],
+            behavior: {
+              kind: 'ui-observation',
+              source: target,
+              hostAvailability: 'not-observed',
+              preview: {
+                cwd: 'packages/ui',
+                manifest: 'packages/ui/package.json',
+                effect: 'start-local-process',
+                workspaceOwner: { root: '.', manifest: 'package.json' },
+                argvSequence: [{ executable: 'npm', args: ['run', 'dev'] }],
+              },
+            },
+          },
+        },
+      ],
+    });
+    for (const host of ['codex', 'copilot']) {
+      const route = await buildAgentTaskContext({ ...request, forAgent: host });
+      expect(route).toMatchObject({ scope: generic.scope, actions: generic.actions });
+    }
+    const wire = JSON.stringify(generic);
+    expect(generic.budget.usedBytes).toBe(Buffer.byteLength(`${wire}\n`));
+    expect(generic.budget.usedBytes).toBeLessThanOrEqual(generic.budget.maxBytes);
+    expect(wire).not.toContain(JSON.stringify(sourcePath).slice(1, -1));
+    expect(wire).not.toContain(JSON.stringify(workspacePath).slice(1, -1));
+    expect(wire).not.toContain(task);
+    expect(wire).not.toContain('--port 49152');
+
+    await fsExtra.outputFile(
+      path.join(sourcePath, target),
+      'export function PreviewPanel() { return <button type="button">Changed</button>; }\n'
+    );
+    const stale = await buildAgentTaskContext(request);
+    expect(stale).toMatchObject({
+      graph: { status: 'unavailable' },
+      actions: [{ id: 'source.search' }, { id: 'lifecycle.select' }],
+    });
+    expect(JSON.stringify(stale)).not.toContain('start-local-process');
+  });
+
+  it('requests a source path when fresh Graph matches belong to different packages', async () => {
+    const members = ['packages/ui', 'packages/console'];
+    const targets = members.map((member) => `${member}/src/toggle-panel.tsx`);
+    const { sourcePath } = await managedProject('linked', false, async (root) => {
+      for (const [index, member] of members.entries()) {
+        await fsExtra.outputJson(path.join(root, member, 'package.json'), {
+          name: path.basename(member),
+          scripts: { dev: 'vite', lint: 'eslint src' },
+        });
+        await fsExtra.outputFile(
+          path.join(root, targets[index]),
+          'export function TogglePanel() { return <button type="button">Toggle</button>; }\n'
+        );
+      }
+    });
+    const route = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      task: 'Improve keyboard handling in TogglePanel and verify it in the browser',
+      view: 'route',
+    });
+    expect(route).toMatchObject({
+      graph: { status: 'candidates' },
+      actions: [
+        {
+          id: 'source.inspect',
+          files: expect.arrayContaining(
+            targets.map((target) => expect.objectContaining({ path: target }))
+          ),
+        },
+        {
+          id: 'lifecycle.select',
+          when: 'source-path-known',
+          args: expect.arrayContaining(['--path', '<verified-source-path>']),
+        },
+      ],
+    });
+    expect(JSON.stringify(route)).not.toContain('start-local-process');
+  });
+
+  it('routes a fresh backend source match to its Go module in a polyglot project', async () => {
+    const module = 'services/scheduler';
+    const target = `${module}/dispatch.go`;
+    const { sourcePath } = await managedProject('linked', false, async (root) => {
+      await fsExtra.outputFile(
+        path.join(root, module, 'go.mod'),
+        'module example.invalid/scheduler\n\ngo 1.24\n'
+      );
+      await fsExtra.outputFile(
+        path.join(root, target),
+        'package scheduler\n\nfunc DispatchQueue() bool { return true }\n'
+      );
+    });
+    const route = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      task: 'Fix DispatchQueue retries and verify the backend module',
+      view: 'route',
+    });
+    expect(route).toMatchObject({
+      graph: { status: 'candidates' },
+      actions: [
+        {
+          id: 'source.inspect',
+          files: expect.arrayContaining([expect.objectContaining({ path: target })]),
+        },
+        {
+          id: 'lifecycle.test',
+          cwd: module,
+          manifest: `${module}/go.mod`,
+          command: 'go test ./...',
+          provenance: 'manifest-derived',
+          preflight: 'executable-and-inputs',
+        },
+      ],
+    });
+    expect(JSON.stringify(route)).not.toContain('start-local-process');
+  });
+
+  it('selects a deeply nested scripts-only runtime unit and its declared package manager', async () => {
+    projectPath = await mkdtemp(path.join(tmpdir(), 'workspai-task-validation-deep-'));
+    const member = 'apps/customer/regions/sandbox/locale/dashboard';
+    const target = `${member}/src/format.ts`;
+    await fsExtra.outputJson(path.join(projectPath, 'package.json'), {
+      name: 'owner',
+      workspaces: [member],
+      packageManager: 'pnpm@10.0.0',
+      scripts: { test: 'node --test' },
+    });
+    await fsExtra.outputJson(path.join(projectPath, member, 'package.json'), {
+      name: 'dashboard',
+      scripts: { lint: 'eslint src' },
+    });
+    await fsExtra.outputFile(path.join(projectPath, target), 'export const format = String;');
+    const beforeSource = await buildAgentTaskContext({
+      projectPath,
+      task: 'Fix formatting',
+      view: 'route',
+    });
+    expect(beforeSource).toMatchObject({
+      actions: expect.arrayContaining([expect.objectContaining({ id: 'lifecycle.select' })]),
+    });
+    const route = await buildAgentTaskContext({
+      projectPath,
+      task: 'Fix formatting',
+      path: target,
+      view: 'route',
+    });
+    expect(route).toMatchObject({
+      actions: expect.arrayContaining([
+        {
+          id: 'lifecycle.review',
+          scope: 'project',
+          effect: 'read',
+          when: 'after-source-change',
+          reason: 'no-suggested-test',
+          manifest: `${member}/package.json`,
+          stack: { runtime: 'node', ecosystem: 'npm', packageManager: 'pnpm' },
+          validation: {
+            checks: [
+              expect.objectContaining({
+                cwd: member,
+                manifest: `${member}/package.json`,
+                argvSequence: [{ executable: 'pnpm', args: ['run', 'lint'] }],
+                workspaceOwner: { root: '.', manifest: 'package.json' },
+              }),
+            ],
+          },
+        },
+      ]),
+    });
+    expect(JSON.stringify(route)).not.toContain('node --test');
+    if (!('actions' in route)) throw new Error('Expected a task route');
+    const action = route.actions.find((candidate) => candidate.id === 'lifecycle.review');
+    expect(action?.validation?.behavior).toBeUndefined();
+  });
+
+  it('keeps build-only non-Node validation in its own manifest boundary', async () => {
+    projectPath = await mkdtemp(path.join(tmpdir(), 'workspai-task-validation-dotnet-'));
+    await fsExtra.outputFile(
+      path.join(projectPath, 'service/Service.csproj'),
+      '<Project Sdk="Microsoft.NET.Sdk" />'
+    );
+    await fsExtra.outputFile(path.join(projectPath, 'service/Widget.cs'), 'public class Widget {}');
+    await fsExtra.outputJson(path.join(projectPath, 'other/package.json'), {
+      name: 'other',
+      scripts: { test: 'node --test' },
+    });
+    const route = await buildAgentTaskContext({
+      projectPath,
+      task: 'Change the widget',
+      path: 'service/Widget.cs',
+      view: 'route',
+    });
+    expect(route).toMatchObject({
+      actions: expect.arrayContaining([
+        expect.objectContaining({
+          id: 'lifecycle.review',
+          validation: {
+            checks: [
+              expect.objectContaining({
+                kind: 'build',
+                manifest: 'service/Service.csproj',
+                cwd: 'service',
+                command: 'dotnet build Service.csproj',
+                provenance: 'manifest-derived',
+              }),
+            ],
+          },
+        }),
+      ]),
+    });
+  });
+
+  it('uses only literal known Make targets for a project outside the runtime catalog', async () => {
+    projectPath = await mkdtemp(path.join(tmpdir(), 'workspai-task-validation-native-'));
+    await fsExtra.outputFile(path.join(projectPath, 'src/custom.lang'), 'hello');
+    await fsExtra.outputFile(
+      path.join(projectPath, 'Makefile'),
+      [
+        'define example',
+        'test: fake-example',
+        'endef',
+        'ifdef OPTIONAL',
+        'lint: conditional-lint',
+        'endif',
+        'check:',
+        '\t@echo check',
+      ].join('\n')
+    );
+    const route = await buildAgentTaskContext({
+      projectPath,
+      task: 'Check the source',
+      path: 'src/custom.lang',
+      view: 'route',
+    });
+    expect(route).toMatchObject({
+      actions: expect.arrayContaining([
+        expect.objectContaining({
+          id: 'lifecycle.review',
+          validation: {
+            checks: [
+              expect.objectContaining({
+                kind: 'check',
+                manifest: 'Makefile',
+                cwd: '.',
+                provenance: 'declared-target',
+                argvSequence: [{ executable: 'make', args: ['-f', 'Makefile', 'check'] }],
+              }),
+            ],
+          },
+        }),
+      ]),
+    });
+
+    await fsExtra.outputJson(path.join(projectPath, 'package.json'), {
+      name: 'orchestrated-project',
+      scripts: { test: 'node --test' },
+    });
+    const declared = await buildAgentTaskContext({
+      projectPath,
+      task: 'Validate the authored Make targets',
+      path: 'Makefile',
+      view: 'route',
+    });
+    expect(declared).toMatchObject({
+      actions: expect.arrayContaining([
+        expect.objectContaining({
+          id: 'lifecycle.review',
+          validation: { checks: [expect.objectContaining({ command: 'make -f Makefile check' })] },
+        }),
+      ]),
+    });
+    expect(JSON.stringify(declared)).not.toContain('lifecycle.test');
+  });
+
   it('routes denied Graph reads without changing the selected binding', async () => {
-    const { sourcePath } = await managedProject();
+    const { workspacePath, sourcePath } = await managedProject();
+    const before = await readCanonicalGraphArtifacts(workspacePath);
     vi.spyOn(graphSnapshot, 'readWorkspaceKnowledgeGraphSnapshot').mockResolvedValue({
       status: 'miss',
       reason: 'permission-denied',
@@ -1034,6 +1548,7 @@ describe('agent task context', () => {
       projectPath: sourcePath,
       task: 'Fix retryDelay',
       view: 'route',
+      refreshIfStale: true,
     });
     expect(route).toMatchObject({
       status: 'partial',
@@ -1050,6 +1565,201 @@ describe('agent task context', () => {
       ]),
     });
     expect(JSON.stringify(route)).not.toContain('--workspace-default');
+    expect(await readCanonicalGraphArtifacts(workspacePath)).toEqual(before);
+  });
+
+  it('refreshes only opted-in selected-project drift and reuses fresh evidence without writes', async () => {
+    const { workspacePath, sourcePath } = await managedProject();
+    const before = await readCanonicalGraphArtifacts(workspacePath);
+    const request = { projectPath: sourcePath, view: 'route' as const };
+    expect(
+      await buildAgentTaskContext({ ...request, task: 'Inspect retryDelay', refreshIfStale: true })
+    ).toMatchObject({ graph: { status: 'candidates' } });
+    expect(await readCanonicalGraphArtifacts(workspacePath)).toEqual(before);
+
+    const sourceFile = path.join(sourcePath, 'src/index.ts');
+    const updatedSource =
+      'export function revisedRetryDelay(attempt: number) { return attempt * 250; }\n';
+    await writeFile(sourceFile, updatedSource);
+    const task = 'Inspect revisedRetryDelay';
+    expect(await buildAgentTaskContext({ ...request, task })).toMatchObject({
+      scope: { project: 'api', workspace: 'lab' },
+      graph: { status: 'unavailable', recovery: { code: 'live-input-mismatch' } },
+    });
+    expect(await readCanonicalGraphArtifacts(workspacePath)).toEqual(before);
+
+    const refreshed = await execa(
+      process.execPath,
+      [
+        path.resolve('dist/index.js'),
+        'agent',
+        'context',
+        '--project',
+        sourcePath,
+        '--task',
+        task,
+        '--view',
+        'route',
+        '--refresh-if-stale',
+      ],
+      { cwd: sourcePath }
+    );
+    expect(JSON.parse(refreshed.stdout)).toMatchObject({
+      scope: { project: 'api', workspace: 'lab' },
+      graph: { status: 'candidates' },
+      actions: expect.arrayContaining([
+        expect.objectContaining({
+          id: 'source.inspect',
+          files: expect.arrayContaining([
+            expect.objectContaining({ path: 'src/index.ts', evidenceId: expect.any(String) }),
+          ]),
+        }),
+      ]),
+    });
+    expect(await graphSnapshot.readWorkspaceKnowledgeGraphSnapshot(workspacePath)).toMatchObject({
+      status: 'hit',
+    });
+    expect(await readFile(sourceFile, 'utf8')).toBe(updatedSource);
+    const after = await readCanonicalGraphArtifacts(workspacePath);
+    expect(after[0].contents).not.toBe(before[0].contents);
+    expect(after[1].contents).not.toBe(before[1].contents);
+    expect(await buildAgentTaskContext({ ...request, task, refreshIfStale: true })).toMatchObject({
+      graph: { status: 'candidates' },
+    });
+    expect(await readCanonicalGraphArtifacts(workspacePath)).toEqual(after);
+  });
+
+  it.each(['before', 'after'] as const)(
+    'does not publish a Graph when the source changes %s its build',
+    async (timing) => {
+      const { workspacePath, sourcePath } = await managedProject();
+      const before = await readCanonicalGraphArtifacts(workspacePath);
+      const sourceFile = path.join(sourcePath, 'src/index.ts');
+      await writeFile(sourceFile, 'export const revised = true;\n');
+      const changeSource = () => writeFile(sourceFile, 'export const newer = true;\n');
+
+      const buildGraph = knowledgeGraph.buildWorkspaceKnowledgeGraph;
+      const build = vi
+        .spyOn(knowledgeGraph, 'buildWorkspaceKnowledgeGraph')
+        .mockImplementation(async (request) => {
+          if (timing === 'before') await changeSource();
+          const graph = await buildGraph(request);
+          if (timing === 'after') await changeSource();
+          return graph;
+        });
+      const route = await buildAgentTaskContext({
+        projectPath: sourcePath,
+        task: 'Inspect the revised source',
+        view: 'route',
+        refreshIfStale: true,
+      });
+      expect(build).toHaveBeenCalledTimes(1);
+      expect(route).toMatchObject({
+        graph: { status: 'unavailable', reason: expect.stringContaining('requested refresh') },
+      });
+      expect(await readCanonicalGraphArtifacts(workspacePath)).toEqual(before);
+    }
+  );
+
+  it('keeps peer-project drift read-only even when refresh is enabled for the selected project', async () => {
+    const { workspacePath, sourcePath } = await managedProject();
+    const before = await readCanonicalGraphArtifacts(workspacePath);
+    await writeFile(
+      path.resolve(sourcePath, '../worker/src/index.ts'),
+      'export const workerChanged = true;\n'
+    );
+    const route = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      task: 'Inspect retryDelay',
+      view: 'route',
+      refreshIfStale: true,
+    });
+    expect(route).toMatchObject({
+      scope: { project: 'api', workspace: 'lab' },
+      graph: {
+        status: 'unavailable',
+        recovery: {
+          code: 'live-input-mismatch',
+          fallback: 'inspect-live-source',
+          inputs: { findings: [{ scope: 'other-project', reason: 'content-changed' }] },
+          refresh: { scope: 'workspace', authorization: 'required' },
+        },
+      },
+      actions: expect.arrayContaining([expect.objectContaining({ id: 'source.search' })]),
+    });
+    expect(await readCanonicalGraphArtifacts(workspacePath)).toEqual(before);
+  });
+
+  it('preserves source and validation actions when the opted-in graph refresh cannot write', async () => {
+    const { workspacePath, sourcePath } = await managedProject();
+    const before = await readCanonicalGraphArtifacts(workspacePath);
+    await writeFile(path.join(sourcePath, 'src/index.ts'), 'export const revised = true;\n');
+    const lock = vi
+      .spyOn(workspaceArtifacts, 'withWorkspaceArtifactLock')
+      .mockRejectedValue(
+        Object.assign(new Error(`Write denied at ${workspacePath}`), { code: 'EROFS' })
+      );
+
+    const route = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      path: 'src/index.ts',
+      task: 'Inspect the revised source',
+      view: 'route',
+      refreshIfStale: true,
+    });
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(route).toMatchObject({
+      scope: { project: 'api', workspace: 'lab' },
+      graph: {
+        status: 'unavailable',
+        reason: expect.stringContaining(
+          'The requested refresh was denied by filesystem permissions.'
+        ),
+        recovery: { code: 'live-input-mismatch', fallback: 'inspect-live-source' },
+      },
+      actions: [{ id: 'source.inspect' }, { id: 'lifecycle.test' }],
+    });
+    expect(JSON.stringify(route)).not.toContain('Write denied at');
+    expect(JSON.stringify(route)).not.toContain('--refresh-if-stale');
+    expect(JSON.stringify(route)).not.toContain('write-workspace-metadata');
+    expect(await readCanonicalGraphArtifacts(workspacePath)).toEqual(before);
+  });
+
+  it('finds the homepage FAQ from a task description without a source path', async () => {
+    const target = 'components/home-sections.tsx';
+    const { sourcePath } = await managedProject('parent', false, async (root) => {
+      await fsExtra.outputFile(
+        path.join(root, target),
+        [
+          'export function HomeSections(copy: { faq: string; questions: string[] }) {',
+          '  const { faq, questions } = copy;',
+          '  return <section id="faq">{faq}{questions.length}</section>;',
+          '}',
+        ].join('\n')
+      );
+      await fsExtra.outputFile(
+        path.join(root, 'app/guides/page.tsx'),
+        'export const otherPublishedLocales = ["fa"];\n'
+      );
+      await fsExtra.outputFile(path.join(root, 'lib/database.ts'), 'export function open() {}\n');
+    });
+    const route = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      task: 'On the homepage, opening a FAQ answer should close any other open answer. Keep toggle-to-close and keyboard access. Verify on the Persian mobile page.',
+      view: 'route',
+    });
+    expect(route).toMatchObject({
+      scope: { project: 'api', workspace: 'lab' },
+      graph: { status: 'candidates' },
+    });
+    if (!('actions' in route)) throw new Error('Expected a task route');
+    const inspection = route.actions.find((action) => action.id === 'source.inspect');
+    expect(inspection?.files[0]).toMatchObject({
+      path: target,
+      line: 2,
+      evidenceId: expect.any(String),
+    });
+    expect(route.budget.usedBytes).toBeLessThanOrEqual(route.budget.maxBytes);
   });
 
   it('reuses an exact authored Node script for a known regression file', async () => {
@@ -1081,6 +1791,101 @@ describe('agent task context', () => {
     });
   });
 
+  it('uses shared import evidence only after the direct source matches', async () => {
+    const sources = {
+      'components/account.tsx': 'active',
+      'components/home-request-starter.tsx': 'brief',
+      'components/request-flow.tsx': 'brief',
+    };
+    const shared = 'components/ui/button.tsx';
+    const { sourcePath } = await managedProject('parent', false, async (root) => {
+      await fsExtra.outputFile(
+        path.join(root, shared),
+        'export function Button() { return null; }\n'
+      );
+      for (const [file, name] of Object.entries(sources)) {
+        await fsExtra.outputFile(
+          path.join(root, file),
+          `import { Button } from './ui/button';\nexport const ${name} = <Button />;\n`
+        );
+      }
+    });
+    const task =
+      'In the homepage project brief, selecting the active example again should clear it if its text is unchanged. Preserve anything the visitor has typed or edited. Verify both cases on the Persian homepage at a mobile width.';
+    const full = await buildAgentTaskContext({ projectPath: sourcePath, task, view: 'route' });
+    if (!('actions' in full)) throw new Error('Expected a task route');
+    const direct = full.actions.find((action) => action.id === 'source.inspect')?.files;
+    expect(direct?.map((file) => file.path).sort()).toEqual(Object.keys(sources).sort());
+
+    const spare = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      task,
+      view: 'route',
+      limit: 2,
+    });
+    if (!('actions' in spare)) throw new Error('Expected a task route');
+    const expanded = spare.actions.find((action) => action.id === 'source.inspect')?.files;
+    expect(expanded).toHaveLength(3);
+    expect(expanded?.[2]).toMatchObject({ path: shared, relation: { kind: 'imports' } });
+  });
+
+  it('preserves direct matches when callers of the same helper match different task terms', async () => {
+    const target = 'components/home-request-starter.tsx';
+    const { sourcePath } = await managedProject('parent', false, async (root) => {
+      await fsExtra.outputFile(
+        path.join(root, 'lib/catalog.ts'),
+        'export function serviceName(id: string) { return id; }\n'
+      );
+      for (const [file, name] of [
+        ['components/account.tsx', 'active'],
+        ['components/request-flow.tsx', 'brief'],
+      ]) {
+        await fsExtra.outputFile(
+          path.join(root, file),
+          `import { serviceName } from '../lib/catalog';\nexport const ${name} = serviceName('web');\n`
+        );
+      }
+      await fsExtra.outputFile(path.join(root, target), 'export const brief = "";\n');
+    });
+    const route = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      task: 'In the homepage project brief, selecting the active example again should clear it if its text is unchanged. Preserve anything the visitor has typed or edited. Verify both cases on the Persian homepage at a mobile width.',
+      view: 'route',
+    });
+    if (!('actions' in route)) throw new Error('Expected a task route');
+    const paths = route.actions.find((action) => action.id === 'source.inspect')?.files;
+    expect(paths?.map((file) => file.path).sort()).toEqual([
+      'components/account.tsx',
+      target,
+      'components/request-flow.tsx',
+    ]);
+  });
+
+  it('finds a source file when different definitions in that file match the task', async () => {
+    const target = 'components/home-request-starter.tsx';
+    const { sourcePath } = await managedProject('parent', false, async (root) => {
+      await fsExtra.outputFile(
+        path.join(root, target),
+        'export const brief = "";\nexport const canUseExample = true;\nexport const text = "";\n'
+      );
+      await fsExtra.outputFile(
+        path.join(root, 'components/request-flow.tsx'),
+        'export const brief = "";\n'
+      );
+      await fsExtra.outputFile(path.join(root, 'lib/examples.ts'), 'export const examples = [];\n');
+    });
+    const route = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      task: 'On the homepage, if I paste a project brief that exactly matches one of the examples, choosing a different example should preserve my text. I should still be able to clear an untouched example by selecting it again. Please verify both behaviors on the Persian homepage at a mobile width.',
+      view: 'route',
+    });
+    expect(route).toMatchObject({ graph: { status: 'candidates' } });
+    if (!('actions' in route)) throw new Error('Expected a task route');
+    const files = route.actions.find((action) => action.id === 'source.inspect')?.files;
+    expect(files?.[0]).toMatchObject({ path: target, evidenceId: expect.any(String) });
+    expect(route.budget.usedBytes).toBeLessThanOrEqual(route.budget.maxBytes);
+  });
+
   it.each(process.platform === 'win32' ? [false] : [false, true])(
     'routes to a shared dependency corroborated by two file anchors with local compiler aliases (aliased root: %s)',
     async (aliasedRoot) => {
@@ -1092,12 +1897,20 @@ describe('agent task context', () => {
         for (const file of ['storage-settings', 'storage-browser']) {
           await fsExtra.outputFile(
             path.join(source, `src/${file}.ts`),
-            "import { present } from '@/shared/size';\nexport const storage = present(8);\n"
+            "import { commonUi } from '@/shared/ui';\nimport { present } from '@/shared/size';\nexport const storage = present(8);\n"
           );
         }
         await fsExtra.outputFile(
+          path.join(source, 'src/storage-preview.ts'),
+          "import { commonUi } from '@/shared/ui';\nexport const storage = 8;\n"
+        );
+        await fsExtra.outputFile(
           path.join(source, 'src/shared/size.ts'),
           'export function present(value: number) { return `${value} B`; }\n'
+        );
+        await fsExtra.outputFile(
+          path.join(source, 'src/shared/ui.ts'),
+          'export const commonUi = 1;\n'
         );
       });
       const route = await buildAgentTaskContext({
@@ -1403,6 +2216,34 @@ describe('agent task context', () => {
       /workspai workspace (repair|intelligence run)/u
     );
     expect(result.operatingRules.join('\n')).toContain('does not block native work');
+
+    const route = await buildAgentTaskContext({
+      projectPath: sourcePath,
+      path: 'src/index.ts',
+      task: 'Inspect the changed source',
+      view: 'route',
+    });
+    expect(route).toMatchObject({
+      status: 'partial',
+      scope: { project: 'api', workspace: 'lab' },
+      graph: {
+        status: 'unavailable',
+        reason: expect.stringContaining('--refresh-if-stale'),
+        recovery: {
+          code: 'live-input-mismatch',
+          fallback: 'inspect-live-source',
+          inputs: {
+            findings: expect.arrayContaining([
+              { scope: 'selected-project', reason: 'content-changed' },
+            ]),
+          },
+        },
+      },
+      actions: [{ id: 'source.inspect' }, { id: 'lifecycle.test' }],
+    });
+    expect(JSON.stringify(route)).not.toContain('actualHash');
+    expect(JSON.stringify(route)).not.toContain(sourcePath);
+    expect(JSON.stringify(route)).not.toContain('write-workspace-metadata');
   });
 
   it('finds the closest Cargo workspace member without changing default workspace execution planning', async () => {
@@ -1452,6 +2293,7 @@ describe('agent task context', () => {
     };
     await fsExtra.writeJson(contextPath, legacyContext);
     delete manifest.protocol.taskContextCommand;
+    delete manifest.protocol.taskReadOrder;
     manifest.protocol.sourcePolicy.sourceMutation = 'governed-only';
     const { integrity, ...unsigned } = manifest;
     manifest.integrity = {

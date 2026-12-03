@@ -1,30 +1,38 @@
 /** Presentation guidance shared by CLI-owned host renderers; authority stays with evidence. */
+export const PROJECT_TASK_CONTEXT_COMMAND =
+  'workspai agent context --task "<user request>" --for-agent generic --project . --view route';
+export const PROJECT_TASK_READ_ORDER = [
+  `command:${PROJECT_TASK_CONTEXT_COMMAND}`,
+  'continuation:actions',
+  'source:targeted-live-files',
+] as const;
+
 /** Small always-loaded entry; detailed execution rules travel in the task packet. */
 export function buildAgentEntryGuidance(host = 'generic', options?: { compact: boolean }): string {
   const command = `workspai agent context --task "<user request>" --for-agent ${host} --project "<verified source root>" --view route`;
   const bootstrap = `workspai agent bootstrap --for-agent ${host} --strict --json --view agent`;
   if (options?.compact) {
-    return `Before source search or implementation/test reads, read the selected project's instructions and bind its root, even from a parent folder. Run once:
+    return `Read the selected project's instructions before source discovery. Reuse its current host-delivered route or run once:
 
 \`${command}\`
 
-Pass the task as one argument. Include \`--path\` for a known relevant test file. Retry without \`--view\` only if unsupported. Check \`status\`, \`recovery\` and \`scope\`. Resolve \`execution.projectRoot.relativePath\` against the original absolute root and use each action's cwd explicitly. Substitute that bound root for \`<verified-source-root>\`.
+Pass the complete request as one argument. Include \`--path\` for a known test or source file. Retry without \`--view\` only if unsupported. Check \`status\`, \`recovery\` and \`scope\`. Resolve \`execution.projectRoot.relativePath\` against the absolute \`--project\` root. Use it for \`<verified-source-root>\`; join each action's \`cwd\` to it and set the tool's working directory before running.
 
-Reuse candidates and applicable test actions. Use strict lifecycle lookup only if a new path needs a different check. Follow \`graph.access\` once if needed; after denial use scoped native tools. Resolve \`workspace:\` locators against the canonical workspace. Honor authored rules and mutation policy. Check prerequisites once and report checks actually run.
+Reuse candidates and checks in \`actions\`. Confirm the source belongs to the reported manifest. For previews, use the declared \`cwd\`, await readiness and open the reported URL. Use strict lifecycle lookup only when a new path needs another check. Follow \`graph.reason\`, \`graph.recovery\` or \`graph.access\` when needed. Resolve \`workspace:\` locators against the canonical workspace. Honor authored rules and mutation policy. Check prerequisites once and report checks actually run.
 
 Without a task: \`${bootstrap}\`.`;
   }
-  return `Before source search or implementation/test reads, read instructions at the user-selected project and bind its root, even from a parent folder. Run once:
+  return `Before source search or implementation/test reads, read the selected project instructions. Reuse its current host-delivered route or run once:
 
 \`${command}\`
 
-Pass the task as one argument. If the CLI rejects \`--view\`, retry once without it. If unavailable, use scoped host or native tools. Include \`--path\` for a known relevant test file, or a known source path when the test is unknown.
+Pass the complete request as one argument. Include \`--path\` for a known test or source file. Retry once without unsupported \`--view\`. If the CLI is unavailable, use scoped host or native tools.
 
-Check \`status\` first; follow \`recovery\` once on refusal. Compare \`scope\` with the user target. Keep the original absolute \`--project\` root. Resolve \`execution.projectRoot.relativePath\` against it. Substitute the bound root for \`<verified-source-root>\` and set every action's cwd explicitly, including retries. A logical \`scope.projectPath\` is not a local root.
+Check \`status\` first. Follow \`recovery\` once on refusal. Compare \`scope\` with the user target. Resolve \`execution.projectRoot.relativePath\` against the absolute \`--project\` root and use it for \`<verified-source-root>\`. Join the action's \`cwd\` to that root and set the execution tool's working directory before the first command and every retry. A \`cwd\` of \`.\` means the project root.
 
-Reuse candidates and applicable test actions. Do not repeat bootstrap, membership lookup or Graph retrieval. Use \`project lifecycle plan --strict\` only if a new path needs a different check. Check prerequisites once. Run declared setup only with authorization. Reuse the approved workspace for expansion.
+Reuse candidates and checks in \`actions\`. While the binding matches and evidence stays current, do not repeat bootstrap, membership lookup or Graph retrieval. Confirm the source belongs to the reported manifest. For previews, use the declared \`cwd\`, await readiness and open the reported URL. Use \`project lifecycle plan --strict\` only when a new path needs another check. Check prerequisites once. Run declared setup only with authorization.
 
-If Graph is needed, follow \`graph.access\` in \`actions\` (or \`graph.userAction\` in the full view). Ask once for the indicated host read access or workspace choice. Retry unchanged after host permission; on decline use native tools.
+When Graph evidence is unavailable, use scoped live source and report the limitation. If the task requires Graph, follow \`graph.access\`, \`graph.reason\` or \`graph.recovery\` (\`graph.userAction\` in the full view). Ask once for the indicated authorization, host read access or workspace choice. Reuse the approved binding for retries and evidence expansion.
 
 Preserve authored rules and live-source authority. Routine local edits use native tools; use Goal/Change when policy or scope requires it, never merely for context retrieval. Follow applicable Goal evidence and the returned mutation policy. Report checks actually run after the last edit.
 
@@ -52,7 +60,7 @@ export const AGENT_VERIFICATION_GUIDANCE =
 
 export const AGENT_CONTEXT_GUIDANCE = [
   'Prefer `agent context --view route` for a new task. Consume the suggested actions once from the verified project root. The following field guidance also applies when using the full context view for deeper evidence or CLI compatibility.',
-  'For project work, start with the exact project and task. Read the nearest repository instructions, then run `workspai agent context --task "..." --project "<verified source root>"` once before source search or implementation/test reads; minimal path and instruction discovery is allowed. Always pass --project with the verified source root; reading a file does not select its directory for the shell. Add --path only when the project-relative source or manifest is known. The packet attempts to provide scoped grounding, Graph and lifecycle evidence: read each component status and do not repeat evidence that is present and current. Compare packet scope with the user target before using it. For `project-selection-required` or `insufficient-budget`, follow one structured recovery action; this valid refusal exits successfully by default. Use `--strict` only when automation requires a nonzero exit for that refusal. Use standalone `agent bootstrap --view agent --json` only for entry inspection without a task. If CLI execution is unavailable, use scoped Workspai tools actually exposed by the host, or disclose unavailable context and continue authorized native work. Use the packet’s project-scoped skill, cited source and the closest manifest-backed checks; consult additional Skills only for specialized guidance. In mixed repositories, the root runtime does not describe every package.',
+  'For project work, start with the exact project and task. Read the nearest repository instructions and reuse a current host-delivered route. Otherwise run `workspai agent context --task "..." --project "<verified source root>"` once before source search or implementation/test reads; minimal path and instruction discovery is allowed. Always pass --project with the verified source root; reading a file does not select its directory for the shell. Add --path only when the project-relative source or manifest is known. The packet attempts to provide scoped grounding, Graph and lifecycle evidence: read each component status and do not repeat evidence that is present and current. Compare packet scope with the user target before using it. For `project-selection-required` or `insufficient-budget`, follow one structured recovery action; this valid refusal exits successfully by default. Use `--strict` only when automation requires a nonzero exit for that refusal. Use standalone `agent bootstrap --view agent --json` only for entry inspection without a task. If CLI execution is unavailable, use scoped Workspai tools actually exposed by the host, or disclose unavailable context and continue authorized native work. Use the packet’s project-scoped skill, cited source and the closest manifest-backed checks; consult additional Skills only for specialized guidance. In mixed repositories, the root runtime does not describe every package.',
   'A task context always targets one project. Keep source edits, project Doctor, lifecycle checks and Graph queries scoped to that project. Use workspace-wide Doctor, verify, Graph or intelligence refresh only when the user asks for cross-project/workspace work or the packet identifies a workspace-wide dependency; never widen scope just because a project operation failed.',
   'Read `scope.workspaceResolution` as the actual resolver result: resolution checks a marked parent, then validated local link, then registry. `managedDefault` identifies the central workspace without exposing its path. A blocked higher-priority route is not permission to fall through or adopt. Workspace names are identities, not paths; resolve `workspace:` locators only with the declared command.',
   'When Graph is needed, distinguish graph.userAction kinds: request-filesystem-read requires host read permission for the existing binding, then the same command; request-project-graph-access requires a workspace choice before --workspace-default or --workspace. Do not guess roots, bypass denial by switching workspace, or repeat requests after decline. CLI selection does not grant host permissions.',

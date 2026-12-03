@@ -1044,17 +1044,20 @@ function maskPythonCommentsAndDocstrings(filePath: string, contents: string): st
     .join('\n');
 }
 
+const ECMASCRIPT_SOURCE_EXTENSION = /\.(?:[cm]?[jt]s|[jt]sx)$/iu;
+
 function maskJavaScriptCommentsAndTemplates(filePath: string, contents: string): string {
-  if (!['.js', '.jsx', '.mjs', '.ts', '.tsx'].includes(path.extname(filePath).toLowerCase())) {
-    return contents;
-  }
+  if (!ECMASCRIPT_SOURCE_EXTENSION.test(filePath)) return contents;
   let blockComment = false;
   let template = false;
+  let continuedQuote: "'" | '"' | null = null;
   return contents
     .split(/\r?\n/)
     .map((line) => {
       let output = '';
-      let quote: "'" | '"' | null = null;
+      let quote = continuedQuote;
+      let maskContinuedString = quote !== null;
+      continuedQuote = null;
       let escaped = false;
       for (let index = 0; index < line.length; index += 1) {
         const character = line[index];
@@ -1076,8 +1079,11 @@ function maskJavaScriptCommentsAndTemplates(filePath: string, contents: string):
           continue;
         }
         if (quote) {
-          output += character;
-          if (character === quote && !escaped) quote = null;
+          output += maskContinuedString ? ' ' : character;
+          if (character === quote && !escaped) {
+            quote = null;
+            maskContinuedString = false;
+          }
           escaped = character === '\\' && !escaped;
           if (character !== '\\') escaped = false;
           continue;
@@ -1100,6 +1106,7 @@ function maskJavaScriptCommentsAndTemplates(filePath: string, contents: string):
         if (character === "'" || character === '"') quote = character;
         output += character;
       }
+      if (escaped) continuedQuote = quote;
       return output;
     })
     .join('\n');
@@ -1110,6 +1117,42 @@ function sourceCodeForExtraction(filePath: string, contents: string): string {
     filePath,
     maskPythonCommentsAndDocstrings(filePath, contents)
   );
+}
+
+const DESTRUCTURED_BINDING_KIND = 'destructured-binding';
+const JAVASCRIPT_IDENTIFIER = String.raw`[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]{0,79}`;
+const FLAT_OBJECT_BINDING = new RegExp(
+  String.raw`^\s*(?:${JAVASCRIPT_IDENTIFIER}\s*:\s*|\.\.\.\s*)?(${JAVASCRIPT_IDENTIFIER})\s*$`,
+  'u'
+);
+
+/** Index local names from flat declarations using the existing source symbol budget. */
+function captureJavaScriptObjectBindings(contents: string, limit: number): SourceFinding[] {
+  if (limit <= 0) return [];
+  const bindings: SourceFinding[] = [];
+  let line = 1;
+  let lineOffset = 0;
+  for (const match of contents.matchAll(
+    /^[\t ]*(?:export[\t ]+)?(?:const|let|var)[\t ]+\{([^{}]{1,4096})\}\s*=(?!=|>)/gmu
+  )) {
+    const fields = match[1].split(',');
+    if (fields.at(-1)?.trim() === '') fields.pop();
+    const names = fields.map((field) => FLAT_OBJECT_BINDING.exec(field)?.[1]);
+    // A partial split can turn text or identifiers inside a default expression
+    // into apparent bindings. Accept a declaration only when every field matches.
+    if (!names.every((name) => name !== undefined)) continue;
+    let newline = contents.indexOf('\n', lineOffset);
+    while (newline >= 0 && newline < match.index) {
+      line += 1;
+      lineOffset = newline + 1;
+      newline = contents.indexOf('\n', lineOffset);
+    }
+    for (const name of names) {
+      bindings.push({ name, line, detail: DESTRUCTURED_BINDING_KIND });
+      if (bindings.length === limit) return bindings;
+    }
+  }
+  return bindings;
 }
 
 function testReferenceIdentifiers(filePath: string, contents: string): string[] {
@@ -4079,7 +4122,7 @@ const testSourceProvider: Provider = {
 
 const sourceStructureProvider: Provider = {
   id: 'source-structure',
-  version: '1.5.2',
+  version: '1.5.3',
   scanTier: 'adaptive-deep',
   applicable(context) {
     return context.projects.some((project) =>
@@ -4296,11 +4339,13 @@ const sourceStructureProvider: Provider = {
         }
 
         if (symbolCount < symbolBudget) {
-          const symbols = captureSourceFindings(
-            sourceContents,
-            SYMBOL_PATTERNS,
-            Math.min(100, symbolBudget - symbolCount)
-          );
+          const limit = Math.min(100, symbolBudget - symbolCount);
+          const symbols = captureSourceFindings(sourceContents, SYMBOL_PATTERNS, limit);
+          if (ECMASCRIPT_SOURCE_EXTENSION.test(file)) {
+            symbols.push(
+              ...captureJavaScriptObjectBindings(sourceContents, limit - symbols.length)
+            );
+          }
           symbolCount += symbols.length;
           for (const symbol of symbols) {
             const proof = await context.state.addProof({
@@ -4405,6 +4450,10 @@ const sourceStructureProvider: Provider = {
   },
 };
 
+function isSourceCallTarget(entity: WorkspaceKnowledgeEntity): boolean {
+  return entity.kind === 'symbol' && entity.attributes.symbolKind !== DESTRUCTURED_BINDING_KIND;
+}
+
 /**
  * Binds executable call sites only across relationships already proven by the
  * source-structure provider. This is deliberately stricter than a repository-
@@ -4417,7 +4466,7 @@ const sourceSymbolBindingProvider: Provider = {
   version: '1.1.0',
   scanTier: 'derived',
   applicable(context) {
-    return [...context.state.entities.values()].some((entity) => entity.kind === 'symbol');
+    return [...context.state.entities.values()].some(isSourceCallTarget);
   },
   async run(context) {
     for (const project of context.projects) {
@@ -4433,7 +4482,7 @@ const sourceSymbolBindingProvider: Provider = {
         (entity) => entity.kind === 'file' && entity.attributes.role !== 'test'
       );
       const symbols = new Map(
-        entities.filter((entity) => entity.kind === 'symbol').map((entity) => [entity.id, entity])
+        entities.filter(isSourceCallTarget).map((entity) => [entity.id, entity])
       );
       const symbolsByFile = new Map<string, WorkspaceKnowledgeEntity[]>();
       const importedFilesByFile = new Map<string, Set<string>>();

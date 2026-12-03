@@ -437,8 +437,8 @@ independent proof for this scaffold. See
 
 | Kit                             | Runtime | SDK baseline                                                            | Layout                                                                                                                |
 | ------------------------------- | ------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `gateway.openrouter.typescript` | Node.js | `@openrouter/sdk` `1.5.131`, TypeScript `5.9.3`, `@types/node` `22.20.3` | Server-owned OpenRouter Client SDK starter with `gateway.policy.json`, credentialless `node:test`, and `.env.example` |
-| `gateway.openrouter.python`     | Python  | `openrouter` `1.3.206`                                                  | Server-owned OpenRouter Client SDK starter with `gateway.policy.json`, credentialless `unittest`, and `.env.example`  |
+| `gateway.openrouter.typescript` | Node.js | `@openrouter/sdk` `1.5.172`, TypeScript `5.9.3`, `@types/node` `22.20.3` | Server-owned OpenRouter Client SDK starter with `gateway.policy.json`, credentialless `node:test`, and `.env.example` |
+| `gateway.openrouter.python`     | Python  | `openrouter` `1.3.239`                                                  | Server-owned OpenRouter Client SDK starter with `gateway.policy.json`, credentialless `unittest`, and `.env.example`  |
 
 These are proposed SDK pins; three-OS qualification is required before they
 can be described as qualified or release-admitted.

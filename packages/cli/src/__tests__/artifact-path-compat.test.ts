@@ -14,6 +14,7 @@ import {
   resolveLegacyWorkspaceArtifactPath,
   resolveWorkspaceArtifactPath,
   writeWorkspaceArtifactJson,
+  writeWorkspaceArtifactJsonSetAcrossRoots,
   writeWorkspaceArtifactText,
   withWorkspaceArtifactLock,
 } from '../utils/artifact-path-compat';
@@ -36,6 +37,74 @@ async function temporaryWorkspace(): Promise<string> {
 }
 
 describe('workspace artifact path compatibility', () => {
+  it('restores only published artifacts by moving the prior revision after disk exhaustion', async () => {
+    const root = await temporaryWorkspace();
+    const first = '.workspai/cache/first.json';
+    const second = '.workspai/cache/second.json';
+    await writeWorkspaceArtifactJson(root, first, { revision: 1 });
+    await writeWorkspaceArtifactJson(root, second, { revision: 1 });
+    const write = fsExtra.writeJson.bind(fsExtra);
+    const rename = vi.spyOn(fsExtra, 'rename');
+    const writeSpy = vi
+      .spyOn(fsExtra, 'writeJson')
+      .mockImplementation(async (file, value, options) => {
+        if (String(file).includes('second.json.')) {
+          throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        }
+        await write(file, value, options);
+      });
+    try {
+      await expect(
+        writeWorkspaceArtifactJsonSetAcrossRoots(root, first, [
+          { rootPath: root, relativePath: first, payload: { revision: 2 } },
+          { rootPath: root, relativePath: second, payload: { revision: 2 } },
+        ])
+      ).rejects.toMatchObject({ code: 'ENOSPC' });
+      expect(rename).toHaveBeenCalledWith(
+        expect.stringMatching(/first\.json\..+\.rollback$/u),
+        path.join(root, first)
+      );
+      expect(rename).not.toHaveBeenCalledWith(
+        expect.stringMatching(/second\.json\..+\.rollback$/u),
+        path.join(root, second)
+      );
+      expect(await fsExtra.readJson(path.join(root, first))).toEqual({ revision: 1 });
+      expect(await fsExtra.readJson(path.join(root, second))).toEqual({ revision: 1 });
+    } finally {
+      writeSpy.mockRestore();
+      rename.mockRestore();
+    }
+  });
+
+  it('preserves the recovery copy and reports the publishing cause when a restore is refused', async () => {
+    const root = await temporaryWorkspace();
+    const artifact = '.workspai/cache/revision.json';
+    const original = await writeWorkspaceArtifactJson(root, artifact, { revision: 1 });
+    const rename = fsExtra.rename.bind(fsExtra);
+    const spy = vi.spyOn(fsExtra, 'rename').mockImplementation(async (from, to) => {
+      if (String(from).endsWith('.rollback')) {
+        throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+      }
+      await rename(from, to);
+    });
+    vi.stubEnv('WORKSPAI_TEST_FAIL_ARTIFACT_SET_AFTER', '1');
+    try {
+      await expect(
+        writeWorkspaceArtifactJsonSetAcrossRoots(root, artifact, [
+          { rootPath: root, relativePath: artifact, payload: { revision: 2 } },
+        ])
+      ).rejects.toThrow(/Publish error: Injected artifact-set failure.*\n.*recovery copy kept/u);
+      const directory = path.dirname(original);
+      const backups = (await fsExtra.readdir(directory)).filter((file) =>
+        file.endsWith('.rollback')
+      );
+      expect(backups).toHaveLength(1);
+      expect(await fsExtra.readJson(path.join(directory, backups[0]))).toEqual({ revision: 1 });
+    } finally {
+      vi.unstubAllEnvs();
+      spy.mockRestore();
+    }
+  });
   it('treats Windows sharing violations as lock contention without masking them elsewhere', () => {
     for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
       const error = Object.assign(new Error(code), { code });

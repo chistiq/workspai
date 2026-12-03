@@ -4,18 +4,26 @@ import path from 'path';
 import { buildPolyglotLifecyclePlan, type PolyglotRuntimeUnit } from './polyglot-lifecycle-plan.js';
 import { scopedProjectPath } from './utils/scoped-project-path.js';
 import { createUvVerificationResolver } from './project-uv-verification.js';
-import { detectNodePackageManager } from './utils/node-package-manager.js';
+import { detectNodePackageManager, type NodePackageManager } from './utils/node-package-manager.js';
+import { detectPackageFramework } from './utils/backend-framework-contract.js';
+import {
+  buildProjectTaskValidation,
+  type ProjectTaskValidation,
+} from './project-task-validation.js';
+import { projectChecksFile, type ProjectCheckRequest } from './project-check-declarations.js';
 
 export const PROJECT_LIFECYCLE_CONTEXT_SCHEMA_VERSION =
   'workspai.project-lifecycle-context.v1' as const;
 export const DEFAULT_PROJECT_LIFECYCLE_CONTEXT_MAX_BYTES = 8 * 1024;
 export const MAX_PROJECT_LIFECYCLE_CONTEXT_MAX_BYTES = 64 * 1024;
 
-type LifecycleUnit = Pick<
+export type ProjectLifecycleUnit = Pick<
   PolyglotRuntimeUnit,
   'id' | 'runtime' | 'ecosystem' | 'role' | 'root' | 'manifest'
 > & {
   provenance: 'manifest-derived';
+  packageManager?: NodePackageManager;
+  framework?: NonNullable<ReturnType<typeof detectPackageFramework>>;
   stages: Array<
     PolyglotRuntimeUnit['stages'][number] & {
       cwd: string;
@@ -31,8 +39,10 @@ export type ProjectLifecycleContext = {
   schemaVersion: typeof PROJECT_LIFECYCLE_CONTEXT_SCHEMA_VERSION;
   status: 'ready' | 'no-lifecycle-units';
   project: '.';
-  selection: { path: string | null; mode: 'all-units' | 'closest-unit' };
-  units: LifecycleUnit[];
+  selection: { path: string | null; mode: 'all-units' | 'closest-unit'; requiresPath?: true };
+  units: ProjectLifecycleUnit[];
+  validation?: ProjectTaskValidation;
+  finding?: LifecycleFinding;
   omittedUnits: 0;
   budget: { maxBytes: number; usedBytes: number; accounting: 'utf8-json-with-newline' };
 };
@@ -45,7 +55,68 @@ export type ProjectLifecycleContextFailure = {
   budget?: { maxBytes: number; requiredBytes: number; accounting: 'utf8-json-with-newline' };
   message: string;
   nextActions: string[];
+  finding?: LifecycleFinding;
 };
+
+export type LifecycleFinding =
+  { code: 'unsupported-manifest'; manifest: string } | { code: 'no-supported-manifest' };
+
+const otherManifestHints: readonly [
+  name: RegExp,
+  source: RegExp,
+  handledBy?: PolyglotRuntimeUnit['runtime'],
+][] = [
+  [/^pubspec\.yaml$/u, /\.dart$/iu],
+  [/^Package\.swift$/u, /\.swift$/iu],
+  [/^build\.zig(?:\.zon)?$/u, /\.zig$/iu],
+  [/^(?:stack\.yaml|.+\.cabal)$/u, /\.(?:hs|lhs)$/iu],
+  [/^project\.clj$/u, /\.clj[cs]?$/iu, 'clojure'],
+  [/^(?:setup\.py|requirements\.txt)$/u, /\.pyi?$/iu, 'python'],
+];
+
+function findUnsupportedManifest(
+  root: string,
+  source: string,
+  selected: PolyglotRuntimeUnit[]
+): string | undefined {
+  const basename = path.posix.basename(source);
+  const matchingHints = otherManifestHints.filter(
+    ([pattern, extension]) => pattern.test(basename) || extension.test(source)
+  );
+  const file = scopedProjectPath(root, source);
+  if (!file) return undefined;
+  try {
+    const sourceIsDirectory = fs.statSync(file).isDirectory();
+    const hints = sourceIsDirectory ? otherManifestHints : matchingHints;
+    if (!hints.length) return undefined;
+    let directory = sourceIsDirectory ? source : path.posix.dirname(source);
+    for (;;) {
+      const liveDirectory = scopedProjectPath(root, directory);
+      if (!liveDirectory) return undefined;
+      const ownsSupportedUnit = selected.some((unit) => unit.root === directory);
+      const names = fs
+        .readdirSync(liveDirectory, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => entry.name)
+        .sort();
+      for (const [pattern, extension, handledBy] of hints) {
+        if (handledBy && selected.some(({ runtime }) => runtime === handledBy)) continue;
+        const name = names.find(
+          (candidate) =>
+            pattern.test(candidate) &&
+            (path.posix.join(directory, candidate) === source ||
+              extension.test(source) ||
+              (sourceIsDirectory && !ownsSupportedUnit))
+        );
+        if (name) return path.posix.join(directory, name);
+      }
+      if (directory === '.' || ownsSupportedUnit) return undefined;
+      directory = path.posix.dirname(directory);
+    }
+  } catch {
+    return undefined;
+  }
+}
 
 export function projectLifecycleContextByteBudget(value?: string | number): number {
   if (value === undefined) return DEFAULT_PROJECT_LIFECYCLE_CONTEXT_MAX_BYTES;
@@ -93,8 +164,9 @@ function selectUnits(
     );
   });
   if (candidates.length === 0) return [];
-  const closestRootLength = Math.max(...candidates.map((unit) => unit.root.length));
-  return candidates.filter((unit) => unit.root.length === closestRootLength);
+  const rootLength = (unit: PolyglotRuntimeUnit) => (unit.root === '.' ? 0 : unit.root.length);
+  const closestRootLength = Math.max(...candidates.map(rootLength));
+  return candidates.filter((unit) => rootLength(unit) === closestRootLength);
 }
 
 function byteLength(value: unknown): number {
@@ -106,7 +178,7 @@ function focusedNodeCheck(
   root: string,
   unit: PolyglotRuntimeUnit,
   selected: string | null
-): LifecycleUnit['stages'][number] | undefined {
+): ProjectLifecycleUnit['stages'][number] | undefined {
   if (!selected || !/\.(?:test|spec)\.[cm]?[jt]sx?$/iu.test(selected)) return undefined;
   const relative = path.posix.relative(unit.root, selected);
   const manifest = scopedProjectPath(root, unit.manifest);
@@ -153,6 +225,8 @@ export function buildProjectLifecycleContext(
     maxBytes?: string | number;
     includeWorkspaceMembers?: boolean;
     requireExistingPath?: boolean;
+    observeInBrowser?: boolean;
+    requestedChecks?: readonly ProjectCheckRequest[];
   } = {}
 ): ProjectLifecycleContext | ProjectLifecycleContextFailure {
   const selectedPath = normalizeRelativeSelection(options.path);
@@ -160,9 +234,7 @@ export function buildProjectLifecycleContext(
   const selection = { path: selectedPath, mode } as const;
   const maxBytes = projectLifecycleContextByteBudget(options.maxBytes);
   const verifiedPath =
-    options.requireExistingPath && selectedPath !== null
-      ? scopedProjectPath(projectPath, selectedPath)
-      : undefined;
+    selectedPath !== null ? scopedProjectPath(projectPath, selectedPath) : undefined;
   if (options.requireExistingPath && !verifiedPath) {
     return {
       schemaVersion: PROJECT_LIFECYCLE_CONTEXT_SCHEMA_VERSION,
@@ -177,40 +249,44 @@ export function buildProjectLifecycleContext(
   }
   // Execution plans suppress members owned by a workspace runner to avoid
   // duplicate runs. A targeted read must still discover the closest package.
-  const plan = buildPolyglotLifecyclePlan(projectPath, {
+  const canonicalRoot = verifiedPath ? fs.realpathSync(projectPath) : projectPath;
+  const plan = buildPolyglotLifecyclePlan(canonicalRoot, {
     includeWorkspaceMembers: selectedPath !== null || options.includeWorkspaceMembers === true,
+    taskContext: { canonicalSourcePath: verifiedPath },
   });
   const effectivePath = verifiedPath
-    ? path.relative(fs.realpathSync(projectPath), verifiedPath).split(path.sep).join('/') || '.'
+    ? path.relative(canonicalRoot, verifiedPath).split(path.sep).join('/') || '.'
     : selectedPath;
-  const selected = selectUnits(plan.units, effectivePath).filter(
-    (unit) =>
-      !options.requireExistingPath ||
-      (scopedProjectPath(projectPath, unit.manifest) &&
-        (!unit.workspaceOwner || scopedProjectPath(projectPath, unit.workspaceOwner.manifest)))
-  );
-  if (selectedPath !== null && selected.length === 0) {
-    return {
-      schemaVersion: PROJECT_LIFECYCLE_CONTEXT_SCHEMA_VERSION,
-      status: 'path-not-mapped',
-      project: '.',
-      selection,
-      message:
-        'The selected path does not map to a discovered runtime unit; no lifecycle command was inferred.',
-      nextActions: [
-        'Use a path inside a discovered package, select its manifest, or omit --path to inspect all discovered units.',
-      ],
-    };
-  }
   const scoped = options.requireExistingPath || options.includeWorkspaceMembers;
-  const resolveUv = scoped ? createUvVerificationResolver(projectPath) : undefined;
-  const units: LifecycleUnit[] = selected.map((unit) => {
+  const eligible = plan.units.filter(
+    (unit) =>
+      scopedProjectPath(canonicalRoot, unit.manifest) &&
+      (!unit.workspaceOwner || scopedProjectPath(canonicalRoot, unit.workspaceOwner.manifest))
+  );
+  const selected =
+    effectivePath && path.posix.basename(effectivePath) === projectChecksFile
+      ? eligible.filter(({ root }) => root === path.posix.dirname(effectivePath))
+      : selectUnits(eligible, effectivePath);
+  const unsupportedManifest =
+    verifiedPath && effectivePath
+      ? findUnsupportedManifest(canonicalRoot, effectivePath, selected)
+      : selectedPath === null && selected.length === 0
+        ? findUnsupportedManifest(canonicalRoot, '.', [])
+        : undefined;
+  const resolveUv = scoped ? createUvVerificationResolver(canonicalRoot) : undefined;
+  const units: ProjectLifecycleUnit[] = (unsupportedManifest ? [] : selected).map((unit) => {
     const uv = unit.runtime === 'python' ? resolveUv?.(unit, effectivePath) : undefined;
     const focused =
       scoped && (unit.runtime === 'node' || unit.runtime === 'bun')
-        ? focusedNodeCheck(projectPath, unit, effectivePath)
+        ? focusedNodeCheck(canonicalRoot, unit, effectivePath)
         : undefined;
     const scopedTest = uv?.test ?? focused;
+    const unitRoot = scopedProjectPath(canonicalRoot, unit.root);
+    const framework = unitRoot ? detectPackageFramework(unitRoot, unit.runtime) : undefined;
+    const packageManager =
+      unitRoot && (unit.runtime === 'node' || unit.runtime === 'bun')
+        ? (unit.workspaceOwner?.packageManager ?? detectNodePackageManager(unitRoot))
+        : undefined;
     const stages = unit.stages
       .filter((stage) =>
         stage.stage === 'init' ? !uv : stage.stage === 'test' ? !uv && !focused : true
@@ -224,16 +300,58 @@ export function buildProjectLifecycleContext(
       root: unit.root,
       manifest: unit.manifest,
       provenance: 'manifest-derived',
+      ...(packageManager ? { packageManager } : {}),
+      ...(framework ? { framework } : {}),
       stages: scopedTest ? [...stages, scopedTest] : stages,
       ...(unit.workspaceOwner ? { workspaceOwner: unit.workspaceOwner } : {}),
     };
   });
+  const validation =
+    (!plan.taskPathRequired || options.requestedChecks?.length) &&
+    (selectedPath === null || verifiedPath)
+      ? buildProjectTaskValidation(canonicalRoot, units, effectivePath ?? undefined, {
+          observeInBrowser: options.observeInBrowser,
+          requestedChecks: options.requestedChecks,
+          requiresPath: plan.taskPathRequired,
+          ...(unsupportedManifest
+            ? { unsupportedRoot: path.posix.dirname(unsupportedManifest) }
+            : {}),
+        })
+      : undefined;
+  const finding: LifecycleFinding | undefined = unsupportedManifest
+    ? { code: 'unsupported-manifest', manifest: unsupportedManifest }
+    : verifiedPath && !units.length && !validation?.checks.length
+      ? { code: 'no-supported-manifest' }
+      : undefined;
+  if (selectedPath !== null && !units.length && !validation) {
+    return {
+      schemaVersion: PROJECT_LIFECYCLE_CONTEXT_SCHEMA_VERSION,
+      status: 'path-not-mapped',
+      project: '.',
+      selection,
+      ...(finding ? { finding } : {}),
+      message: unsupportedManifest
+        ? 'The selected path is owned by a manifest without a supported lifecycle adapter.'
+        : 'The selected path does not map to a discovered runtime unit; no lifecycle command was inferred.',
+      nextActions: [
+        unsupportedManifest
+          ? 'Inspect the reported manifest and choose a package-local repository check, or explicitly select a check declared in workspai.checks.json.'
+          : 'Use a path inside a discovered package, select its manifest, or omit --path to inspect all discovered units.',
+      ],
+    };
+  }
   const context: ProjectLifecycleContext = {
     schemaVersion: PROJECT_LIFECYCLE_CONTEXT_SCHEMA_VERSION,
-    status: units.length > 0 ? 'ready' : 'no-lifecycle-units',
+    status: units.length > 0 || validation?.checks.length ? 'ready' : 'no-lifecycle-units',
     project: '.',
-    selection,
+    selection: {
+      ...selection,
+      path: effectivePath,
+      ...(selectedPath === null && plan.taskPathRequired ? { requiresPath: true } : {}),
+    },
     units,
+    ...(validation ? { validation } : {}),
+    ...(finding ? { finding } : {}),
     omittedUnits: 0,
     budget: { maxBytes, usedBytes: 0, accounting: 'utf8-json-with-newline' },
   };

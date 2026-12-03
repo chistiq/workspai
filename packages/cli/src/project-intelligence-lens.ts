@@ -8,6 +8,8 @@ import {
   AGENT_CONTEXT_GUIDANCE,
   AGENT_RESPONSE_GUIDANCE,
   buildAgentEntryGuidance,
+  PROJECT_TASK_CONTEXT_COMMAND,
+  PROJECT_TASK_READ_ORDER,
 } from './agent-output-guidance.js';
 
 import type {
@@ -1253,7 +1255,7 @@ export async function buildProjectContextAgent(
     agentRouting: {
       enforcement: 'required',
       mandatoryPreflight: {
-        command: 'workspai agent context --task "<user request>" --for-agent generic --project .',
+        command: PROJECT_TASK_CONTEXT_COMMAND,
         successCondition: 'ready-or-disclosed-partial',
       },
       workspaceLocator: {
@@ -1273,12 +1275,7 @@ export async function buildProjectContextAgent(
         'infrastructure-change',
         'release-readiness',
       ],
-      requiredReadOrder: [
-        PROJECT_AGENT_ENTRY_RELATIVE_PATH,
-        'command:workspai agent context --task "<user request>" --for-agent generic --project .',
-        'continuation:grounding.requiredReadOrder',
-        'source:targeted-live-files',
-      ],
+      requiredReadOrder: [PROJECT_AGENT_ENTRY_RELATIVE_PATH, ...PROJECT_TASK_READ_ORDER],
       degradedMode: {
         allowCompleteArchitectureClaims: false,
         requireDisclosure: true,
@@ -1435,12 +1432,11 @@ function buildProjectAgentsSection(context: ProjectContextAgent): string {
 - Project: \`${context.project.name}\`
 - Workspace identity: \`${context.workspace.name}\` (logical name, not a filesystem path)
 - Entry contract: \`${PROJECT_AGENT_ENTRY_RELATIVE_PATH}\`
-
-Before source discovery, implementation/test reads or Workspai architecture claims:
+- For cross-project work, resolve \`${context.workspace.contract}\` at the workspace root.
 
 ${projectTaskEntryWorkflow()}
 
-Authority: Workspai evidence owns identity, topology, goals, readiness, and verification. Live source and repository-authored rules own exact implementation and source conventions.`;
+Workspai owns grounding and verification evidence. Live source and authored rules govern implementation.`;
 }
 
 function escapeRegExp(value: string): string {

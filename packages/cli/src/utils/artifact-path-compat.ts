@@ -361,7 +361,8 @@ async function syncFileHandleForArtifact(handle: Awaited<ReturnType<typeof open>
 async function replaceArtifactAtomically(
   workspacePath: string,
   primaryPath: string,
-  writeTemporary: (temporaryPath: string) => Promise<void>
+  writeTemporary: (temporaryPath: string) => Promise<void>,
+  markChanged?: () => void
 ): Promise<void> {
   await ensureArtifactParentIsContained(workspacePath, primaryPath);
   const parent = path.dirname(primaryPath);
@@ -390,11 +391,14 @@ async function replaceArtifactAtomically(
     }
     try {
       await fsExtra.rename(temporaryPath, primaryPath);
+      markChanged?.();
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'EEXIST' && code !== 'EPERM') {
         throw error;
       }
+      // Overwrite may remove the primary before the move itself succeeds.
+      markChanged?.();
       await fsExtra.move(temporaryPath, primaryPath, { overwrite: true });
     }
   } finally {
@@ -560,7 +564,8 @@ export async function writeWorkspaceArtifactJsonSet(
 export async function writeWorkspaceArtifactJsonSetAcrossRoots(
   workspacePath: string,
   lockRelativePath: string,
-  artifacts: readonly { rootPath: string; relativePath: string; payload: unknown }[]
+  artifacts: readonly { rootPath: string; relativePath: string; payload: unknown }[],
+  beforePublish?: () => Promise<void>
 ): Promise<string[]> {
   if (artifacts.length === 0) return [];
   const normalized = artifacts.map((artifact) => ({
@@ -579,12 +584,15 @@ export async function writeWorkspaceArtifactJsonSetAcrossRoots(
   }
 
   return withWorkspaceArtifactLock(workspacePath, lockRelativePath, async () => {
+    await beforePublish?.();
     const transactionId = randomUUID();
     const preimages: Array<{
       path: string;
       rootPath: string;
       exists: boolean;
       backupPath: string | null;
+      changed: boolean;
+      retainBackup: boolean;
     }> = [];
     try {
       for (const artifact of normalized) {
@@ -594,6 +602,8 @@ export async function writeWorkspaceArtifactJsonSetAcrossRoots(
           rootPath: artifact.rootPath,
           exists,
           backupPath: null as string | null,
+          changed: false,
+          retainBackup: false,
         };
         preimages.push(preimage);
         if (exists) {
@@ -617,8 +627,13 @@ export async function writeWorkspaceArtifactJsonSetAcrossRoots(
       }
       for (let index = 0; index < normalized.length; index += 1) {
         const artifact = normalized[index];
-        await replaceArtifactAtomically(artifact.rootPath, artifact.path, (temporaryPath) =>
-          fsExtra.writeJson(temporaryPath, artifact.payload, { spaces: 2 })
+        await replaceArtifactAtomically(
+          artifact.rootPath,
+          artifact.path,
+          (temporaryPath) => fsExtra.writeJson(temporaryPath, artifact.payload, { spaces: 2 }),
+          () => {
+            preimages[index].changed = true;
+          }
         );
         const failAfter = Number(process.env.WORKSPAI_TEST_FAIL_ARTIFACT_SET_AFTER ?? 0);
         if (Number.isInteger(failAfter) && failAfter === index + 1) {
@@ -633,32 +648,46 @@ export async function writeWorkspaceArtifactJsonSetAcrossRoots(
       }
       return normalized.map((artifact) => artifact.path);
     } catch (error) {
-      const restorations = await Promise.allSettled(
-        preimages.map(async (preimage) => {
+      const failures: Error[] = [];
+      for (const preimage of preimages.slice().reverse()) {
+        if (!preimage.changed) continue;
+        try {
           if (!preimage.exists) {
-            await fsExtra.remove(preimage.path);
-            return;
+            await ensureArtifactParentIsContained(preimage.rootPath, preimage.path);
+            await fsExtra.unlink(preimage.path).catch((unlinkError: NodeJS.ErrnoException) => {
+              if (unlinkError.code !== 'ENOENT') throw unlinkError;
+            });
+          } else if (preimage.backupPath) {
+            await assertExistingArtifactIsContained(preimage.rootPath, preimage.backupPath);
+            // The preimage already lives beside the primary. A rename restores
+            // it without allocating another copy of a potentially large graph.
+            await fsExtra.rename(preimage.backupPath, preimage.path);
           }
-          if (!preimage.backupPath) return;
-          await replaceArtifactAtomically(preimage.rootPath, preimage.path, (temporaryPath) =>
-            copyFile(preimage.backupPath as string, temporaryPath)
+        } catch (restoreError) {
+          preimage.retainBackup = preimage.backupPath !== null;
+          failures.push(
+            new Error(
+              preimage.retainBackup
+                ? `Could not restore ${preimage.path}; recovery copy kept at ${preimage.backupPath}.`
+                : `Could not remove newly published artifact ${preimage.path}.`,
+              { cause: restoreError }
+            )
           );
-        })
-      );
-      const failures = restorations.filter(
-        (result): result is PromiseRejectedResult => result.status === 'rejected'
-      );
+        }
+      }
       if (failures.length > 0) {
+        const cause = error instanceof Error ? error.message : String(error);
         throw new AggregateError(
-          [error, ...failures.map((failure) => failure.reason)],
-          'Workspace artifact transaction failed and rollback was incomplete.'
+          [error, ...failures],
+          `Workspace artifact transaction failed and rollback was incomplete. Publish error: ${cause}\n${failures.map((failure) => failure.message).join('\n')}`,
+          { cause: error }
         );
       }
       throw error;
     } finally {
       await Promise.all(
         preimages.map((preimage) =>
-          preimage.backupPath
+          preimage.backupPath && !preimage.retainBackup
             ? fsExtra.remove(preimage.backupPath).catch(() => undefined)
             : Promise.resolve()
         )

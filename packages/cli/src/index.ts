@@ -9077,6 +9077,10 @@ agentCommand
     '--workspace-default',
     'Use the managed central workspace after user approval and validate exact project membership'
   )
+  .option(
+    '--refresh-if-stale',
+    'Authorize an incremental Model/Graph and project-reference update for stale inputs in the selected project'
+  )
   .option('--for-agent <agent>', 'Agent host identifier', 'generic')
   .option('--view <view>', 'Context representation: full (default) or route')
   .option('--limit <count>', 'Maximum project-scoped Graph matches (1–12; full 8, route 4)')
@@ -9092,6 +9096,7 @@ agentCommand
       path?: string;
       workspace?: string;
       workspaceDefault?: boolean;
+      refreshIfStale?: boolean;
       forAgent?: string;
       view?: string;
       limit?: string;
@@ -9108,6 +9113,7 @@ agentCommand
           projectSelected: options.project !== undefined,
           canonicalWorkspacePath: options.workspace,
           managedDefaultWorkspace: options.workspaceDefault,
+          refreshIfStale: options.refreshIfStale,
           task: options.task,
           ...(options.path === undefined ? {} : { path: options.path }),
           forAgent: options.forAgent,
@@ -9136,6 +9142,38 @@ agentCommand
       }
     }
   );
+
+agentCommand
+  .command('handoff')
+  .description('Prepare and deliver read-only project context for a trusted host event on stdin')
+  .option(
+    '--for-agent <host>',
+    'Host event format (generic, codex, claude, gemini, copilot)',
+    'generic'
+  )
+  .option('--project <path>', 'Absolute project root explicitly selected by the host or operator')
+  .action(async (options: { forAgent: string; project?: string }) => {
+    const { AGENT_HANDOFF_HOSTS, readAgentHandoffInput, runAgentHandoff } =
+      await import('./agent-handoff.js');
+    const host = AGENT_HANDOFF_HOSTS.find((candidate) => candidate === options.forAgent);
+    if (!host) throw new Error('Unsupported agent handoff host.');
+    let payload: unknown;
+    try {
+      payload = await readAgentHandoffInput(process.stdin);
+    } catch {
+      // Emit the same portable outcome for invalid JSON, encoding and oversize inputs.
+      payload = undefined;
+    }
+    console.log(
+      JSON.stringify(
+        await runAgentHandoff({
+          host,
+          payload,
+          explicitProject: options.project,
+        })
+      )
+    );
+  });
 
 registerAgentFrameworkCommands(agentCommand);
 
@@ -9214,6 +9252,12 @@ lifecycleCommand
     '--path <relative-path>',
     'Select the closest runtime unit containing this source or manifest'
   )
+  .option(
+    '--check <name>',
+    'Resolve a declared check in the selected package (repeat up to three times)',
+    (value: string, checks: string[]) => [...checks, value],
+    [] as string[]
+  )
   .option('--max-bytes <bytes>', 'Maximum UTF-8 JSON output size (default 8192)')
   .option('--strict', 'Require an existing in-project path and return exit 2 for a refused plan')
   .option('--json', 'Emit the versioned machine-readable context')
@@ -9221,23 +9265,43 @@ lifecycleCommand
     async (options: {
       project: string;
       path?: string;
+      check: string[];
       maxBytes?: string;
       json?: boolean;
       strict?: boolean;
     }) => {
       try {
         const { buildProjectLifecycleContext } = await import('./project-lifecycle-context.js');
+        const { parseProjectCheckRequest, projectCheckNamesLimit } =
+          await import('./project-check-declarations.js');
+        if (options.check.length > projectCheckNamesLimit) {
+          throw new Error(`Select up to ${projectCheckNamesLimit} checks per lifecycle plan.`);
+        }
         const context = buildProjectLifecycleContext(options.project, {
           path: options.path,
           maxBytes: options.maxBytes,
-          requireExistingPath: options.strict,
+          requireExistingPath:
+            options.strict && (options.path !== undefined || !options.check.length),
+          requestedChecks: options.check.map(parseProjectCheckRequest),
         });
-        if (options.strict && context.status !== 'ready') process.exitCode = 2;
+        if (
+          options.strict &&
+          (context.status !== 'ready' ||
+            context.validation?.requestedChecks?.some(({ status }) => status !== 'found'))
+        )
+          process.exitCode = 2;
         if (options.json) {
           console.log(JSON.stringify(context));
         } else if (context.status === 'ready' || context.status === 'no-lifecycle-units') {
           console.log(chalk.bold('Workspai project lifecycle context'));
           console.log(chalk.gray(`Scope: ${context.selection.path ?? 'all runtime units'}`));
+          if (context.selection.requiresPath) {
+            console.log(
+              chalk.gray(
+                'Select the affected source or manifest with --path before choosing a check.'
+              )
+            );
+          }
           for (const unit of context.units) {
             console.log('');
             console.log(
@@ -9254,6 +9318,28 @@ lifecycleCommand
             console.log(
               chalk.yellow('No supported manifest-backed lifecycle unit was discovered.')
             );
+          }
+          for (const check of context.validation?.checks ?? []) {
+            console.log(`  ${check.kind}: ${check.command} [${check.cwd}; ${check.manifest}]`);
+          }
+          for (const { name, status } of context.validation?.requestedChecks ?? []) {
+            console.log(`  Requested ${name}: ${status}`);
+          }
+          if (context.finding) {
+            const reason =
+              context.finding.code === 'unsupported-manifest'
+                ? context.finding.manifest
+                : context.finding.code;
+            console.log(chalk.yellow(`Lifecycle coverage: ${reason}`));
+          }
+          const behavior = context.validation?.behavior;
+          if (behavior) {
+            console.log(chalk.gray(`UI observation: ${behavior.source} [host not observed]`));
+            if (behavior.preview) {
+              console.log(
+                `  Preview candidate: ${behavior.preview.command} [${behavior.preview.cwd}]`
+              );
+            }
           }
           console.log(
             chalk.gray(`Output: ${context.budget.usedBytes}/${context.budget.maxBytes} bytes`)

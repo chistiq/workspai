@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://workspai.dev/schemas/workspace-intelligence/agent-handoff.v1.json",
+  "title": "Workspai Agent Handoff",
+  "description": "Machine-local generic host response. A prepared receipt identifies the generated route. It carries no assertion that the host delivered it or executed a tool.",
+  "type": "object",
+  "required": ["schemaVersion", "status"],
+  "properties": {
+    "schemaVersion": { "const": "workspai.agent-handoff.v1" }
+  },
+  "oneOf": [
+    {
+      "required": ["route", "projectRoot", "receipt"],
+      "properties": {
+        "status": { "const": "prepared" },
+        "route": {
+          "type": "object",
+          "$ref": "agent-task-route.v1.json",
+          "properties": { "status": { "enum": ["ready", "partial"] } }
+        },
+        "projectRoot": {
+          "description": "Absolute machine-local execution root. Do not copy into portable evidence.",
+          "type": "string",
+          "minLength": 1
+        },
+        "rootFromSessionCwd": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "receipt": {
+          "type": "object",
+          "required": ["id", "host", "preparedAt", "routeHash", "hostDelivery", "firstToolCwd"],
+          "properties": {
+            "id": { "type": "string", "format": "uuid" },
+            "host": { "const": "generic" },
+            "preparedAt": { "type": "string", "format": "date-time" },
+            "sessionRef": { "$ref": "#/$defs/digest" },
+            "requestRef": { "$ref": "#/$defs/digest" },
+            "routeHash": { "$ref": "#/$defs/digest" },
+            "hostDelivery": { "const": "not-observed" },
+            "firstToolCwd": { "const": "not-observed" }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "required": ["reason"],
+      "properties": {
+        "status": { "const": "project-selection-required" },
+        "reason": { "enum": ["workspace-root", "project-binding-unverified"] }
+      }
+    },
+    {
+      "required": ["reason"],
+      "properties": {
+        "status": { "const": "skipped" },
+        "reason": {
+          "enum": [
+            "unsupported-event",
+            "unmanaged-directory",
+            "invalid-input",
+            "context-unavailable"
+          ]
+        }
+      }
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

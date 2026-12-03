@@ -5,6 +5,40 @@
 > `rapidkit` commands and `.rapidkit` paths. Use the [CLI README](./README.md) and
 > [Command Reference](./docs/commands-reference.md) for current usage.
 
+## Planned Release: v0.84.0 (publication pending)
+
+Prepared December 3, 2026. **Publication status: pending.**
+
+Workspai CLI 0.84.0 delivers package-scoped task context, improves workspace
+artifact recovery, and updates the OpenRouter gateway starter SDKs.
+
+### Agent handoff and project checks
+
+- `agent handoff` prepares a bounded route for Codex, Claude Code, Gemini CLI,
+  Copilot, and programmatic hosts. Generated instructions distinguish
+  workspace-wide discovery from commands run in a selected project.
+- Task routes identify the package that owns a file, its runtime and
+  framework evidence, and the declared directory for checks and previews.
+  Named npm scripts, Make targets, and `workspai.checks.json` declarations
+  can be selected explicitly.
+- Project-scoped Graph retrieval identifies relevant source and evidence.
+  An explicit refresh can update a snapshot that is stale only in the
+  selected project.
+
+### SDKs, security, and recovery
+
+- The source-ready OpenRouter kits use `@openrouter/sdk` `1.5.172` and
+  `openrouter` `1.3.239`. The Agent Framework candidate file prepares five
+  package updates for review by the admission matrix.
+- The lockfile uses `cross-spawn` `7.1.2` for CVE-2026-137199. Artifact
+  rollback restores prior revisions and retains recovery copies when a
+  restore fails.
+
+After publication, install `workspai@0.84.0` or the optional alias
+`wspai@0.84.0`. See the
+[full v0.84.0 release notes](https://github.com/chistiq/workspai/blob/main/packages/cli/releases/RELEASE_NOTES_v0.84.0.md)
+for the candidate versions and release gates.
+
 ## v0.83.0 (November 24, 2026)
 
 **Publication status: Published November 24, 2026.**

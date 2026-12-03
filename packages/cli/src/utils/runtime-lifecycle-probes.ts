@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 
 import type { BackendRuntimeFamily } from './backend-framework-contract.js';
+import { detectNodeRuntime } from './node-package-manager.js';
 import type { RuntimeCommand } from './runtime-adapters.js';
 import { isCoreDelegatedProjectCommand, hasNpmRuntimeExecutor } from './runtime-executors.js';
 import { buildRuntimeCommandSupport } from './support-matrix.js';
@@ -278,11 +279,7 @@ function probeManifestRuntime(
       }
       return command === 'init' && pathExists(path.join(projectRoot, 'package.json'));
     case 'bun':
-      if (
-        pathExists(path.join(projectRoot, 'bunfig.toml')) ||
-        pathExists(path.join(projectRoot, '.bunfig.toml')) ||
-        pathExists(path.join(projectRoot, 'bun.lock'))
-      ) {
+      if (detectNodeRuntime(projectRoot) === 'bun') {
         return (
           command === 'init' ||
           command === 'dev' ||

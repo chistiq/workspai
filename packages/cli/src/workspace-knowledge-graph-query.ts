@@ -226,11 +226,14 @@ export type ProjectRouteRelationHint = {
   kind: 'imports' | 'calls' | 'tests';
 };
 
+export type ProjectRouteRelationAnchor = { id: string; artifact: string; terms: string[] };
+
 /** Use one hop of already indexed evidence, never an unbounded search or a foreign path. */
 export function projectRouteRelationHint(
   graph: WorkspaceKnowledgeGraph,
   project: string,
-  seeds: Array<{ id: string; artifact: string }>
+  seeds: ProjectRouteRelationAnchor[],
+  options: { allowImportHint: boolean }
 ): ProjectRouteRelationHint | undefined {
   const index = queryIndex(graph);
   const seedPaths = new Set(seeds.map((seed) => seed.artifact));
@@ -250,9 +253,13 @@ export function projectRouteRelationHint(
     const anchor = file ?? index.entitiesById.get(seed.id);
     if (anchor?.projectId !== project) continue;
     const edges = index.adjacency.get(anchor.id) ?? [];
+    const subjects = options.allowImportHint
+      ? []
+      : searchQualifiers(seed.terms).filter((term) => !TASK_WORKFLOW_TERMS.has(term));
     for (const edge of edges.slice(0, 96)) {
       const { kind } = edge;
       if (kind !== 'imports' && kind !== 'calls' && kind !== 'tests') continue;
+      if (kind === 'imports' && !options.allowImportHint) continue;
       if (kind !== 'tests' && edge.direction !== 'forward') continue;
       const relation = index.relationsById.get(edge.relationId);
       if (
@@ -279,23 +286,31 @@ export function projectRouteRelationHint(
             entry?.freshness === 'fresh' && knowledgeProofMatchesProjectScope(graph, entry, project)
         );
       if (!proof || seedPaths.has(proof.artifact)) continue;
-      const previous = candidates.get(proof.artifact);
-      const sources = previous?.sources ?? new Set<string>();
-      sources.add(seed.artifact);
-      if (!previous || kind === 'calls' || kind === 'tests') {
-        candidates.set(proof.artifact, {
-          entityId: other.id,
-          proof,
-          relationId: relation.id,
-          kind,
-          sources,
-          call: kind === 'calls' || previous?.call === true,
-        });
+      // Displacing a direct match requires calls to the same target from
+      // independently matched files that share a task subject.
+      const keys =
+        kind === 'calls' && !options.allowImportHint
+          ? subjects.map((subject) => `${other.id}\0${subject}`)
+          : [proof.artifact];
+      for (const key of keys) {
+        const previous = candidates.get(key);
+        const sources = previous?.sources ?? new Set<string>();
+        sources.add(seed.artifact);
+        if (!previous || kind === 'tests' || (kind === 'calls' && previous.kind !== 'tests')) {
+          candidates.set(key, {
+            entityId: other.id,
+            proof,
+            relationId: relation.id,
+            kind,
+            sources,
+            call: kind === 'calls' || previous?.call === true,
+          });
+        }
       }
     }
   }
-  // Two independent anchors or direct test evidence can displace a lexical
-  // result. A lone import is common infrastructure and supplies weak ranking.
+  // Shared imports fill spare slots. A full route can prioritize a corroborated
+  // call or a direct test relation.
   return [...candidates.values()]
     .filter((candidate) => candidate.sources.size >= 2 || candidate.kind === 'tests')
     .sort(
@@ -420,6 +435,8 @@ export type WorkspaceKnowledgeSearchOptions = {
   projection?: 'full' | 'agent';
   /** Internal deterministic relaxation for long goal statements. */
   minimumTermMatches?: number;
+  /** Match source files using their indexed definitions within a scoped task route. */
+  matchFileSymbols?: boolean;
 };
 
 export type WorkspaceKnowledgeSearchBudget = {
@@ -553,6 +570,7 @@ const NATURAL_LANGUAGE_STOPWORDS = new Set([
   'a',
   'an',
   'and',
+  'any',
   'are',
   'as',
   'at',
@@ -585,6 +603,7 @@ const NATURAL_LANGUAGE_STOPWORDS = new Set([
   'of',
   'on',
   'or',
+  'other',
   'our',
   'show',
   'should',
@@ -691,7 +710,12 @@ type SearchDocument = {
   allTokens: Set<string>;
 };
 
-function searchDocument(entity: WorkspaceKnowledgeEntity): SearchDocument {
+type FileSymbolEvidence = { graph: WorkspaceKnowledgeGraph; terms: string[] };
+
+function searchDocument(
+  entity: WorkspaceKnowledgeEntity,
+  fileEvidence?: FileSymbolEvidence
+): SearchDocument {
   const label = normalized(entity.label);
   const identity = normalized(entity.identity.key);
   const aliases = entity.identity.aliases.map(normalized);
@@ -700,6 +724,38 @@ function searchDocument(entity: WorkspaceKnowledgeEntity): SearchDocument {
   const labelTokens = new Set(searchTokens(entity.label));
   const identityTokens = new Set(searchTokens(entity.identity.key));
   const aliasTokens = new Set(entity.identity.aliases.flatMap(searchTokens));
+  if (
+    fileEvidence &&
+    fileEvidence.terms.length >= 2 &&
+    entity.kind === 'file' &&
+    entity.projectId &&
+    typeof entity.attributes.artifact === 'string'
+  ) {
+    const index = queryIndex(fileEvidence.graph);
+    const symbolTokens = new Set<string>();
+    for (const edge of index.adjacency.get(entity.id) ?? []) {
+      if (edge.direction !== 'forward' || edge.kind !== 'defines') continue;
+      const symbol = index.entitiesById.get(edge.to);
+      if (symbol?.kind !== 'symbol' || symbol.projectId !== entity.projectId) continue;
+      if (
+        !edge.proofIds.some((id) => {
+          const proof = index.proofsById.get(id);
+          return proof?.freshness === 'fresh' && proof.artifact === entity.attributes.artifact;
+        })
+      )
+        continue;
+      for (const token of searchTokens(symbol.label)) symbolTokens.add(token);
+    }
+    const fileTokens = new Set([
+      ...labelTokens,
+      ...identityTokens,
+      ...aliasTokens,
+      ...symbolTokens,
+    ]);
+    if (matchedSearchTerms(fileTokens, fileEvidence.terms) >= 2) {
+      for (const token of symbolTokens) identityTokens.add(token);
+    }
+  }
   return {
     entity,
     label,
@@ -742,9 +798,16 @@ function documentMatchesTerm(document: SearchDocument, term: string): boolean {
 /** Lexical explanation only; it is not a semantic implementation/test binding. */
 export function knowledgeSearchMatchTerms(
   entity: WorkspaceKnowledgeEntity,
-  query: string
+  query: string,
+  fileGraph?: WorkspaceKnowledgeGraph
 ): string[] {
-  const document = searchDocument(entity);
+  let fileEvidence: FileSymbolEvidence | undefined;
+  if (fileGraph && entity.kind === 'file') {
+    const projectTerms = new Set(searchTokens(entity.projectId ?? ''));
+    const subject = knowledgeSearchSubjectTerms(query).filter((term) => !projectTerms.has(term));
+    fileEvidence = { graph: fileGraph, terms: searchQualifiers(subject, query) };
+  }
+  const document = searchDocument(entity, fileEvidence);
   return [...new Set(searchTokens(query))].filter(
     (term) => !NATURAL_LANGUAGE_STOPWORDS.has(term) && documentMatchesTerm(document, term)
   );
@@ -840,17 +903,17 @@ function generatedOrVendoredPenalty(
     : 0;
 }
 
-function matchedSearchTerms(document: SearchDocument, terms: string[]): number {
+function matchedSearchTerms(tokens: ReadonlySet<string>, terms: string[]): number {
   // Count distinct document concepts rather than query aliases that happen to
   // hit the same token. For example, camel-case expansion yields both
   // "typescript" and "type"; those must not satisfy a two-term threshold by
   // matching the single document token "typescript" twice.
   const matchedDocumentTokens = new Set<string>();
   for (const term of terms) {
-    const exact = document.allTokens.has(term) ? term : undefined;
+    const exact = tokens.has(term) ? term : undefined;
     const prefix =
       exact === undefined && term.length >= 3
-        ? [...document.allTokens].find(
+        ? [...tokens].find(
             (token) => matchesSearchPrefix(token, term) && !matchedDocumentTokens.has(token)
           )
         : undefined;
@@ -866,7 +929,7 @@ function matchedIdentityTerms(document: SearchDocument, terms: string[]): number
     ...document.identityTokens,
     ...document.aliasTokens,
   ]);
-  return matchedSearchTerms({ ...document, allTokens: identityTokens }, terms);
+  return matchedSearchTerms(identityTokens, terms);
 }
 
 const LANGUAGE_QUERY_TERMS = new Map<string, string>([
@@ -910,9 +973,32 @@ const LANGUAGE_QUERY_TERMS = new Map<string, string>([
   ['vue', 'vue'],
 ]);
 
-function requestedLanguages(terms: string[]): Set<string> {
+const AMBIGUOUS_LANGUAGE_TERMS = new Set([
+  'ada',
+  'assembly',
+  'c',
+  'dart',
+  'go',
+  'js',
+  'py',
+  'r',
+  'rust',
+  'swift',
+  'ts',
+]);
+
+function namesLanguage(query: string, term: string): boolean {
+  if (query.trim().toLowerCase() === term) return true;
+  const context = new RegExp(
+    `(?:\\b(?:in|using|written in)\\s+${term}\\b|\\b${term}\\s+(?:code|language|source|files?|tests?|modules?|packages?|compiler|runtime|sdk|implementation|api|router|parser|server|backend|bindings?)\\b|\\b\\w+\\.${term}\\b)`,
+    'iu'
+  );
+  return context.test(query);
+}
+
+function requestedLanguages(terms: Set<string>): Set<string> {
   const languages = new Set(
-    terms
+    [...terms]
       .map((term) => LANGUAGE_QUERY_TERMS.get(term))
       .filter((language): language is string => Boolean(language))
   );
@@ -921,8 +1007,7 @@ function requestedLanguages(terms: string[]): Set<string> {
   // of filtering the graph down to JavaScript-only entities. Requiring either
   // the compact `nodejs` token or the `node` + `js` pair avoids interpreting a
   // generic graph "node" query as a language constraint.
-  const explicitNodeRuntime =
-    terms.includes('nodejs') || (terms.includes('node') && terms.includes('js'));
+  const explicitNodeRuntime = terms.has('nodejs') || (terms.has('node') && terms.has('js'));
   if (explicitNodeRuntime) {
     languages.add('javascript');
     languages.add('typescript');
@@ -930,8 +1015,14 @@ function requestedLanguages(terms: string[]): Set<string> {
   return languages;
 }
 
-function requestedLanguageTerms(terms: string[]): Set<string> {
-  const languageTerms = new Set(terms.filter((term) => LANGUAGE_QUERY_TERMS.has(term)));
+function requestedLanguageTerms(terms: string[], query?: string): Set<string> {
+  const languageTerms = new Set(
+    terms.filter(
+      (term) =>
+        LANGUAGE_QUERY_TERMS.has(term) &&
+        (!query || !AMBIGUOUS_LANGUAGE_TERMS.has(term) || namesLanguage(query, term))
+    )
+  );
   const explicitNodeRuntime =
     terms.includes('nodejs') || (terms.includes('node') && terms.includes('js'));
   if (explicitNodeRuntime) {
@@ -1081,6 +1172,11 @@ function isGenericQueryTerm(term: string): boolean {
   return ARCHITECTURE_INTENT_QUERY_TERMS.has(term) || GENERIC_RELATION_QUERY_TERMS.has(term);
 }
 
+function searchQualifiers(terms: string[], query?: string): string[] {
+  const languages = requestedLanguageTerms(terms, query);
+  return terms.filter((term) => !languages.has(term) && !isGenericQueryTerm(term));
+}
+
 function architectureIntentScore(
   entity: WorkspaceKnowledgeEntity,
   terms: ReadonlySet<string>
@@ -1208,7 +1304,7 @@ export function searchKnowledgeGraph(
   );
   const meaningfulTerms = contentTerms.filter((term) => !NATURAL_LANGUAGE_STOPWORDS.has(term));
   const terms = meaningfulTerms.length > 0 ? meaningfulTerms : contentTerms;
-  const languages = requestedLanguages(terms);
+  const languages = requestedLanguages(requestedLanguageTerms(terms, options.query));
   // A single named language (or an explicit Node.js runtime family) is a
   // useful source constraint. Multiple language mentions commonly describe a
   // cross-language topic instead, so they rank matching evidence without
@@ -1216,15 +1312,12 @@ export function searchKnowledgeGraph(
   const explicitNodeRuntime =
     terms.includes('nodejs') || (terms.includes('node') && terms.includes('js'));
   const hardLanguageConstraint = languages.size === 1 || explicitNodeRuntime;
-  const languageTerms = requestedLanguageTerms(terms);
   const termSet = new Set(terms);
   // Runtime/language words constrain the result set; they are not the subject
   // of the question. Excluding them from qualifier evidence prevents every
   // file under `nodejs/`, `python/`, or a similar language directory from
   // satisfying a query whose actual subject is, for example, session events.
-  const qualifierTerms = terms.filter(
-    (term) => !languageTerms.has(term) && !isGenericQueryTerm(term)
-  );
+  const qualifierTerms = searchQualifiers(terms, options.query);
   const broadArchitectureIntent = hasBroadArchitectureIntent(termSet);
   // Coordinated questions commonly name complementary graph subjects rather
   // than synonyms on one entity (for example, "Axum router and health
@@ -1243,13 +1336,15 @@ export function searchKnowledgeGraph(
       : Math.min(defaultMinimumTermMatches, Math.max(1, Math.trunc(options.minimumTermMatches)));
   const limit = Math.max(1, Math.min(Math.trunc(options.limit ?? 12), 100));
   const relationsPerEntity = Math.max(0, Math.min(Math.trunc(options.relationsPerEntity ?? 4), 20));
+  const fileEvidence =
+    options.matchFileSymbols && options.projectId ? { graph, terms: qualifierTerms } : undefined;
   const documents = graph.entities
     .filter(
       (entity) =>
         (!options.kind || entity.kind === options.kind) &&
         entityMatchesProjectScope(graph, entity, options.projectId)
     )
-    .map(searchDocument);
+    .map((entity) => searchDocument(entity, fileEvidence));
   const inverseDocumentFrequency = new Map(
     terms.map((term) => {
       const documentFrequency = documents.filter((document) =>
@@ -1275,10 +1370,12 @@ export function searchKnowledgeGraph(
       supportingIndex.set(document.entity.projectId, byTerm);
     }
   }
-  const ranked = documents
+  const taskFallback = options.matchFileSymbols && options.projectId && minimumTermMatches > 1;
+  const fallbackTerms = taskFallback ? qualifierTerms.filter((term) => term.length >= 5) : [];
+  const eligible = documents
     .map((document) => {
-      const matchedTerms = matchedSearchTerms(document, terms);
-      const matchedQualifiers = matchedSearchTerms(document, qualifierTerms);
+      const matchedTerms = matchedSearchTerms(document.allTokens, terms);
+      const matchedQualifiers = matchedSearchTerms(document.allTokens, qualifierTerms);
       const matchedIdentityQualifiers = matchedIdentityTerms(document, qualifierTerms);
       const language = entityLanguage(document.entity);
       const languageBoost = language && languages.has(language) ? 400 : 0;
@@ -1295,6 +1392,9 @@ export function searchKnowledgeGraph(
           : 0;
       return {
         entity: document.entity,
+        strongFileMatch:
+          document.entity.kind === 'file' &&
+          fallbackTerms.some((term) => document.identityTokens.has(term)),
         matchedTerms,
         matchedQualifiers,
         intentScore,
@@ -1323,20 +1423,33 @@ export function searchKnowledgeGraph(
           entry.languageAffinity > 0) &&
         (query.length === 0 ||
           (entry.score > 0 &&
-            (qualifierTerms.length === 0 ||
-              entry.matchedQualifiers > 0 ||
-              explicitLanguageAnchor) &&
-            (scopeOnlyQuery ||
-              entry.matchedTerms >= minimumTermMatches ||
-              (entry.intentScore > 0 && (broadArchitectureIntent || terms.length <= 2)))))
+            (qualifierTerms.length === 0 || entry.matchedQualifiers > 0 || explicitLanguageAnchor)))
       );
-    })
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        a.entity.kind.localeCompare(b.entity.kind) ||
-        a.entity.label.localeCompare(b.entity.label)
+    });
+  let ranked = eligible.filter(
+    (entry) =>
+      query.length === 0 ||
+      scopeOnlyQuery ||
+      entry.matchedTerms >= minimumTermMatches ||
+      (entry.intentScore > 0 && (broadArchitectureIntent || terms.length <= 2))
+  );
+  // Relax one lexical threshold only for indexed files in a scoped task.
+  // Reuse scores and keep explicit language constraints and proof requirements.
+  if (!ranked.length && taskFallback) {
+    const index = queryIndex(graph);
+    ranked = eligible.filter(
+      ({ entity, strongFileMatch }) =>
+        strongFileMatch &&
+        entity.projectId === options.projectId &&
+        entity.proofIds.some((id) => index.proofsById.get(id)?.freshness === 'fresh')
     );
+  }
+  ranked.sort(
+    (a, b) =>
+      b.score - a.score ||
+      a.entity.kind.localeCompare(b.entity.kind) ||
+      a.entity.label.localeCompare(b.entity.label)
+  );
   const selectionPool = broadArchitectureIntent
     ? (() => {
         const selected: typeof ranked = [];

@@ -57,7 +57,7 @@ export type RuntimeCommandDocumentation = {
     contractPath: string;
   };
   output?: {
-    defaultFormat: 'human-or-json' | 'raw-text';
+    defaultFormat: 'human-or-json' | 'raw-text' | 'json';
     modes?: Array<{
       selector: string;
       format: 'json' | 'raw-text';
@@ -164,7 +164,9 @@ const COMMAND_SUMMARIES: Readonly<Record<string, string>> = {
   'agent bootstrap':
     'Validate host discovery, workspace membership, evidence freshness, live inputs, and active Goal bindings before broad source discovery; --view agent --json returns a budgeted consumer view without weakening claim limits.',
   'agent context':
-    'Prepare one read-only, byte-bounded packet for a user task. Use --view route for scoped next actions derived from project binding, Graph, and lifecycle evidence.',
+    'Prepare one byte-bounded packet for a user task. The default is read-only. Use --view route for scoped next actions. When stale inputs are isolated to the selected project, --refresh-if-stale permits publishing the canonical workspace Model, Graph, and their project references.',
+  'agent handoff':
+    'Read one trusted host event from stdin and prepare a bounded project task route using a verified Workspai binding. Native output follows the selected host format. This command installs no hooks and does not execute the suggested actions.',
   'agent framework':
     'Inspect release-admitted agent framework runtimes and their governed project integration commands.',
   'agent framework list':
@@ -456,7 +458,7 @@ const COMMAND_DOCUMENTATION_OVERRIDES: Readonly<
       modes: [
         {
           selector:
-            '--json [--project <path>] [--path <relative-path>] [--max-bytes <bytes>] [--strict]',
+            '--json [--project <path>] [--path <relative-path>] [--check <name>] [--max-bytes <bytes>] [--strict]',
           format: 'json',
           mediaType: 'application/json',
         },
@@ -496,7 +498,7 @@ const COMMAND_DOCUMENTATION_OVERRIDES: Readonly<
       modes: [
         {
           selector:
-            '--task <request> [--project <path>] [--path <relative-path>] [--workspace <path> | --workspace-default] [--view full|route]',
+            '--task <request> [--project <path>] [--path <relative-path>] [--workspace <path> | --workspace-default] [--refresh-if-stale] [--view full|route]',
           format: 'json',
           mediaType: 'application/json',
         },
@@ -506,6 +508,25 @@ const COMMAND_DOCUMENTATION_OVERRIDES: Readonly<
       default: 'Ready, partial and actionable project-selection or budget refusals return 0.',
       strict: 'Project-selection and budget refusals return 2.',
       failure: 'Invalid task, path, bounds or contract input returns 2.',
+    },
+  },
+  'agent handoff': {
+    canonicalArgv: ['agent', 'handoff'],
+    output: {
+      defaultFormat: 'json',
+      modes: [
+        {
+          selector: '[--for-agent generic|codex|claude|gemini|copilot] [--project <path>]',
+          format: 'json',
+          mediaType: 'application/json',
+        },
+      ],
+    },
+    exitSemantics: {
+      default:
+        'Emit a host-shaped response or a structured generic outcome, including no-op outcomes.',
+      strict: 'No strict mode. A withheld or unusable route does not deny host execution.',
+      failure: 'Unrecognized CLI arguments or host identifiers fail.',
     },
   },
   live: {

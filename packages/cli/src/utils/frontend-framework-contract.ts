@@ -55,9 +55,14 @@ const FRONTEND_CONTRACTS: Record<FrontendPlatformKey, FrontendFrameworkContract>
     supportTier: 'extended',
     importStack: 'remix',
     aliases: ['remix'],
-    dependencyHints: ['@remix-run/react', '@remix-run/node', '@remix-run/dev'],
-    scriptHints: ['remix dev', 'remix vite:dev'],
-    fileHints: ['remix.config.js', 'remix.config.mjs'],
+    dependencyHints: ['@remix-run/react', '@remix-run/node', '@remix-run/dev', '@react-router/dev'],
+    scriptHints: ['remix dev', 'remix vite:dev', 'react-router dev', 'react-router build'],
+    fileHints: [
+      'remix.config.js',
+      'remix.config.mjs',
+      'react-router.config.ts',
+      'react-router.config.js',
+    ],
   },
   nuxt: {
     key: 'nuxt',

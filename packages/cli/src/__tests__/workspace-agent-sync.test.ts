@@ -219,6 +219,10 @@ describe('workspace agent sync', () => {
     const agents = await fsExtra.readFile(path.join(workspacePath, 'AGENTS.md'), 'utf8');
     expect(agents).toContain(RAPIDKIT_AGENT_GROUNDING_START);
     expect(agents).toContain('Read order (mandatory before workspace diagnosis)');
+    expect(agents).toContain('./.workspai/workspace.contract.json');
+    expect(agents).toContain('For a single project, identify its registered source root');
+    expect(agents).toContain('For workspace or cross-project work');
+    expect(agents).not.toContain('workspai agent context --task');
     expect(agents).toContain('select only the Skill that matches the task');
 
     const portableReadinessSkill = await fsExtra.readFile(
@@ -622,6 +626,60 @@ describe('workspace agent sync', () => {
     });
 
     expect(result.strictViolations.join('\n')).toContain('Missing required reports');
+  });
+
+  it('routes a mixed-runtime workspace to separate project entries and the root contract', async () => {
+    const workspacePath = await makeWorkspace();
+    const projects = [
+      { slug: 'web', relativePath: 'apps/web', runtime: 'node', framework: 'nextjs' },
+      { slug: 'worker', relativePath: 'services/worker', runtime: 'go', framework: 'std' },
+    ];
+    await fsExtra.outputJson(path.join(workspacePath, '.workspai', 'workspace.contract.json'), {
+      schemaVersion: 1,
+      kind: 'rapidkit.workspace.contract',
+      workspace: { name: 'sync-lab', profile: 'polyglot' },
+      projects: projects.map((project) => ({
+        ...project,
+        relationship: 'managed',
+        modules: [],
+        ports: [],
+        contracts: { owns: [], apis: [], publishes: [], consumes: [], dependsOn: [], env: [] },
+      })),
+    });
+    for (const project of projects) {
+      await fsExtra.outputJson(
+        path.join(workspacePath, project.relativePath, '.workspai/project.json'),
+        {
+          schema_version: '1.0',
+          name: project.slug,
+          runtime: project.runtime,
+          framework: project.framework,
+        }
+      );
+    }
+    await fsExtra.outputJson(path.join(workspacePath, 'apps/web/package.json'), {
+      name: 'web',
+      scripts: { build: 'next build' },
+    });
+    await fsExtra.outputFile(
+      path.join(workspacePath, 'services/worker/go.mod'),
+      'module example.net/worker\n'
+    );
+    await syncWorkspaceAgentGrounding({ workspacePath, targets: ['agents'], write: true });
+
+    const root = await fsExtra.readFile(path.join(workspacePath, 'AGENTS.md'), 'utf8');
+    expect(root).toContain('./.workspai/workspace.contract.json');
+    expect(root).not.toContain('workspace run build --scope project:');
+    for (const project of projects) {
+      const entry = await fsExtra.readFile(
+        path.join(workspacePath, project.relativePath, 'AGENTS.md'),
+        'utf8'
+      );
+      expect(entry).toContain(`Project: \`${project.slug}\``);
+      expect(entry).toContain('workspace:.workspai/workspace.contract.json');
+      expect(entry).toContain('workspai agent context --task');
+      expect(entry).not.toContain(workspacePath);
+    }
   });
 
   it('enforces project entry coverage only for the selected agent host', async (context) => {
