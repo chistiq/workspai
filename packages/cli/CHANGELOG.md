@@ -35,8 +35,9 @@ Prepared December 3, 2026.
   evidence and package-manager identity in scoped task routes.
 - Update the source-ready OpenRouter gateway pins to TypeScript `1.5.172`
   and Python `1.3.239`.
-- Prepare five Agent Framework SDK and support-package updates across four
-  adapters for the admission matrix.
+- Admit five Agent Framework SDK and support-package updates across four
+  adapters. Record the manifest and platform implementation digests for all
+  six adapters from [matrix run 96](https://github.com/chistiq/workspai/actions/runs/47209693143).
 - Route agents to scoped manifest-backed validation when a project has no
   primary test stage. Include applicable UI observation and declared preview
   candidates with host availability left unobserved.
@@ -56,6 +57,19 @@ Prepared December 3, 2026.
 
 ### Fixed
 
+- Keep named checks in task routes and host handoffs when the owning package
+  still needs a verified source path.
+- Recognize selected .NET test projects that inherit test declarations from
+  their nearest `Directory.Build.props`. Keep nested fixtures out of lifecycle
+  discovery.
+- Preserve declaration evidence across sampled Graph files and prioritize
+  module-level Python declarations within a file. Rank literal identifiers
+  in longer task descriptions ahead of incidental keyword matches.
+- Reject empty, unknown, and unsupported Graph scopes before retrieving
+  evidence from a broader workspace.
+- Keep `adopt --json` machine-readable when it bootstraps an empty workspace.
+- Report the local Go toolchain and the project's declared minimum in Doctor
+  without triggering an automatic toolchain download.
 - Restore published workspace artifacts by moving their prior revisions back
   into place. Failed restores retain recovery copies and report the original
   publishing error.

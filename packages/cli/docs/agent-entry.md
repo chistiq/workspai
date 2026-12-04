@@ -220,6 +220,8 @@ different owner or check. Each route contains at most three actions.
   you select the source path, including in deeply nested packages.
   When a workspace declares member packages and the source path is unknown,
   `lifecycle.select` defers selection until the affected path is known.
+  Substitute the verified root and source path in its argv. Keep its
+  `--check` arguments so the planner can resolve them in the owning unit.
   Review the manifest and use `argvSequence` from the declared `cwd` when
   present. Treat a bare `command` as a display preview. `hookScripts` names
   lifecycle hooks declared by the project. Check the package manager's hook
@@ -356,7 +358,10 @@ commands never recreate the workspace themselves.
 Read component statuses independently: a `partial` task packet can contain
 usable `graph.status: "results"`. An empty completed query has
 `graph.retrieval.status: "no-matches"`; it does not use a different top-level
-Graph status. In either case the bounded query is complete; do not repeat it through MCP or CLI. If an IDE Graph tool
+Graph status. A direct Graph command with an unknown project instead returns
+`workspace.graph.scope.unknown-project`. Check the workspace binding and project
+name before retrying. In either result case the bounded query is complete; do
+not repeat it through MCP or CLI. If an IDE Graph tool
 cannot select the project folder, use the packet's CLI result or command
 pointer. If the packet itself reports Graph unavailable, use its `nextAction`
 and native source/tests; missing Graph evidence does not prove source is absent.

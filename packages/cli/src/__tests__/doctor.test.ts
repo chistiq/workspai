@@ -79,6 +79,55 @@ describe('Doctor Command', () => {
       'scopes are mutually exclusive'
     );
   });
+
+  it('distinguishes a local Go version mismatch from a missing toolchain', async () => {
+    const root = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'doctor-go-toolchain-'));
+    const originalCwd = process.cwd();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      vi.stubEnv('GOTOOLCHAIN', 'local');
+      await fsExtra.outputFile(
+        path.join(root, 'go.mod'),
+        'module example.net/retry\n\ngo 1.27.4\n'
+      );
+      mockedExeca.mockImplementation(async (command: string) => ({
+        stdout: command === 'go' ? 'go version go1.26.2 linux/amd64' : '',
+        stderr: '',
+        exitCode: 0,
+      }));
+      process.chdir(root);
+      const { runDoctor } = await import('../doctor.js');
+      await runDoctor({ project: true, json: true, fresh: true });
+
+      expect(mockedExeca).toHaveBeenCalledWith(
+        'go',
+        ['version'],
+        expect.objectContaining({
+          cwd: process.cwd(),
+          env: { GOTOOLCHAIN: 'local', GOWORK: 'off' },
+        })
+      );
+      const payload = JSON.parse(
+        log.mock.calls
+          .map(([value]) => value)
+          .find((value) => typeof value === 'string' && value.trim().startsWith('{'))
+      );
+      expect(payload.project.probes).toContainEqual(
+        expect.objectContaining({
+          id: 'adapter-go-toolchain',
+          status: 'fail',
+          scope: 'project-scoped',
+          reason: 'Local Go 1.26.2 is below go.mod minimum 1.27.4.',
+        })
+      );
+      expect(payload.summary.verdict).toBe('blocked');
+    } finally {
+      process.chdir(originalCwd);
+      log.mockRestore();
+      vi.unstubAllEnvs();
+      await fsExtra.remove(root);
+    }
+  });
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -2939,7 +2988,7 @@ describe('Doctor Command', () => {
         return { stdout: 'RapidKit Version: 0.3.9', stderr: '', exitCode: 0 } as any;
       }
       if (cmd === 'go' && args?.[0] === 'version') {
-        throw new Error('go not found');
+        throw Object.assign(new Error('go not found'), { code: 'ENOENT' });
       }
       return { stdout: '', stderr: '', exitCode: 0 } as any;
     });
@@ -2971,7 +3020,13 @@ describe('Doctor Command', () => {
       expect(jsonLine).toBeDefined();
       const payload = JSON.parse(jsonLine as string);
       const project = payload.projects.find((item: { name?: string }) => item.name === 'go-api');
-      expect(project.issues).toContain('Go toolchain not found — install from https://go.dev/dl/');
+      expect(project.probes).toContainEqual(
+        expect.objectContaining({
+          id: 'adapter-go-toolchain',
+          status: 'fail',
+          reason: 'Go is missing from PATH.',
+        })
+      );
       expect(project.fixCommands).not.toContain('https://go.dev/dl/');
       expect(
         payload.remediationPlan.steps.some(

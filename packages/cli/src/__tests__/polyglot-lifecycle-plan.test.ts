@@ -308,6 +308,58 @@ describe('polyglot lifecycle plan', () => {
     expect(plan.units.map((unit) => unit.root)).toEqual(['.']);
   });
 
+  it('selects a targeted MSBuild test project with inherited test metadata but excludes fixtures', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-dotnet-test-lifecycle-'));
+    tempDirs.push(root);
+    await fs.outputFile(
+      path.join(root, 'dotnet/tests/Directory.Build.props'),
+      '<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>'
+    );
+    const owned = 'dotnet/tests/Retry.UnitTests/Retry UnitTests.csproj';
+    const sibling = 'dotnet/tests/Retry.UnitTests/Http.UnitTests.csproj';
+    const fixture = 'dotnet/tests/fixtures/Fixture/Fixture.csproj';
+    const helper = 'dotnet/tests/Helpers/Helpers.csproj';
+    for (const manifest of [owned, sibling, fixture]) {
+      await fs.outputFile(path.join(root, manifest), '<Project Sdk="Microsoft.NET.Sdk" />');
+    }
+    await fs.outputFile(
+      path.join(root, helper),
+      '<Project><PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup></Project>'
+    );
+
+    expect(buildPolyglotLifecyclePlan(root).units).toEqual([]);
+    expect(
+      buildProjectLifecycleContext(root, {
+        path: owned,
+        requireExistingPath: true,
+      })
+    ).toMatchObject({
+      status: 'ready',
+      units: [
+        {
+          root: 'dotnet/tests/Retry.UnitTests',
+          manifest: owned,
+          role: 'test',
+          stages: expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'test',
+              command: 'dotnet test "Retry UnitTests.csproj"',
+              argvSequence: [{ executable: 'dotnet', args: ['test', 'Retry UnitTests.csproj'] }],
+            }),
+          ]),
+        },
+      ],
+    });
+    for (const manifest of [fixture, helper]) {
+      expect(
+        buildProjectLifecycleContext(root, {
+          path: manifest,
+          requireExistingPath: true,
+        }).status
+      ).toBe('path-not-mapped');
+    }
+  });
+
   it('honors pnpm workspace includes and exclusions', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-pnpm-workspace-lifecycle-'));
     tempDirs.push(root);

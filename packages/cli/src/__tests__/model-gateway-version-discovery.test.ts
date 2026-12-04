@@ -257,9 +257,11 @@ describe('model gateway workflows', () => {
         expect(reference).toMatch(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[a-f0-9]{40}$/);
       }
     }
-    expect(qualification).toContain('ubuntu-latest');
-    expect(qualification).toContain('macos-latest');
-    expect(qualification).toContain('windows-latest');
+    const qualificationWorkflow = YAML.parse(qualification);
+    const runnerMatrix = qualificationWorkflow.jobs.qualify.strategy.matrix.os;
+    expect(runnerMatrix).toContain('["ubuntu-24.04"]');
+    expect(runnerMatrix).toContain('["ubuntu-24.04","macos-latest","windows-latest"]');
+    expect(runnerMatrix).not.toContain('ubuntu-latest');
     expect(qualification).toContain("inputs.qualification_mode == 'fast'");
     expect(qualification).not.toContain("inputs.qualification_mode == 'full'");
     expect(qualification).toContain('OpenRouter gateways');
@@ -281,7 +283,7 @@ describe('model gateway workflows', () => {
     expect(discovery).not.toContain('0 current, 10 update available');
     expect(discovery).not.toContain('--write');
     expect(YAML.parse(discovery).permissions).toEqual({ contents: 'read' });
-    expect(YAML.parse(qualification).permissions).toEqual({
+    expect(qualificationWorkflow.permissions).toEqual({
       contents: 'read',
       'pull-requests': 'read',
     });

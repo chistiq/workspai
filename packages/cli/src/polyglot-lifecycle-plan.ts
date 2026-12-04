@@ -18,7 +18,11 @@ import {
   portablePathFrom,
   resolvePythonLifecycleInterpreter,
 } from './utils/platform-capabilities.js';
-import { hasProjectBoundaryMarker, isInsideProject } from './utils/scoped-project-path.js';
+import {
+  hasProjectBoundaryMarker,
+  isInsideProject,
+  scopedProjectPath,
+} from './utils/scoped-project-path.js';
 
 export const POLYGLOT_LIFECYCLE_PLAN_SCHEMA_VERSION = 'polyglot-lifecycle-plan.v1' as const;
 
@@ -315,6 +319,54 @@ function isNestedTestFixtureManifest(projectRoot: string, manifest: string): boo
   // A direct tests manifest may be the actual test harness. Anything nested
   // below that boundary is overwhelmingly fixture input.
   return segments.length - testIndex > 2;
+}
+
+function declaredDotnetTestProject(contents: string): boolean | undefined {
+  const xml = contents.replace(/<!--[^]*?-->/g, '');
+  if (/<IsTestProject>\s*false\s*<\/IsTestProject>/i.test(xml)) return false;
+  if (
+    /<IsTestProject>\s*true\s*<\/IsTestProject>/i.test(xml) ||
+    /<PackageReference\s+Include=["']Microsoft\.NET\.Test\.Sdk["']/i.test(xml)
+  )
+    return true;
+  return undefined;
+}
+
+function isTargetedDotnetTestProject(
+  projectRoot: string,
+  manifest: string,
+  contents: string
+): boolean {
+  if (!/\.(?:cs|fs|vb)proj$/i.test(manifest)) return false;
+  const segments = portableRelative(projectRoot, manifest).toLowerCase().split('/');
+  if (
+    segments.some((part) =>
+      ['fixture', 'fixtures', '__fixtures__', '__testfixtures__', 'testdata', 'test-data'].includes(
+        part
+      )
+    )
+  )
+    return false;
+  const declared = declaredDotnetTestProject(contents);
+  if (declared !== undefined) return declared;
+
+  // MSBuild automatically imports the closest Directory.Build.props. Reads
+  // stay inside the selected project and never evaluate arbitrary imports.
+  let directory = path.dirname(manifest);
+  while (isInsideProject(projectRoot, directory)) {
+    const props = path.join(directory, 'Directory.Build.props');
+    try {
+      fs.lstatSync(props);
+      const verified = scopedProjectPath(projectRoot, portableRelative(projectRoot, props));
+      if (!verified || !fs.statSync(verified).isFile()) return false;
+      return declaredDotnetTestProject(fs.readFileSync(verified, 'utf8')) === true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+    }
+    if (path.relative(projectRoot, directory) === '') break;
+    directory = path.dirname(directory);
+  }
+  return false;
 }
 
 function hasNodeLifecycleEvidence(manifest: string, includeTaskScripts: boolean): boolean {
@@ -694,7 +746,8 @@ function pythonTestCommand(
 function manifestUnit(
   projectRoot: string,
   manifest: string,
-  nodeWorkspaceOwner?: WorkspaceBoundary
+  nodeWorkspaceOwner: WorkspaceBoundary | undefined,
+  targeted: boolean
 ): PolyglotRuntimeUnit | null {
   const name = path.basename(manifest);
   const root = path.dirname(manifest);
@@ -733,6 +786,11 @@ function manifestUnit(
   } catch {
     return null;
   }
+  if (
+    isNestedTestFixtureManifest(projectRoot, manifest) &&
+    (!targeted || role !== 'test' || !isTargetedDotnetTestProject(projectRoot, manifest, contents))
+  )
+    return null;
   let runtime: PolyglotRuntimeUnit['runtime'];
   let ecosystem: PolyglotRuntimeUnit['ecosystem'];
   let stages: PolyglotLifecycleStage[];
@@ -824,18 +882,20 @@ function manifestUnit(
   } else if (/\.(?:cs|fs|vb)proj$/i.test(name)) {
     runtime = 'dotnet';
     ecosystem = 'nuget';
-    const testProject =
-      role === 'test' ||
-      /<IsTestProject>\s*true\s*<\/IsTestProject>/i.test(contents) ||
-      /PackageReference\s+Include=["']Microsoft\.NET\.Test\.Sdk["']/i.test(contents);
+    const testProject = declaredDotnetTestProject(contents) ?? role === 'test';
+    const projectArg = /^[-@]/u.test(name) ? `./${name}` : name;
+    const projectStage = (kind: PolyglotLifecycleStage['stage'], ...args: string[]) => {
+      const argv = [{ executable: 'dotnet', args: [...args, projectArg] }];
+      return stage(kind, formatArgvSequence(argv), 'high', argv);
+    };
     stages = [
-      stage('init', `dotnet restore ${name}`),
-      ...(testProject ? [stage('test', `dotnet test ${name}`)] : []),
-      stage('build', `dotnet build ${name}`),
+      projectStage('init', 'restore'),
+      ...(testProject ? [projectStage('test', 'test')] : []),
+      projectStage('build', 'build'),
       ...(!testProject &&
       (/<Project\s+Sdk=["']Microsoft\.NET\.Sdk\.Web["']/i.test(contents) ||
         /<OutputType>\s*(?:Exe|WinExe)\s*<\/OutputType>/i.test(contents))
-        ? [stage('start', `dotnet run --project ${name}`)]
+        ? [projectStage('start', 'run', '--project')]
         : []),
     ];
   } else if (name === 'composer.json') {
@@ -959,7 +1019,6 @@ export function buildPolyglotLifecyclePlan(
   const cargoBoundaries = cargoWorkspaceBoundaries(manifests);
   const units = manifests
     .filter((manifest) => !isLegacyAgentKitShellManifest(projectRoot, manifest))
-    .filter((manifest) => !isNestedTestFixtureManifest(projectRoot, manifest))
     .filter((manifest) => !isNestedGradleSubproject(projectRoot, manifest))
     .filter((manifest) => !isOwnedCmakeSubproject(projectRoot, manifest))
     .filter((manifest) => hasNodeLifecycleEvidence(manifest, options.taskContext !== undefined))
@@ -978,7 +1037,12 @@ export function buildPolyglotLifecyclePlan(
         path.basename(manifest) === 'package.json'
           ? findNodeWorkspaceOwner(nodeBoundaries, path.dirname(manifest))
           : undefined;
-      return manifestUnit(projectRoot, manifest, owner);
+      return manifestUnit(
+        projectRoot,
+        manifest,
+        owner,
+        Boolean(options.taskContext?.canonicalSourcePath)
+      );
     })
     .filter((unit): unit is PolyglotRuntimeUnit => Boolean(unit))
     .filter((unit) => options.includeExamples === true || unit.role !== 'example')

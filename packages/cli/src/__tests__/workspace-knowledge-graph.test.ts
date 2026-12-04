@@ -300,6 +300,62 @@ describe('workspace knowledge graph', () => {
     );
   });
 
+  it('retains declaration evidence late in a symbol-dense project', async () => {
+    const root = await fixture();
+    const denseFiles = Array.from({ length: 102 }, (_, index) =>
+      fsExtra.outputFile(
+        path.join(root, 'api', 'src', 'dense', `section-${index}.go`),
+        'package dense\n' +
+          Array.from(
+            { length: 100 },
+            (_, symbol) => `func Dense${index}Symbol${symbol}() {}\n`
+          ).join('')
+      )
+    );
+    const artifact = 'api/src/workflow/retry.go';
+    const python = 'api/src/workflow/sessions.py';
+    const members = Array.from(
+      { length: 110 },
+      (_, index) => `    def method_${index}(self): pass`
+    );
+    await Promise.all([
+      ...denseFiles,
+      fsExtra.outputFile(
+        path.join(root, artifact),
+        'package workflow\nfunc getBackoffInterval() {}\n'
+      ),
+      fsExtra.outputFile(
+        path.join(root, python),
+        ['class BaseStore:', ...members, 'class FileSessionStore(BaseStore): pass'].join('\n')
+      ),
+    ]);
+    const graph = await buildWorkspaceKnowledgeGraph({
+      workspacePath: root,
+      workspace: { name: 'platform' },
+      projects: [{ id: 'api', path: 'api', runtime: 'node' }],
+      projectTopology: topology(),
+      now: NOW,
+      source: modelSource(),
+    });
+
+    expect(graph.proofs).toContainEqual(
+      expect.objectContaining({ artifact, line: 2, detail: 'function: getBackoffInterval' })
+    );
+    expect(graph.proofs).toContainEqual(
+      expect.objectContaining({ artifact: python, line: 112, detail: 'type: FileSessionStore' })
+    );
+    const result = searchKnowledgeGraph(graph, {
+      query: 'Find getBackoffInterval in the workflow retry implementation',
+      projectId: 'api',
+      minimumTermMatches: 2,
+      matchFileSymbols: true,
+    });
+    expect(result.entities[0]?.label).toBe('getBackoffInterval');
+    expect(graph.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'graph.provider.source_structure.symbol_limit_reached' })
+    );
+  }, 30_000);
+
   it('retrieves multilingual test sources without treating test fixtures as production', async () => {
     const root = await fixture();
     const cases = [

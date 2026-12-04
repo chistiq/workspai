@@ -650,38 +650,92 @@
       "additionalProperties": false,
       "required": ["id", "scope", "effect", "when", "cwd", "executable", "args"],
       "properties": {
-        "id": {
-          "const": "lifecycle.select"
-        },
-        "scope": {
-          "const": "project"
-        },
-        "effect": {
-          "const": "read"
-        },
-        "when": {
-          "const": "source-path-known"
-        },
-        "cwd": {
-          "const": "."
-        },
-        "executable": {
-          "const": "workspai"
-        },
+        "id": { "const": "lifecycle.select" },
+        "scope": { "const": "project" },
+        "effect": { "const": "read" },
+        "when": { "const": "source-path-known" },
+        "cwd": { "const": "." },
+        "executable": { "const": "workspai" },
         "args": {
-          "const": [
-            "project",
-            "lifecycle",
-            "plan",
-            "--project",
-            "<verified-source-root>",
-            "--path",
-            "<verified-source-path>",
-            "--strict",
-            "--json"
+          "type": "array",
+          "oneOf": [
+            {
+              "const": [
+                "project",
+                "lifecycle",
+                "plan",
+                "--project",
+                "<verified-source-root>",
+                "--path",
+                "<verified-source-path>",
+                "--strict",
+                "--json"
+              ]
+            },
+            {
+              "minItems": 11,
+              "prefixItems": [
+                { "const": "project" },
+                { "const": "lifecycle" },
+                { "const": "plan" },
+                { "const": "--project" },
+                { "const": "<verified-source-root>" },
+                { "const": "--path" },
+                { "const": "<verified-source-path>" },
+                { "const": "--strict" },
+                { "const": "--json" },
+                { "const": "--check" },
+                { "$ref": "#/$defs/checkRequestName" }
+              ],
+              "items": false
+            },
+            {
+              "minItems": 13,
+              "prefixItems": [
+                { "const": "project" },
+                { "const": "lifecycle" },
+                { "const": "plan" },
+                { "const": "--project" },
+                { "const": "<verified-source-root>" },
+                { "const": "--path" },
+                { "const": "<verified-source-path>" },
+                { "const": "--strict" },
+                { "const": "--json" },
+                { "const": "--check" },
+                { "$ref": "#/$defs/checkRequestName" },
+                { "const": "--check" },
+                { "$ref": "#/$defs/checkRequestName" }
+              ],
+              "items": false
+            },
+            {
+              "minItems": 15,
+              "prefixItems": [
+                { "const": "project" },
+                { "const": "lifecycle" },
+                { "const": "plan" },
+                { "const": "--project" },
+                { "const": "<verified-source-root>" },
+                { "const": "--path" },
+                { "const": "<verified-source-path>" },
+                { "const": "--strict" },
+                { "const": "--json" },
+                { "const": "--check" },
+                { "$ref": "#/$defs/checkRequestName" },
+                { "const": "--check" },
+                { "$ref": "#/$defs/checkRequestName" },
+                { "const": "--check" },
+                { "$ref": "#/$defs/checkRequestName" }
+              ],
+              "items": false
+            }
           ]
         }
       }
+    },
+    "checkRequestName": {
+      "type": "string",
+      "pattern": "^(?:(?:make|package-script)/)?[A-Za-z0-9][A-Za-z0-9:_-]{0,79}$"
     },
     "recovery": {
       "type": "array",

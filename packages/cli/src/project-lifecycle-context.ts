@@ -154,14 +154,11 @@ function selectUnits(
   selectedPath: string | null
 ): PolyglotRuntimeUnit[] {
   if (selectedPath === null) return units;
+  const exactManifest = units.find(({ manifest }) => manifest === selectedPath);
+  if (exactManifest) return [exactManifest];
   const candidates = units.filter((unit) => {
     const root = unit.root === '.' ? '' : unit.root;
-    return (
-      selectedPath === unit.manifest ||
-      selectedPath === unit.root ||
-      root === '' ||
-      selectedPath.startsWith(`${root}/`)
-    );
+    return selectedPath === unit.root || root === '' || selectedPath.startsWith(`${root}/`);
   });
   if (candidates.length === 0) return [];
   const rootLength = (unit: PolyglotRuntimeUnit) => (unit.root === '.' ? 0 : unit.root.length);

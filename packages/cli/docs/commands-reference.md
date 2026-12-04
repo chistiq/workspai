@@ -326,7 +326,7 @@ a nonzero exit with `--strict`. See [workspace-run.md](./workspace-run.md).
 `agent framework` is the governed bridge between Workspai evidence and an
 agent runtime. `list` exposes every built-in adapter and its release-admission
 state. The admitted versions are Microsoft Python `1.26.0` (Python `>=3.11`)
-and .NET `1.28.0`, OpenAI Agents Python `0.25.0` and TypeScript `0.22.0`, and
+and .NET `1.28.0`, OpenAI Agents Python `0.26.2` and TypeScript `0.23.1`, and
 Google ADK Python `2.15.0` and TypeScript `2.5.0`. Microsoft and Google adapters
 are `preview`. OpenAI adapters are `stable`. Create and Attach require the reviewed v2 release inventory,
 whose manifest, framework baseline, runtime, and platform claims were promoted

@@ -40,6 +40,7 @@ jobs:
     env:
       CI: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      QUALIFICATION_PYTHON_VERSION: "3.10.11"
     strategy:
       fail-fast: false
       matrix:
@@ -47,27 +48,33 @@ jobs:
         # duplicate the same TypeScript and Python suites without filtering.
         # Path-triggered runs and manual full mode use all three operating
         # systems. Manual fast mode is the only single-OS path.
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.qualification_mode == 'fast' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        # The exact Python 3.10.11 binary is available on Ubuntu 24.04.
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.qualification_mode == 'fast' && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-latest","windows-latest"]') }}
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout
         with:
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        id: setup_node
         with:
           node-version: "20.19.0"
           cache: npm
           cache-dependency-path: package-lock.json
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: setup_python
         with:
-          python-version: "3.10.11"
+          python-version: ${{ env.QUALIFICATION_PYTHON_VERSION }}
 
       - name: Install JavaScript dependencies
+        id: install
         run: npm ci
 
       - name: Fail if a live OpenRouter key is present
+        id: check_credentials
         shell: bash
         run: |
           if [ -n "${OPENROUTER_API_KEY:-}" ]; then
@@ -76,6 +83,7 @@ jobs:
           fi
 
       - name: Run Model Gateway qualification tests
+        id: qualify
         working-directory: packages/cli
         shell: bash
         run: |
@@ -91,6 +99,7 @@ jobs:
             --outputFile.json=test-results/model-gateway-qualification/${{ matrix.os }}.vitest.json
 
       - name: Emit machine-readable qualification report
+        id: report
         working-directory: packages/cli
         run: >-
           npm exec tsx -- scripts/emit-model-gateway-qualification-report.ts
@@ -98,8 +107,42 @@ jobs:
           --vitest-json test-results/model-gateway-qualification/${{ matrix.os }}.vitest.json
           --out test-results/model-gateway-qualification/${{ matrix.os }}.json
 
+      - name: Write failed lane diagnostics
+        if: failure()
+        shell: bash
+        env:
+          MATRIX_OS: ${{ matrix.os }}
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          NODE_OUTCOME: ${{ steps.setup_node.outcome }}
+          PYTHON_OUTCOME: ${{ steps.setup_python.outcome }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          CREDENTIALS_OUTCOME: ${{ steps.check_credentials.outcome }}
+          QUALIFY_OUTCOME: ${{ steps.qualify.outcome }}
+          REPORT_OUTCOME: ${{ steps.report.outcome }}
+        run: |
+          report_dir=packages/cli/test-results/model-gateway-qualification
+          mkdir -p "$report_dir"
+          # Only runner-provided identifiers and step outcomes go into diagnostics.
+          cat > "$report_dir/lane-failure.json" <<EOF
+          {
+            "status": "failed",
+            "commitSha": "$GITHUB_SHA",
+            "runner": "$MATRIX_OS",
+            "requestedPythonVersion": "$QUALIFICATION_PYTHON_VERSION",
+            "steps": {
+              "checkout": "$CHECKOUT_OUTCOME",
+              "setupNode": "$NODE_OUTCOME",
+              "setupPython": "$PYTHON_OUTCOME",
+              "install": "$INSTALL_OUTCOME",
+              "checkCredentials": "$CREDENTIALS_OUTCOME",
+              "qualify": "$QUALIFY_OUTCOME",
+              "report": "$REPORT_OUTCOME"
+            }
+          }
+          EOF
+
       - name: Upload qualification report
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: model-gateway-qualification-${{ matrix.os }}-${{ github.sha }}

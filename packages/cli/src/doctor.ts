@@ -735,7 +735,7 @@ const DOCTOR_PROJECT_SCAN_SCHEMA = 'doctor-project-scan-v2';
 // Bump whenever project diagnosis or executable-remediation semantics change.
 // This keeps unchanged source trees from reusing evidence produced by an older
 // Doctor policy after a CLI upgrade.
-const DOCTOR_PROJECT_SCAN_POLICY_VERSION = 'doctor-project-scan-policy-v6';
+const DOCTOR_PROJECT_SCAN_POLICY_VERSION = 'doctor-project-scan-policy-v7';
 const DOCTOR_WORKSPACE_CACHE_SCHEMA =
   WORKSPACE_SUPPLEMENTAL_ARTIFACT_CONTRACTS.doctorWorkspaceCache.schemaVersion;
 const DOCTOR_CONTRACT_METADATA: DoctorContractMetadata = Object.freeze({
@@ -2150,7 +2150,8 @@ async function collectWorkspaceProjectPaths(workspacePath: string): Promise<stri
 
 async function buildWorkspaceProjectSignature(
   workspacePath: string,
-  projectPaths: string[]
+  projectPaths: string[],
+  hostGo: HealthCheckResult
 ): Promise<string> {
   const workspacePaths = [
     path.join(workspacePath, '.workspai-workspace'),
@@ -2211,6 +2212,7 @@ async function buildWorkspaceProjectSignature(
   return [
     DOCTOR_PROJECT_SCAN_SCHEMA,
     DOCTOR_PROJECT_SCAN_POLICY_VERSION,
+    JSON.stringify([hostGo.status, hostGo.message, process.env.GOTOOLCHAIN]),
     ...workspaceSignature,
     ...projectSignatures,
   ].join('||');
@@ -2575,27 +2577,121 @@ async function checkPipx(): Promise<HealthCheckResult> {
   }
 }
 
-async function checkGo(): Promise<HealthCheckResult> {
+const goVersionPattern = /^(\d+)\.(\d+)(?:\.(\d+)|(beta|rc)(\d+))?$/u;
+
+function goVersionParts(version: string): number[] | undefined {
+  const match = goVersionPattern.exec(version);
+  if (!match) return undefined;
+  const [, major, minor, patch, prerelease, sequence] = match;
+  const stage =
+    patch !== undefined || (!prerelease && major === '1' && Number(minor) < 21)
+      ? 3
+      : prerelease === 'rc'
+        ? 2
+        : prerelease === 'beta'
+          ? 1
+          : 0;
+  return [Number(major), Number(minor), stage, Number(patch ?? sequence ?? 0)];
+}
+
+function isOlderGoVersion(installed: string, required: string): boolean {
+  const current = goVersionParts(installed);
+  const minimum = goVersionParts(required);
+  if (!current || !minimum) return false;
+  const index = current.findIndex((part, position) => part !== minimum[position]);
+  return index >= 0 && current[index] < minimum[index];
+}
+
+async function probeLocalGo(
+  cwd?: string
+): Promise<{ status: 'available'; version?: string } | { status: 'missing' | 'unverified' }> {
   try {
-    const { stdout } = await execa('go', ['version'], { timeout: 3000 });
-    // e.g. "go version go1.24.0 linux/amd64"
-    const match = stdout.match(/go version go(\d+\.\d+(?:\.\d+)?)/);
-    if (match) {
-      return {
-        status: 'ok',
-        message: `Go ${match[1]}`,
-        details: 'Available for Go/Fiber and Go/Gin projects',
-      };
-    }
-    return { status: 'ok', message: 'Go (version unknown)', details: 'go found in PATH' };
-  } catch {
+    const { stdout } = await execa('go', ['version'], {
+      cwd,
+      env: { GOTOOLCHAIN: 'local', GOWORK: 'off' },
+      timeout: 3000,
+    });
+    const version = /^go version go([^\s-]+)/u.exec(stdout)?.[1];
+    return version && goVersionParts(version)
+      ? { status: 'available', version }
+      : { status: 'available' };
+  } catch (error) {
     return {
-      status: 'warn',
-      message: 'Go not installed',
-      details:
-        'Optional: Required only for gofiber.standard / gogin.standard projects — https://go.dev/dl/',
+      status: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unverified',
     };
   }
+}
+
+async function checkGo(): Promise<HealthCheckResult> {
+  const go = await probeLocalGo();
+  if (go.status === 'available') {
+    return {
+      status: 'ok',
+      message: go.version ? `Go ${go.version}` : 'Go (version unknown)',
+      details: 'Local Go toolchain found in PATH',
+    };
+  }
+  return {
+    status: 'warn',
+    message: go.status === 'missing' ? 'Go not installed' : 'Go version probe did not complete',
+  };
+}
+
+async function appendGoToolchainProbe(projectPath: string, health: ProjectHealth): Promise<void> {
+  const go = await probeLocalGo(projectPath);
+  const probe = {
+    id: 'adapter-go-toolchain',
+    label: 'Local Go toolchain',
+    scope: 'project-scoped',
+    issueClass: 'runtime',
+  } as const;
+  if (go.status === 'missing') {
+    pushProjectProbe(health, {
+      ...probe,
+      status: 'fail',
+      severity: 'error',
+      reason: 'Go is missing from PATH.',
+      recommendation: 'Install a Go toolchain that meets the project minimum in go.mod.',
+    });
+    return;
+  }
+  const version = go.status === 'available' ? go.version : undefined;
+  const contents = await fsExtra
+    .readFile(path.join(projectPath, 'go.mod'), 'utf8')
+    .catch(() => null);
+  const minimum = contents && /^[\t ]*go[\t ]+(\S+)/mu.exec(contents)?.[1];
+  if (!version || contents === null || (minimum && !goVersionParts(minimum))) {
+    pushProjectProbe(health, {
+      ...probe,
+      status: 'warn',
+      severity: 'warn',
+      applicability: 'unknown',
+      reason: 'Could not verify the local Go version against go.mod.',
+      recommendation: 'Check the project go.mod and run GOTOOLCHAIN=local go version in a shell.',
+    });
+    return;
+  }
+  if (minimum && isOlderGoVersion(version, minimum)) {
+    const localOnly = process.env.GOTOOLCHAIN === 'local';
+    pushProjectProbe(health, {
+      ...probe,
+      status: localOnly ? 'fail' : 'warn',
+      severity: localOnly ? 'error' : 'warn',
+      reason: `Local Go ${version} is below go.mod minimum ${minimum}.${
+        localOnly ? '' : ' Automatic toolchain selection was not evaluated.'
+      }`,
+      recommendation: `Use Go ${minimum} or newer in the project environment before running checks.`,
+    });
+    return;
+  }
+  pushProjectProbe(health, {
+    ...probe,
+    status: 'pass',
+    severity: 'info',
+    reason: minimum
+      ? `Local Go ${version} meets go.mod minimum ${minimum}.`
+      : `Local Go ${version} detected; go.mod does not declare a minimum.`,
+  });
 }
 
 async function checkRapidKitCore(
@@ -4233,12 +4329,7 @@ async function checkProjectUnnormalized(
     health.venvActive = true; // N/A for Go
     health.coreInstalled = false; // N/A for Go
 
-    // Check if Go is installed
-    try {
-      await execa('go', ['version'], { timeout: 3000 });
-    } catch {
-      health.issues.push('Go toolchain not found — install from https://go.dev/dl/');
-    }
+    await appendGoToolchainProbe(projectPath, health);
 
     // Check deps via go.sum
     const goSumPath = path.join(projectPath, 'go.sum');
@@ -5905,7 +5996,11 @@ async function getWorkspaceHealth(
 
   logger.debug(`Workspace scan found ${projectPaths.length} project(s)`);
 
-  const projectSignature = await buildWorkspaceProjectSignature(workspacePath, projectPaths);
+  const projectSignature = await buildWorkspaceProjectSignature(
+    workspacePath,
+    projectPaths,
+    health.go
+  );
   const cachePath = path.join(workspacePath, WORKSPACE_SUPPLEMENTAL_ARTIFACTS.doctorWorkspaceCache);
   const cached =
     allowProjectCache && !fresh
@@ -6888,15 +6983,7 @@ function renderProjectHealth(
 }
 
 async function canRunGoModTidy(): Promise<boolean> {
-  try {
-    const result = await execa('go', ['version'], {
-      timeout: getProbeTimeoutMs(),
-      reject: false,
-    });
-    return result.exitCode === 0;
-  } catch {
-    return false;
-  }
+  return (await probeLocalGo()).status === 'available';
 }
 
 type FixRiskLevel = 'safe' | 'guarded' | 'invasive';
@@ -9201,7 +9288,7 @@ async function executeFixCommands(
         if (!goToolchainAvailable) {
           logFix(
             chalk.yellow(
-              '  ⚠ Go toolchain is not installed — skipping go mod tidy; install Go to apply this fix.'
+              '  ⚠ Could not verify local Go — skipping go mod tidy; check the project toolchain before retrying.'
             )
           );
           logFix(chalk.green('  ✅ Recorded as guidance\n'));

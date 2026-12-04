@@ -1294,6 +1294,11 @@ export function searchKnowledgeGraph(
   options: WorkspaceKnowledgeSearchOptions
 ): WorkspaceKnowledgeSearchResult {
   const query = normalized(options.query);
+  const namedSymbols = new Set(
+    (options.query.match(/[\p{ID_Start}_][\p{ID_Continue}]*/gu) ?? [])
+      .filter((name) => /\p{Ll}\p{Lu}|\p{L}_\p{L}/u.test(name))
+      .map(normalized)
+  );
   const rawTerms = knowledgeSearchSubjectTerms(options.query);
   const scopeTerms = new Set(searchTokens(options.projectId ?? ''));
   const contentTerms = options.projectId
@@ -1374,6 +1379,7 @@ export function searchKnowledgeGraph(
   const fallbackTerms = taskFallback ? qualifierTerms.filter((term) => term.length >= 5) : [];
   const eligible = documents
     .map((document) => {
+      const namedDefinition = document.entity.kind === 'symbol' && namedSymbols.has(document.label);
       const matchedTerms = matchedSearchTerms(document.allTokens, terms);
       const matchedQualifiers = matchedSearchTerms(document.allTokens, qualifierTerms);
       const matchedIdentityQualifiers = matchedIdentityTerms(document, qualifierTerms);
@@ -1409,7 +1415,10 @@ export function searchKnowledgeGraph(
             languageBoost +
             languageAffinity +
             intentScore -
-            generatedOrVendoredPenalty(document.entity, termSet),
+            generatedOrVendoredPenalty(document.entity, termSet) +
+            // A literal identifier inside a longer task carries stronger
+            // discovery intent than shared words from nearby modules.
+            (namedDefinition ? 4_000 : 0),
       };
     })
     .filter((entry) => {

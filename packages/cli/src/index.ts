@@ -922,12 +922,14 @@ async function prepareOutsideWorkspaceAdopt(
 
 async function bootstrapAdoptWorkspaceTarget(
   workspacePath: string,
-  transaction: ProjectLifecycleTransaction
+  transaction: ProjectLifecycleTransaction,
+  silent = false
 ): Promise<void> {
   const { registerWorkspaceAtPath } = await import('./create.js');
   await registerWorkspaceAtPath(workspacePath, {
     skipGit: true,
     yes: true,
+    silent,
     testMode:
       process.env.VITEST === 'true' ||
       process.env.VITEST === '1' ||
@@ -3938,7 +3940,7 @@ export async function handleAdoptCommand(
         createdDefaultWorkspace = ensuredWorkspace.created;
       }
       if (willBootstrapWorkspace && bootstrapTargetPath) {
-        await bootstrapAdoptWorkspaceTarget(bootstrapTargetPath, transaction);
+        await bootstrapAdoptWorkspaceTarget(bootstrapTargetPath, transaction, options.json);
         bootstrappedWorkspace = true;
       }
     }
@@ -11405,6 +11407,37 @@ See the command reference for action-specific required inputs and output artifac
         'path',
         'search',
       ]);
+      const graphScope = actionOptions.scope?.trim();
+      const rejectGraphScope = (code: string, message: string): never => {
+        console.log(
+          actionOptions.json || actionOptions.view === 'agent'
+            ? JSON.stringify(
+                cliOperationError({
+                  operation: `workspace graph ${mode}`,
+                  code: `workspace.graph.scope.${code}`,
+                  message,
+                  exitCode: 2,
+                })
+              )
+            : chalk.red(`❌ ${message}`)
+        );
+        process.exit(2);
+      };
+      let projectId: string | undefined;
+      if (graphScope !== undefined && graphScope !== 'workspace') {
+        if (mode === 'explain' || (persistedReadModes.has(mode) && mode !== 'benchmark-suite')) {
+          projectId = graphScope.startsWith('project:')
+            ? graphScope.slice('project:'.length).trim()
+            : mode === 'explain'
+              ? graphScope
+              : undefined;
+          if (!projectId) {
+            rejectGraphScope('invalid', 'Use --scope project:<name> for a project Graph query.');
+          }
+        } else {
+          rejectGraphScope('unsupported', 'This Graph mode does not support a project scope.');
+        }
+      }
       const forceGraphRefresh =
         actionOptions.refreshGraph === true || hasRawFlag('--refresh-graph');
       const snapshot =
@@ -11425,6 +11458,12 @@ See the command reference for action-specific required inputs and output artifac
                 actionOptions.includeEvidence === true || hasRawFlag('--include-evidence'),
               observableScanDepth: workspaceModelScanDepth(),
             });
+      if (projectId && !model.projects.some((project) => project.name === projectId)) {
+        rejectGraphScope(
+          'unknown-project',
+          'The requested project is absent from the resolved workspace model. Confirm the project and workspace binding before retrying.'
+        );
+      }
       const graph = workspaceModelProjectTopology(model);
       if (!graph) {
         if (actionOptions.json) {
@@ -11568,7 +11607,7 @@ See the command reference for action-specific required inputs and output artifac
         return;
       }
       if (mode === 'explain') {
-        const project = (actionOptions.scope?.replace(/^project:/, '') || key || '').trim();
+        const project = (projectId || key || '').trim();
         if (!project) {
           if (actionOptions.json) {
             console.log(
@@ -11648,9 +11687,6 @@ See the command reference for action-specific required inputs and output artifac
             process.exit(1);
           }
         }
-        const projectId = actionOptions.scope?.startsWith('project:')
-          ? actionOptions.scope.slice('project:'.length).trim()
-          : undefined;
         const allEntities = queryKnowledgeEntities(knowledgeGraph, requestedKind, projectId);
         const rawLimit = actionOptions.limit ?? rawFlagValue('--limit');
         const limit = rawLimit === undefined ? undefined : Number.parseInt(rawLimit, 10);
@@ -11789,9 +11825,6 @@ See the command reference for action-specific required inputs and output artifac
         }
         const knowledgeGraph = await buildKnowledgeGraph();
         if (mode === 'benchmark') {
-          const projectId = actionOptions.scope?.startsWith('project:')
-            ? actionOptions.scope.slice('project:'.length).trim()
-            : undefined;
           const { buildWorkspaceGraphTokenEfficiencyReport } =
             await import('./workspace-graph-token-efficiency.js');
           const report = await buildWorkspaceGraphTokenEfficiencyReport({
@@ -11821,9 +11854,6 @@ See the command reference for action-specific required inputs and output artifac
           return;
         }
         const { searchKnowledgeGraph } = await import('./workspace-knowledge-graph-query.js');
-        const projectId = actionOptions.scope?.startsWith('project:')
-          ? actionOptions.scope.slice('project:'.length).trim()
-          : undefined;
         const requestedKind = actionOptions.kind ? String(actionOptions.kind).trim() : undefined;
         if (requestedKind) {
           const { WORKSPACE_KNOWLEDGE_ENTITY_KINDS } =
@@ -11976,9 +12006,6 @@ See the command reference for action-specific required inputs and output artifac
             process.exit(2);
           }
         }
-        const projectId = actionOptions.scope?.startsWith('project:')
-          ? actionOptions.scope.slice('project:'.length).trim()
-          : undefined;
         const result = queryKnowledgeEvidence(knowledgeGraph, query, projectId);
         if (actionOptions.json) {
           console.log(JSON.stringify({ ...result, ...(graphHash ? { graphHash } : {}) }, null, 2));
@@ -12017,9 +12044,6 @@ See the command reference for action-specific required inputs and output artifac
         }
         const knowledgeGraph = await buildKnowledgeGraph();
         const { queryKnowledgePath } = await import('./workspace-knowledge-graph-query.js');
-        const projectId = actionOptions.scope?.startsWith('project:')
-          ? actionOptions.scope.slice('project:'.length).trim()
-          : undefined;
         const result = queryKnowledgePath(knowledgeGraph, from, to, projectId);
         if (actionOptions.json) {
           console.log(JSON.stringify(result, null, 2));

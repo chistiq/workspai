@@ -97,7 +97,7 @@ conflict, not a ranking guess.
 
 The current baselines target these upstream stable versions and are
 Workspai-qualified by the complete Linux, macOS, and Windows matrix in
-[Agent Framework Adapter Matrix run 94](https://github.com/chistiq/workspai/actions/runs/45335389592):
+[Agent Framework Adapter Matrix run 96](https://github.com/chistiq/workspai/actions/runs/47209693143):
 
 | Adapter                            | Framework baseline | Runtime         | Authored detection                         |
 | ---------------------------------- | ------------------- | --------------- | ------------------------------------------ |
@@ -108,7 +108,8 @@ The first provider profile pins its integration independently: Python uses
 `agent-framework-foundry` `1.16.2`, while .NET uses
 `Microsoft.Agents.AI.Foundry` `1.28.0-preview.261106.1` over the stable
 `Microsoft.Agents.AI` `1.28.0` core. Preview integration status is not
-misrepresented as framework stability. The dedicated .NET test project pins
+misrepresented as framework stability. The Microsoft Python kit pins
+`azure-identity` `1.27.1`. The dedicated .NET test project pins
 `Microsoft.NET.Test.Sdk` `18.12.0` and `xunit.v3.mtp-v2` `4.0.3`.
 
 Each adapter implements detection, scaffold and attach planning, managed-file
@@ -172,11 +173,11 @@ baselines below are release-admitted for Create and Attach.
 
 | Adapter                    | Framework baseline | Runtime         | Authored detection                 |
 | -------------------------- | ------------------- | --------------- | ---------------------------------- |
-| `openai-agents-python`     | `0.25.0`            | Python `>=3.10` | exact PyPI package `openai-agents` |
-| `openai-agents-typescript` | `0.22.0`            | Node.js `>=22`  | exact npm package `@openai/agents` |
+| `openai-agents-python`     | `0.26.2`            | Python `>=3.10` | exact PyPI package `openai-agents` |
+| `openai-agents-typescript` | `0.23.1`            | Node.js `>=22`  | exact npm package `@openai/agents` |
 
 The TypeScript starter also pins peer `zod` `4.6.7`, TypeScript `7.0.2`, and
-`@types/node` `26.6.6`. The `openai` PyPI or npm package alone is not this
+`@types/node` `26.6.11`. The `openai` PyPI or npm package alone is not this
 framework. Generated markers under `.workspai/agent-frameworks/` cannot select
 it.
 
@@ -209,11 +210,11 @@ Claimed capabilities are conservative and independently evidenced:
   hosted tools, and human-approval loops
 
 Python cancellation uses `Runner.max_turns` and `ModelSettings.timeout` from
-`openai-agents` `0.25.0`. `ModelSettings.timeout` is a per-model-request
+`openai-agents` `0.26.2`. `ModelSettings.timeout` is a per-model-request
 timeout applied only on the live model path. Injected `ScriptedModel` runs omit
 it because that setting hung the official test double on Python 3.13.
 TypeScript cancellation uses `maxTurns` plus `AbortSignal` from
-`@openai/agents` `0.22.0`. Those SDK controls are not a Workspai-owned timeout
+`@openai/agents` `0.23.1`. Those SDK controls are not a Workspai-owned timeout
 service. Workspai still owns mutation admission and verification; a successful
 model run is not verified evidence.
 
@@ -238,7 +239,7 @@ Create and Attach still refuse a kit whose adapter is not release-admitted;
 visibility in the picker is not permission to write a blocked adapter.
 Attach still requires `--framework openai-agents` when the
 runtime is shared. OpenAI adapters are labeled `stable`; the current Python
-`0.25.0` and TypeScript `0.22.0` baselines are release-admitted by the full
+`0.26.2` and TypeScript `0.23.1` baselines are release-admitted by the full
 cross-platform matrix.
 Handoffs, MCP, sessions, voice, sandbox, and approval loops stay unsupported.
 Microsoft adapters remain `preview`.
@@ -262,12 +263,12 @@ graph Workflow Runtime is not generalized to Python.
 
 The current Python baseline is `google-adk` `2.15.0`. The TypeScript
 baseline is `@google/adk` `2.5.0` with `zod` `4.6.7`, TypeScript `7.0.2`,
-and `@types/node` `26.6.6`. `@google/adk-devtools` is not a v1 dependency. Do not
+and `@types/node` `26.6.11`. `@google/adk-devtools` is not a v1 dependency. Do not
 run unqualified `npx adk`.
 
 Adapters are labeled `preview`. Create kits are `agent.google-adk.python` and
 `agent.google-adk.typescript`. Both exact baselines are release-admitted by
-Agent Framework Adapter Matrix run 94. The generic admission boundary refuses
+Agent Framework Adapter Matrix run 96. The generic admission boundary refuses
 any unpublished or drifted kit before
 `--dry-run` and before filesystem or workspace mutation. Generated Python code
 uses the current ADK lifecycle: construct `App(root_agent=...)`, pass that app
@@ -459,7 +460,7 @@ Python and TypeScript adapters share that same create, attach, detection,
 ownership, and verification host. They are selectable for Create and Attach
 only while their exact manifest digest, framework baseline, runtime, and
 platform list remain in the reviewed release-admission inventory. All six current baselines are admitted by
-[Agent Framework Adapter Matrix run 94](https://github.com/chistiq/workspai/actions/runs/45335389592).
+[Agent Framework Adapter Matrix run 96](https://github.com/chistiq/workspai/actions/runs/47209693143).
 
 ## Implementation sequence
 

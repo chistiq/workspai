@@ -313,12 +313,12 @@ function selectLifecycle(requestedChecks: readonly ProjectCheckRequest[] = []): 
       '<verified-source-root>',
       '--path',
       '<verified-source-path>',
+      '--strict',
+      '--json',
       ...requestedChecks.flatMap(({ runner, name }) => [
         '--check',
         runner ? `${runner}/${name}` : name,
       ]),
-      '--strict',
-      '--json',
     ],
   };
 }

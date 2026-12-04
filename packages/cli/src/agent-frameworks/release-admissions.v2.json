@@ -1,11 +1,11 @@
 {
   "schemaVersion": "workspai.agent-framework-release-admissions.v2",
-  "reviewedAt": "2026-11-24T05:49:23.193Z",
+  "reviewedAt": "2026-12-03T21:58:04.207Z",
   "source": {
     "repository": "chistiq/workspai",
-    "commit": "50ab30b973e1f87b9510ebafb1db8f1837d8078d",
-    "workflowRunId": 45335389592,
-    "workflowUrl": "https://github.com/chistiq/workspai/actions/runs/45335389592",
+    "commit": "678208207c88c2eb684cc06aa84886cffe150e42",
+    "workflowRunId": 47209693143,
+    "workflowUrl": "https://github.com/chistiq/workspai/actions/runs/47209693143",
     "conclusion": "success"
   },
   "adapters": [
@@ -14,9 +14,9 @@
       "version": "0.1.0",
       "manifestSha256": "0ea34e08b71490850f82d67b7340a3cf9dca3235f425dabab52eb7f6aab5b2cb",
       "implementationSha256ByPlatform": {
-        "darwin": "f254e0feba251ada27adc88e2eea96035a8d35b593062cb5977061ecca5c9099",
-        "linux": "f254e0feba251ada27adc88e2eea96035a8d35b593062cb5977061ecca5c9099",
-        "win32": "3195a59b05441d4a05555b327f6f3921a9c220cee6d2fbff33c2005ff86ad8b4"
+        "darwin": "8d810f96a97372b7dd64a0ad7e02de0738575d6ef647008e4554f57a3e1af9f7",
+        "linux": "8d810f96a97372b7dd64a0ad7e02de0738575d6ef647008e4554f57a3e1af9f7",
+        "win32": "fef9ed2ae4721d947d6d81e37df499599f68230020354005ae89a9d7e81e2e38"
       },
       "frameworkVersion": "1.26.0",
       "runtime": "python",
@@ -46,13 +46,13 @@
     {
       "id": "openai-agents-python",
       "version": "0.1.0",
-      "manifestSha256": "bb4d8ccd169c89b6f187a0b53f9618ea3a059e38f4187bb2a824e0c864269e4f",
+      "manifestSha256": "27a20181b468b1654a0184a154290b4b165a2b4f560a5a5a6982b7b80818fb27",
       "implementationSha256ByPlatform": {
-        "darwin": "0371eea90d8f4ec08e3b477c5f63667cc89d24ac628beea7aadcb9b287473395",
-        "linux": "0371eea90d8f4ec08e3b477c5f63667cc89d24ac628beea7aadcb9b287473395",
-        "win32": "03e9a681ca7a70279e96bdf5c8497108f7b8c6c4f3bd1eee9a3afd0f535946f2"
+        "darwin": "30cf462727e6beacff704e6b7f748d1ba750ef0afc62dd83fce122cef98cdbd8",
+        "linux": "30cf462727e6beacff704e6b7f748d1ba750ef0afc62dd83fce122cef98cdbd8",
+        "win32": "8ed616630d163d57a3e0142a11501ad3a9ff37171802af8e63b21c0648e03ae4"
       },
-      "frameworkVersion": "0.25.0",
+      "frameworkVersion": "0.26.2",
       "runtime": "python",
       "platforms": [
         "darwin",
@@ -63,13 +63,13 @@
     {
       "id": "openai-agents-typescript",
       "version": "0.1.0",
-      "manifestSha256": "fd65baa35f72647bdae4749254e88f5329e4ecae7cd507bf10acc846112a011a",
+      "manifestSha256": "07915b92dc5c82bd68c9581e8b9bd2245676ad03434e02bbc3dea1fddcf6ea8f",
       "implementationSha256ByPlatform": {
-        "darwin": "12e0db72f5fafdcfe9c907398dfdd932b172e8a36d41e61a2538e8b2a6445dcc",
-        "linux": "12e0db72f5fafdcfe9c907398dfdd932b172e8a36d41e61a2538e8b2a6445dcc",
-        "win32": "12e0db72f5fafdcfe9c907398dfdd932b172e8a36d41e61a2538e8b2a6445dcc"
+        "darwin": "25dba91774d53e5727d378ee10ae6b1306be148f8df5ad4f39dc671e70c3902f",
+        "linux": "25dba91774d53e5727d378ee10ae6b1306be148f8df5ad4f39dc671e70c3902f",
+        "win32": "25dba91774d53e5727d378ee10ae6b1306be148f8df5ad4f39dc671e70c3902f"
       },
-      "frameworkVersion": "0.22.0",
+      "frameworkVersion": "0.23.1",
       "runtime": "node",
       "platforms": [
         "darwin",
@@ -99,9 +99,9 @@
       "version": "0.1.0",
       "manifestSha256": "791ab736998ec241ea513a0a004cb4a42e632ca6ca77168a0934c9e46f26315e",
       "implementationSha256ByPlatform": {
-        "darwin": "e2cd0eb725b7dc05bf357f26b69d3238e7b1bf03511dca6f072f917f51f9565f",
-        "linux": "e2cd0eb725b7dc05bf357f26b69d3238e7b1bf03511dca6f072f917f51f9565f",
-        "win32": "e2cd0eb725b7dc05bf357f26b69d3238e7b1bf03511dca6f072f917f51f9565f"
+        "darwin": "88d9ad981dc244d267572731d5fff3b599933b99fa62183c5839770c311fcfb0",
+        "linux": "88d9ad981dc244d267572731d5fff3b599933b99fa62183c5839770c311fcfb0",
+        "win32": "88d9ad981dc244d267572731d5fff3b599933b99fa62183c5839770c311fcfb0"
       },
       "frameworkVersion": "2.5.0",
       "runtime": "node",

@@ -20,16 +20,19 @@ artifact recovery, and updates the OpenRouter gateway starter SDKs.
 - Task routes identify the package that owns a file, its runtime and
   framework evidence, and the declared directory for checks and previews.
   Named npm scripts, Make targets, and `workspai.checks.json` declarations
-  can be selected explicitly.
+  can be selected explicitly. Handoff keeps requested names available when
+  the owner still needs a source path.
 - Project-scoped Graph retrieval identifies relevant source and evidence.
+  Bounded indexing preserves declaration evidence across sampled files.
   An explicit refresh can update a snapshot that is stale only in the
   selected project.
 
 ### SDKs, security, and recovery
 
 - The source-ready OpenRouter kits use `@openrouter/sdk` `1.5.172` and
-  `openrouter` `1.3.239`. The Agent Framework candidate file prepares five
-  package updates for review by the admission matrix.
+  `openrouter` `1.3.239`. [Agent Framework matrix run 96](https://github.com/chistiq/workspai/actions/runs/47209693143)
+  admitted five package updates across four adapters and qualified all six
+  adapters on Linux, macOS, and Windows.
 - The lockfile uses `cross-spawn` `7.1.2` for CVE-2026-137199. Artifact
   rollback restores prior revisions and retains recovery copies when a
   restore fails.
@@ -37,7 +40,7 @@ artifact recovery, and updates the OpenRouter gateway starter SDKs.
 After publication, install `workspai@0.84.0` or the optional alias
 `wspai@0.84.0`. See the
 [full v0.84.0 release notes](https://github.com/chistiq/workspai/blob/main/packages/cli/releases/RELEASE_NOTES_v0.84.0.md)
-for the candidate versions and release gates.
+for the admitted versions and release gates.
 
 ## v0.83.0 (November 24, 2026)
 

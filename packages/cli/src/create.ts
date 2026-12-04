@@ -2573,6 +2573,7 @@ export async function registerWorkspaceAtPath(
      */
     installPythonEngine?: boolean;
     testMode?: boolean;
+    silent?: boolean;
     userConfig?: UserConfig;
     yes?: boolean;
     installMethod?: InstallMethod;
@@ -2587,6 +2588,7 @@ export async function registerWorkspaceAtPath(
     skipGit = false,
     installPythonEngine = false,
     testMode = false,
+    silent = false,
     userConfig = {},
     yes = false,
     installMethod,
@@ -2687,7 +2689,7 @@ export async function registerWorkspaceAtPath(
 
     await finalizeWorkspaceOnboarding(workspacePath, {
       workspaceName: path.basename(workspacePath),
-      silent: testMode,
+      silent: testMode || silent,
     });
     if (ownsLifecycleTransaction) {
       await commitLifecycleTransaction(transaction as LifecycleTransaction);

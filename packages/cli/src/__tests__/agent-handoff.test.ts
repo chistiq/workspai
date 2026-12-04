@@ -95,6 +95,56 @@ afterEach(async () => {
 });
 
 describe('agent host handoff', () => {
+  it('preserves bounded named checks when the host has not selected a source file', async () => {
+    const { workspace, web } = await workspaceFixture();
+    // A new runtime invalidates the snapshot and leaves multiple units
+    // without an identified source path.
+    await fs.outputJson(path.join(web, 'packages/secondary/composer.json'), {
+      name: 'testing/secondary',
+      scripts: { test: 'php test.php' },
+    });
+    const prompt =
+      'Fix the form. Run pnpm run check-types and make unit-test, then run `lint:src`.';
+    const route = await runAgentHandoff({
+      host: 'generic',
+      explicitProject: web,
+      payload: { cwd: workspace, task: prompt },
+    });
+    expect(route).toMatchObject({
+      status: 'prepared',
+      route: {
+        actions: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'lifecycle.select',
+            args: [
+              'project',
+              'lifecycle',
+              'plan',
+              '--project',
+              '<verified-source-root>',
+              '--path',
+              '<verified-source-path>',
+              '--strict',
+              '--json',
+              '--check',
+              'package-script/check-types',
+              '--check',
+              'make/unit-test',
+              '--check',
+              'lint:src',
+            ],
+          }),
+        ]),
+      },
+    });
+    const native = await invokeHandoff(
+      workspace,
+      ['--for-agent', 'codex', '--project', web],
+      JSON.stringify({ cwd: workspace, prompt, hook_event_name: 'UserPromptSubmit' })
+    );
+    expect(JSON.stringify(JSON.parse(native.stdout))).toContain('package-script/check-types');
+  });
+
   it('keeps named checks and framework evidence in the route prepared for a selected project', async () => {
     const { workspace, web, worker } = await workspaceFixture();
     await fs.outputJson(path.join(web, 'package.json'), {

@@ -196,8 +196,10 @@ macOS, and Windows CI prove generated-project installation and lifecycle on the
 same commit SHA, and a later admission change records that evidence. The
 dedicated workflow is `.github/workflows/model-gateway-qualification.yml`.
 Path-triggered runs and manual `full` mode each qualify both the TypeScript and
-Python OpenRouter adapters on Linux, macOS, and Windows. Manual `fast` mode
-stays on Linux. There is no unused kit axis. Discovery is
+Python OpenRouter adapters on Ubuntu 24.04, macOS, and Windows with Python
+3.10.11. Manual `fast` mode uses Ubuntu 24.04. A job that fails before it can
+emit qualification evidence uploads `lane-failure.json` with its step
+outcomes. Discovery is
 `.github/workflows/model-gateway-version-discovery.yml`. Its job summary shows
 the sdk-core candidate diff when registry and GitHub agree. A green job that
 skipped installation or lifecycle is not qualified.

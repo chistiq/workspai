@@ -806,11 +806,13 @@ function adaptiveGraphScanBudget(input: {
 function captureSourceFindings(
   contents: string,
   patterns: readonly { pattern: RegExp; detail: string }[],
-  limit: number
+  limit: number,
+  acceptLine?: (line: string) => boolean
 ): SourceFinding[] {
   const findings: SourceFinding[] = [];
   const lines = contents.split(/\r?\n/);
   for (let index = 0; index < lines.length && findings.length < limit; index += 1) {
+    if (acceptLine && !acceptLine(lines[index])) continue;
     for (const candidate of patterns) {
       const match = lines[index].match(candidate.pattern);
       const name = match?.[1]?.trim();
@@ -868,6 +870,29 @@ const JAVASCRIPT_IMPORT_PATTERNS = [
   { pattern: /^\s*import(?:.+?from\s*)?["']([^"']+)["']/, detail: 'import' },
   { pattern: /require\(["']([^"']+)["']\)/, detail: 'require' },
 ] as const;
+
+function captureSourceSymbols(file: string, contents: string, limit: number): SourceFinding[] {
+  if (path.extname(file).toLowerCase() === '.py') {
+    // Preserve module-level bindings throughout the file before indexing
+    // members of dense classes.
+    const topLevel = (line: string) => /^[^\s]/u.test(line);
+    const moduleSymbols = captureSourceFindings(contents, SYMBOL_PATTERNS, limit, topLevel);
+    return [
+      ...moduleSymbols,
+      ...captureSourceFindings(
+        contents,
+        SYMBOL_PATTERNS,
+        limit - moduleSymbols.length,
+        (line) => !topLevel(line)
+      ),
+    ];
+  }
+  const symbols = captureSourceFindings(contents, SYMBOL_PATTERNS, limit);
+  if (ECMASCRIPT_SOURCE_EXTENSION.test(file)) {
+    symbols.push(...captureJavaScriptObjectBindings(contents, limit - symbols.length));
+  }
+  return symbols;
+}
 
 const PYTHON_IMPORT_PATTERNS = [
   { pattern: /^\s*from\s+([A-Za-z0-9_.]+)\s+import\s+/, detail: 'import' },
@@ -4122,7 +4147,7 @@ const testSourceProvider: Provider = {
 
 const sourceStructureProvider: Provider = {
   id: 'source-structure',
-  version: '1.5.3',
+  version: '1.5.5',
   scanTier: 'adaptive-deep',
   applicable(context) {
     return context.projects.some((project) =>
@@ -4179,8 +4204,13 @@ const sourceStructureProvider: Provider = {
         })
       );
       let symbolCount = 0;
+      let symbolCoverageBounded = false;
       let unresolvedLocalImports = 0;
-      for (const file of files) {
+      // Reserve a baseline for every sampled file before allowing dense files
+      // to use the remaining budget. A dense subtree cannot starve the rest
+      // of the project merely because it sorts first.
+      const symbolsReservedPerFile = Math.min(8, Math.floor(symbolBudget / files.length));
+      for (const [index, file] of files.entries()) {
         let contents: string;
         try {
           const stats = await fsExtra.stat(file);
@@ -4338,46 +4368,44 @@ const sourceStructureProvider: Provider = {
           }
         }
 
-        if (symbolCount < symbolBudget) {
-          const limit = Math.min(100, symbolBudget - symbolCount);
-          const symbols = captureSourceFindings(sourceContents, SYMBOL_PATTERNS, limit);
-          if (ECMASCRIPT_SOURCE_EXTENSION.test(file)) {
-            symbols.push(
-              ...captureJavaScriptObjectBindings(sourceContents, limit - symbols.length)
-            );
-          }
-          symbolCount += symbols.length;
-          for (const symbol of symbols) {
-            const proof = await context.state.addProof({
-              provider: this.id,
-              artifact,
-              absolutePath: file,
-              line: symbol.line,
-              derivation: 'extracted',
-              trust: 'observed',
-              confidence: 'medium',
-              detail: `${symbol.detail}: ${symbol.name}`,
-            });
-            const entity = context.state.addEntity({
-              kind: 'symbol',
-              key: `symbol:${project.id}:${artifact}:${symbol.detail}:${symbol.name}`,
-              label: symbol.name,
-              projectId: project.id,
-              attributes: {
-                symbolKind: symbol.detail,
-                language: sourceLanguage(file, project.runtime),
-                ...(generated ? { generated: true } : {}),
-              },
-              proofIds: [proof],
-            });
-            context.state.addRelation({
-              from: fileEntity,
-              to: entity,
-              kind: 'defines',
-              confidence: 'medium',
-              proofIds: [proof],
-            });
-          }
+        const remainingReserve = (files.length - index - 1) * symbolsReservedPerFile;
+        const limit = Math.min(100, symbolBudget - symbolCount - remainingReserve);
+        const symbols = captureSourceSymbols(file, sourceContents, limit + 1);
+        if (symbols.length > limit) {
+          symbolCoverageBounded = true;
+          symbols.length = limit;
+        }
+        symbolCount += symbols.length;
+        for (const symbol of symbols) {
+          const proof = await context.state.addProof({
+            provider: this.id,
+            artifact,
+            absolutePath: file,
+            line: symbol.line,
+            derivation: 'extracted',
+            trust: 'observed',
+            confidence: 'medium',
+            detail: `${symbol.detail}: ${symbol.name}`,
+          });
+          const entity = context.state.addEntity({
+            kind: 'symbol',
+            key: `symbol:${project.id}:${artifact}:${symbol.detail}:${symbol.name}`,
+            label: symbol.name,
+            projectId: project.id,
+            attributes: {
+              symbolKind: symbol.detail,
+              language: sourceLanguage(file, project.runtime),
+              ...(generated ? { generated: true } : {}),
+            },
+            proofIds: [proof],
+          });
+          context.state.addRelation({
+            from: fileEntity,
+            to: entity,
+            kind: 'defines',
+            confidence: 'medium',
+            proofIds: [proof],
+          });
         }
 
         const extractsHttpRoutes =
@@ -4426,12 +4454,12 @@ const sourceStructureProvider: Provider = {
             'Use bounded graph search, evidence, and path queries for proof-backed retrieval; do not treat the sampled symbol inventory as exhaustive.',
         });
       }
-      if (symbolCount >= symbolBudget) {
+      if (symbolCoverageBounded) {
         context.state.diagnostics.push({
           code: 'graph.provider.source_structure.symbol_limit_reached',
           severity: 'info',
           entityIds: [stableId('project', `project:${project.id}`)],
-          message: `Symbol extraction for ${project.id} reached its adaptive ${symbolBudget}-symbol budget across ${files.length} selected source file(s).`,
+          message: `Symbol extraction for ${project.id} was bounded by its per-file or adaptive ${symbolBudget}-symbol budget across ${files.length} selected source file(s).`,
           recommendation:
             'Increase graphSourceBudget when a more exhaustive symbol inventory is worth the additional graph size and extraction cost.',
         });

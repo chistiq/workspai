@@ -2444,6 +2444,30 @@ describe('agent task context', () => {
     }
   );
 
+  it('refuses invalid project Graph scopes without broadening the CLI query', async () => {
+    const { sourcePath } = await managedProject('linked');
+    const cli = path.resolve('dist/index.js');
+    for (const { args, code } of [
+      { args: ['search', 'index', '--scope', 'project:'], code: 'invalid' },
+      {
+        args: ['search', 'index', '--view', 'agent', '--scope', 'project:other-workspace-project'],
+        code: 'unknown-project',
+      },
+      { args: ['entities', '--scope', 'api'], code: 'invalid' },
+      { args: ['emit', '--scope', 'project:api'], code: 'unsupported' },
+    ]) {
+      const result = await execa(process.execPath, [cli, 'workspace', 'graph', ...args, '--json'], {
+        cwd: sourcePath,
+        reject: false,
+      });
+      expect(result.exitCode, result.stdout).toBe(2);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        status: 'error',
+        error: { code: `workspace.graph.scope.${code}` },
+      });
+    }
+  });
+
   it('exposes the bounded packet through the installed CLI command without requiring adoption', async () => {
     projectPath = await mkdtemp(path.join(tmpdir(), 'workspai-agent-context-cli-'));
     await writeFile(
