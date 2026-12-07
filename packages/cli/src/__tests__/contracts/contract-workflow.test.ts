@@ -137,8 +137,8 @@ describe('shared contracts workflow (Wave A + B)', () => {
     expect(smokeWorkflow).toContain("github.event.inputs.execute != 'true' && 'contract-only'");
     expect(smokeWorkflow).toContain("github.event.inputs.generators != '' && 'targeted'");
     expect(smokeWorkflow).toContain('SELECT_ARGS=(--groups all)');
-    expect(smokeWorkflow).toContain('GROUPS+=(frontend)');
-    expect(smokeWorkflow).toContain('GROUPS+=(platform)');
+    expect(smokeWorkflow).toContain('IMPACT_GROUPS+=(frontend)');
+    expect(smokeWorkflow).toContain('IMPACT_GROUPS+=(platform)');
     expect(smokeWorkflow).toContain("echo 'run_official=false'");
     expect(smokeWorkflow).toContain('needs.impact.outputs.run_official');
     expect(smokeWorkflow).toContain('needs.impact.outputs.run_native');
