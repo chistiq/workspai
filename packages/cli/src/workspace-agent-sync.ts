@@ -695,13 +695,16 @@ function portableOperationalSkillPaths(skillId: string): Array<{
 
 async function removeManagedPortableOperationalSkill(
   workspacePath: string,
-  relativePath: string
+  relativePath: string,
+  checkpointRemoval?: (relativePath: string) => Promise<void>
 ): Promise<void> {
   const absolutePath = path.join(workspacePath, relativePath);
   if (!(await fsExtra.pathExists(absolutePath))) return;
-  const markdown = await fsExtra.readFile(absolutePath, 'utf8');
+  const safePath = await assertSafeAgentOutputPath(workspacePath, absolutePath);
+  const markdown = await fsExtra.readFile(safePath, 'utf8');
   if (!markdown.includes(WORKSPAI_GENERATED_OPERATIONAL_SKILL_MARKER)) return;
-  await fsExtra.remove(absolutePath);
+  await checkpointRemoval?.(relativePath);
+  await fsExtra.remove(safePath);
 }
 
 function isRequiredPackOutput(relativePath: string, preset: AgentCustomizationPackPreset): boolean {
@@ -893,6 +896,24 @@ export async function buildWorkspaceAgentReportsIndex(input: {
   };
 }
 
+const WORKSPACE_PROJECT_TASK_ENTRY_POINTER =
+  'For a single-project task, follow the project task route in the workspace `AGENTS.md` before source discovery.';
+
+function buildWorkspaceProjectTaskEntry(host: 'generic' | 'copilot'): string[] {
+  return [
+    '## Start a single-project task',
+    '',
+    `1. Before source discovery, use the user’s explicit source path or match the project slug or path in \`./${WORKSPACE_SUPPLEMENTAL_ARTIFACTS.workspaceContract}\`. Resolve relative paths from this workspace root. An \`external/...\` identity requires a verified local source path. Ask for the target if it remains ambiguous or unknown.`,
+    '2. Read the project’s `AGENTS.md` and applicable host instructions. Reuse a current host-delivered route or run once with the complete request in its original language and the absolute project source root. Add `--hints` only for known source terms, declared check names or browser intent.',
+    '',
+    `   \`workspai agent context --task "<user request>" --for-agent ${host} --project "<verified source root>" --view route\``,
+    '',
+    '3. Check `status` and `scope` against the requested project and workspace. Follow structured recovery when returned. Resolve `execution.projectRoot.relativePath` from `--project` and use the action’s `cwd` from that root. Review `execution.preflight` before running checks. A Goal with `appliesToProject: false` needs no follow-up.',
+    '4. When Graph has no matches or is unavailable, search live source only inside the confirmed project. If the CLI cannot run, use the same project boundary, repository instructions and host permissions for native work.',
+    '',
+  ];
+}
+
 function buildAgentsMarkdown(input: {
   index: WorkspaceAgentReportsIndex;
   context?: Awaited<ReturnType<typeof buildWorkspaceAgentContext>> | null;
@@ -902,9 +923,9 @@ function buildAgentsMarkdown(input: {
     '',
     'These instructions apply at the canonical workspace root.',
     '',
-    '## Choose the task scope',
+    ...buildWorkspaceProjectTaskEntry('generic'),
+    '## Workspace or cross-project tasks',
     '',
-    '- For a single project, identify its registered source root, read its own agent entry, and follow its project task route. Run checks and previews from that project’s declared command directory.',
     '- For workspace or cross-project work, read the contract and the affected project entries. Keep workspace commands at this root and source changes within the named project roots.',
     `- \`./${WORKSPACE_SUPPLEMENTAL_ARTIFACTS.workspaceContract}\` defines project membership, registered paths, boundaries, and declared dependency edges. Read the relevant entries for scope, topology, or contract changes. Use \`workspai workspace contract verify --json\` here to check them.`,
     '',
@@ -970,7 +991,9 @@ function buildAgentGroundingDoc(index: WorkspaceAgentReportsIndex): string {
     '',
     `Generated: ${index.generatedAt}`,
     '',
-    `This file is tool-agnostic. Synced agents should read it together with \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`.`,
+    WORKSPACE_PROJECT_TASK_ENTRY_POINTER,
+    '',
+    `For workspace diagnosis, read this file with \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`.`,
     '',
     '## Mandatory read order',
     '',
@@ -994,10 +1017,11 @@ function buildCopilotInstructions(): string {
   return [
     '# Workspai workspace grounding',
     '',
-    'Before answering workspace, release, or architecture questions:',
+    ...buildWorkspaceProjectTaskEntry('copilot'),
+    '## Workspace, release, or architecture questions',
     '',
     '1. Read `AGENTS.md` (managed Workspai section).',
-    `   Use \`${WORKSPACE_SUPPLEMENTAL_ARTIFACTS.workspaceContract}\` for membership and declared project relationships; follow the selected project’s own entry for local work.`,
+    `   Use \`${WORKSPACE_SUPPLEMENTAL_ARTIFACTS.workspaceContract}\` for membership and declared project relationships.`,
     `2. Read \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\` and only task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`.`,
     '3. Use bounded `workspace graph search` or MCP `searchWorkspaceGraph` before scanning the full repository.',
     '',
@@ -1026,16 +1050,30 @@ function buildPortableProviderAdapter(provider: string): string {
   return [
     `## ${provider}`,
     '',
-    '- Treat `AGENTS.md` as the portable workspace instruction authority.',
-    `- Load \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\` before diagnosing blockers or architecture.`,
-    `- Read only task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`.`,
-    '- Use bounded Workspace Knowledge Graph search before broad source discovery.',
+    '- Follow `AGENTS.md` for workspace instructions.',
+    `- ${WORKSPACE_PROJECT_TASK_ENTRY_POINTER}`,
+    `- For workspace diagnosis, start with \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\` and read task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`. Use bounded Graph queries when needed.`,
     '- Treat `.workspai/reports/*` JSON reports as canonical gate and health evidence.',
     '- Do not invent pass/fail state — cite `exitCode`, `blockers`, and `generatedAt` fields.',
     `- ${AGENT_RESPONSE_GUIDANCE}`,
     '- Refresh grounding with `workspai workspace agent-sync --write --refresh-context`.',
     '',
   ].join('\n');
+}
+
+function buildWorkspaceEvidenceReadOrder(): string[] {
+  return [
+    WORKSPACE_PROJECT_TASK_ENTRY_POINTER,
+    '',
+    'Use Workspai reports as evidence for workspace diagnosis, repair and release.',
+    '',
+    '## Workspace diagnosis read order',
+    '',
+    `1. Read \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\` for current blockers and evidence locations.`,
+    `2. Read task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`.`,
+    '3. Prefer bounded Graph queries and evidence reports over full-repository exploration.',
+    '',
+  ];
 }
 
 function buildCursorRule(): string {
@@ -1048,24 +1086,16 @@ function buildCursorRule(): string {
     '',
     '# Workspai Workspace Intelligence',
     '',
-    'Use Workspai reports as the workspace source of truth before giving architectural, repair, release, or project lifecycle advice.',
-    '',
-    '## Read order',
-    '',
-    `1. Read \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agents}\` and \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`.`,
-    `2. Read only task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`.`,
-    '3. Prefer bounded graph search and evidence reports over full-repo exploration.',
-    '',
+    ...buildWorkspaceEvidenceReadOrder(),
     '## Scope rules',
     '',
-    `- Start from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`; read only task-relevant context and evidence.`,
     '- Distinguish workspace-level blockers from project-level blockers.',
     '- When a project is active, cite its name, path, framework, and evidence source.',
     '- Do not translate unsupported stack requests into unrelated native kits.',
     '',
     '## Intelligent loop',
     '',
-    'When applying changes, follow the full repair loop:',
+    'For governed workspace repair, follow the CLI repair loop.',
     '',
     '1. Discover — read bounded workspace context, select a matching Skill, and query the graph for the task.',
     '2. Inspect — read relevant evidence and source files.',
@@ -1191,17 +1221,9 @@ function buildWindsurfGroundingRule(): string {
     '',
     '# Workspai Workspace Intelligence',
     '',
-    'Use Workspai reports as the workspace source of truth before giving architectural, repair, release, or project lifecycle advice.',
-    '',
-    '## Read order',
-    '',
-    `1. \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agents}\` and \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`.`,
-    `2. Only task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`.`,
-    '3. Prefer bounded graph search and evidence reports over full-repo exploration.',
-    '',
+    ...buildWorkspaceEvidenceReadOrder(),
     '## Scope rules',
     '',
-    `- Start from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`; read only task-relevant context.`,
     '- Distinguish workspace-level blockers from project-level blockers.',
     '- When a project is active, cite its name, path, framework, and evidence source.',
     '',
@@ -1240,17 +1262,9 @@ function buildGrokGroundingRule(): string {
   return [
     '# Workspai Workspace Intelligence',
     '',
-    'Use Workspai reports as the workspace source of truth before giving architectural, repair, release, or project lifecycle advice.',
-    '',
-    '## Read order',
-    '',
-    `1. \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agents}\` and \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`.`,
-    `2. Only task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`.`,
-    '3. Prefer bounded graph search and evidence reports over full-repo exploration.',
-    '',
+    ...buildWorkspaceEvidenceReadOrder(),
     '## Scope rules',
     '',
-    `- Start from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`; read only task-relevant context.`,
     '- Distinguish workspace-level blockers from project-level blockers.',
     '- When a project is active, cite its name, path, framework, and evidence source.',
     '',
@@ -1291,17 +1305,9 @@ function buildAmazonQWorkspaceRule(): string {
   return [
     '# Workspai Workspace Intelligence',
     '',
-    'Use Workspai reports as the workspace source of truth before giving architectural, repair, release, or project lifecycle advice.',
-    '',
-    '## Read order',
-    '',
-    `1. \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agents}\` and \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`.`,
-    `2. Only task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`.`,
-    '3. Prefer bounded graph search and evidence reports over full-repo exploration.',
-    '',
+    ...buildWorkspaceEvidenceReadOrder(),
     '## Scope rules',
     '',
-    `- Start from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`; read only task-relevant context.`,
     '- Treat `.workspai/reports/*` JSON reports as canonical gate and health evidence.',
     '- Do not invent pass/fail state — cite `exitCode`, `blockers`, and `generatedAt` fields.',
     '',
@@ -1316,17 +1322,9 @@ function buildWindsurfRules(): string {
   return [
     '# Workspai Workspace Intelligence',
     '',
-    'Use Workspai reports as the workspace source of truth before giving architectural, repair, release, or project lifecycle advice.',
-    '',
-    '## Read order',
-    '',
-    `1. \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agents}\` and \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`.`,
-    `2. Only task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`.`,
-    '3. Prefer bounded graph search and evidence reports over full-repo exploration.',
-    '',
+    ...buildWorkspaceEvidenceReadOrder(),
     '## Scope rules',
     '',
-    `- Start from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`; read only task-relevant context.`,
     '- Distinguish workspace-level blockers from project-level blockers.',
     '- When a project is active, cite its name, path, framework, and evidence source.',
     '- Do not translate unsupported stack requests into unrelated native kits.',
@@ -1354,23 +1352,15 @@ function buildClaudeWorkspaceRule(): string {
   return [
     '# Workspai Workspace Intelligence',
     '',
-    'Use Workspai reports as the workspace source of truth before giving architectural, repair, release, or project lifecycle advice.',
-    '',
-    '## Read order',
-    '',
-    `1. \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agents}\` and \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`.`,
-    `2. Only task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\`.`,
-    '3. Prefer bounded graph search and evidence reports over full-repo exploration.',
-    '',
+    ...buildWorkspaceEvidenceReadOrder(),
     '## Scope rules',
     '',
-    `- Start from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`; read only task-relevant context and evidence.`,
     '- Distinguish workspace-level blockers from project-level blockers.',
     '- When a project is active, cite its name, path, framework, and evidence source.',
     '',
     '## Intelligent loop',
     '',
-    'When applying changes, follow the full repair loop:',
+    'For governed workspace repair, follow the CLI repair loop.',
     '',
     '1. Discover — read bounded workspace context, select a matching Skill, and query the graph for the task.',
     '2. Inspect — read relevant evidence and source files.',
@@ -1416,12 +1406,9 @@ function buildCopilotWorkspaceInstructions(): string {
     '',
     '# Workspai Workspace Intelligence',
     '',
-    'Use Workspai reports as the workspace source of truth before giving architectural, repair, release, or project lifecycle advice.',
-    '',
+    ...buildWorkspaceEvidenceReadOrder(),
     '## Scope rules',
     '',
-    `- Start from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex}\`; read only task-relevant context and evidence.`,
-    '- Prefer bounded `workspace graph search` or MCP `searchWorkspaceGraph` over loading the complete graph.',
     '- Distinguish workspace-level blockers from project-level blockers.',
     '- When a project is active, cite its name, path, framework, and evidence source.',
     '- Do not translate unsupported stack requests into unrelated native kits.',
@@ -1828,6 +1815,8 @@ function buildWorkspaiAgent(input: {
     '',
     `Mode: ${input.mode}.`,
     '',
+    WORKSPACE_PROJECT_TASK_ENTRY_POINTER,
+    '',
     AGENT_ENTRY_GUIDANCE,
     '',
     AGENT_RESPONSE_GUIDANCE,
@@ -1845,7 +1834,7 @@ function buildPortableGroundingSkill(input: {
   const lines = [
     '---',
     'name: workspai-grounding',
-    'description: Load Workspai workspace intelligence reports before diagnosing or changing code',
+    'description: Resolve project tasks and retrieve focused workspace evidence for diagnosis',
     '---',
     '',
     '<!-- WORKSPAI:GENERATED-PORTABLE-SKILL -->',
@@ -1856,7 +1845,7 @@ function buildPortableGroundingSkill(input: {
     '',
     '## Workflow',
     '',
-    `1. In an adopted project, follow its \`${PROJECT_AGENT_ENTRY_RELATIVE_PATH}\` task context route; otherwise start from the workspace evidence index.`,
+    `1. For a single-project task from the workspace root, follow the project task route in \`AGENTS.md\`. From an adopted project, use its \`${PROJECT_AGENT_ENTRY_RELATIVE_PATH}\` entry. For workspace diagnosis, start with the workspace evidence index.`,
     `2. Read only remaining project-lens or task-relevant context from \`${WORKSPACE_INTELLIGENCE_ARTIFACTS.agentContext}\` that the packet has not already supplied.`,
     '3. Select one matching Skill from the compact Skills index. Query the bounded Graph with the actual task and project scope only when the existing packet does not answer the retrieval need.',
     '4. Inspect returned proofs, targeted live source and only task-relevant fail/warn evidence; propose the smallest safe fix with explicit verification commands.',
@@ -1910,19 +1899,6 @@ function buildPortableGroundingSkill(input: {
   return lines.join('\n');
 }
 
-async function writeTextFile(
-  absolutePath: string,
-  content: string,
-  write: boolean
-): Promise<'written' | 'skipped'> {
-  if (!write) {
-    return 'skipped';
-  }
-  await fsExtra.ensureDir(path.dirname(absolutePath));
-  await fsExtra.writeFile(absolutePath, content, 'utf8');
-  return 'written';
-}
-
 async function writePortableSkillFile(input: {
   workspacePath: string;
   relativePath: string;
@@ -1957,15 +1933,15 @@ async function writeManagedMarkdownFile(input: {
   if (!input.write) {
     return 'skipped';
   }
-  await assertSafeAgentOutputPath(input.workspacePath, input.absolutePath);
-  const existing = (await fsExtra.pathExists(input.absolutePath))
-    ? await fsExtra.readFile(input.absolutePath, 'utf8')
+  const safePath = await assertSafeAgentOutputPath(input.workspacePath, input.absolutePath);
+  const existing = (await fsExtra.pathExists(safePath))
+    ? await fsExtra.readFile(safePath, 'utf8')
     : null;
   const { upsertManagedAgentSection } = await import('./utils/managed-agent-markers.js');
   const managed = upsertManagedAgentSection(existing, input.generatedBody);
   const content = input.preamble ? `${input.preamble.trimEnd()}\n\n${managed}` : managed;
-  await fsExtra.ensureDir(path.dirname(input.absolutePath));
-  await fsExtra.writeFile(input.absolutePath, content, 'utf8');
+  await fsExtra.ensureDir(path.dirname(safePath));
+  await fsExtra.writeFile(safePath, content, 'utf8');
   return 'written';
 }
 
@@ -1977,26 +1953,26 @@ async function writeImportedAgentAdapter(input: {
   write: boolean;
 }): Promise<'written' | 'skipped'> {
   if (!input.write) return 'skipped';
-  await assertSafeAgentOutputPath(input.workspacePath, input.absolutePath);
-  const existing = (await fsExtra.pathExists(input.absolutePath))
-    ? await fsExtra.readFile(input.absolutePath, 'utf8')
+  const safePath = await assertSafeAgentOutputPath(input.workspacePath, input.absolutePath);
+  const existing = (await fsExtra.pathExists(safePath))
+    ? await fsExtra.readFile(safePath, 'utf8')
     : '';
   const { upsertManagedAgentSection } = await import('./utils/managed-agent-markers.js');
   const managed = upsertManagedAgentSection(existing, input.generatedBody);
   const content = managed.includes(input.importLine)
     ? managed
     : `${input.importLine}\n\n${managed}`;
-  await fsExtra.ensureDir(path.dirname(input.absolutePath));
-  await fsExtra.writeFile(input.absolutePath, content, 'utf8');
+  await fsExtra.ensureDir(path.dirname(safePath));
+  await fsExtra.writeFile(safePath, content, 'utf8');
   return 'written';
 }
 
 async function assertSafeAgentOutputPath(
   workspacePathInput: string,
-  absolutePathInput: string
+  absolutePathInput: string,
+  kind: 'file' | 'directory' = 'file'
 ): Promise<string> {
   const workspacePath = path.resolve(workspacePathInput);
-  const canonicalWorkspacePath = await fsExtra.realpath(workspacePath).catch(() => workspacePath);
   const absolutePath = path.resolve(absolutePathInput);
   const relativePath = path.relative(workspacePath, absolutePath);
   if (
@@ -2007,8 +1983,9 @@ async function assertSafeAgentOutputPath(
   ) {
     throw new Error('Agent output path must remain inside the canonical workspace.');
   }
+  const canonicalWorkspacePath = await fsExtra.realpath(workspacePath).catch(() => workspacePath);
   const segments = relativePath.split(path.sep);
-  let current = workspacePath;
+  let current = canonicalWorkspacePath;
   for (const [index, segment] of segments.entries()) {
     current = path.join(current, segment);
     const stat = await fsExtra.lstat(current).catch((error) => {
@@ -2016,9 +1993,9 @@ async function assertSafeAgentOutputPath(
       throw error;
     });
     if (!stat) return path.join(current, ...segments.slice(index + 1));
-    const isTarget = index === segments.length - 1;
+    const requiresFile = kind === 'file' && index === segments.length - 1;
     if (stat.isSymbolicLink()) {
-      if (isTarget) {
+      if (requiresFile) {
         throw new Error(
           `Agent output path is blocked by authored repository state: ${relativePath}`
         );
@@ -2038,7 +2015,7 @@ async function assertSafeAgentOutputPath(
       current = resolved;
       continue;
     }
-    if (isTarget ? !stat.isFile() : !stat.isDirectory()) {
+    if (requiresFile ? !stat.isFile() : !stat.isDirectory()) {
       throw new Error(`Agent output path is blocked by authored repository state: ${relativePath}`);
     }
   }
@@ -2120,7 +2097,8 @@ function buildAgentCustomizationPackReport(input: {
 }
 
 async function syncWorkspaceAgentGroundingUnsafe(
-  options: SyncWorkspaceAgentGroundingOptions
+  options: SyncWorkspaceAgentGroundingOptions,
+  checkpointSkillRemoval?: (relativePath: string) => Promise<void>
 ): Promise<AgentGroundingSyncResult> {
   const workspacePath = path.resolve(options.workspacePath);
   const now = options.now ?? new Date();
@@ -2130,6 +2108,18 @@ async function syncWorkspaceAgentGroundingUnsafe(
   const preset = normalizePreset(options.preset);
   const write = options.write === true;
   const strict = options.strict === true;
+
+  async function writeTextFile(
+    absolutePath: string,
+    content: string,
+    writeOutput: boolean
+  ): Promise<'written' | 'skipped'> {
+    if (!writeOutput) return 'skipped';
+    const safePath = await assertSafeAgentOutputPath(workspacePath, absolutePath);
+    await fsExtra.ensureDir(path.dirname(safePath));
+    await fsExtra.writeFile(safePath, content, 'utf8');
+    return 'written';
+  }
 
   let contextPath: string | undefined;
   let context: Awaited<ReturnType<typeof buildWorkspaceAgentContext>> | null = null;
@@ -2197,6 +2187,7 @@ async function syncWorkspaceAgentGroundingUnsafe(
     generatedAt: now.toISOString(),
     write,
     decisions: operationalSkillPlan.decisions,
+    checkpointRemoval: checkpointSkillRemoval,
   });
   for (const skill of skillsWrite.skills) {
     record(write ? 'written' : 'skipped', skill.canonicalPath);
@@ -2225,7 +2216,11 @@ async function syncWorkspaceAgentGroundingUnsafe(
           ? portableAgentSkillsEnabled(selectedTargets)
           : targetEnabled(selectedTargets, portable.target);
       if (!enabled || !write) continue;
-      await removeManagedPortableOperationalSkill(workspacePath, portable.path);
+      await removeManagedPortableOperationalSkill(
+        workspacePath,
+        portable.path,
+        checkpointSkillRemoval
+      );
     }
   }
   record(write ? 'written' : 'skipped', WORKSPACE_SKILLS_INDEX_PATH);
@@ -2289,17 +2284,17 @@ async function syncWorkspaceAgentGroundingUnsafe(
   if (targetEnabled(selectedTargets, 'claude')) {
     const claudePath = path.join(workspacePath, 'CLAUDE.md');
     if (write) {
-      await assertSafeAgentOutputPath(workspacePath, claudePath);
+      const safePath = await assertSafeAgentOutputPath(workspacePath, claudePath);
       const { upsertManagedAgentSection } = await import('./utils/managed-agent-markers.js');
-      const existing = (await fsExtra.pathExists(claudePath))
-        ? await fsExtra.readFile(claudePath, 'utf8')
+      const existing = (await fsExtra.pathExists(safePath))
+        ? await fsExtra.readFile(safePath, 'utf8')
         : '';
       const withManaged = upsertManagedAgentSection(existing, buildClaudeMarkdown());
       const content = withManaged.includes('@AGENTS.md')
         ? withManaged
         : `@AGENTS.md\n\n${withManaged}`;
-      await fsExtra.ensureDir(path.dirname(claudePath));
-      await fsExtra.writeFile(claudePath, content, 'utf8');
+      await fsExtra.ensureDir(path.dirname(safePath));
+      await fsExtra.writeFile(safePath, content, 'utf8');
       writtenFiles.push('CLAUDE.md');
     } else {
       skippedFiles.push('CLAUDE.md');
@@ -2986,7 +2981,11 @@ export async function syncWorkspaceAgentGrounding(
   if (options.write !== true) return syncWorkspaceAgentGroundingUnsafe(options);
 
   const workspacePath = path.resolve(options.workspacePath);
-  const journalDirectory = path.join(workspacePath, '.workspai', 'transactions', 'agent-sync');
+  const journalDirectory = await assertSafeAgentOutputPath(
+    workspacePath,
+    path.join(workspacePath, '.workspai', 'transactions', 'agent-sync'),
+    'directory'
+  );
   await recoverActiveLifecycleTransactions(journalDirectory);
   const preview = await syncWorkspaceAgentGroundingUnsafe({
     ...options,
@@ -2998,17 +2997,17 @@ export async function syncWorkspaceAgentGrounding(
     ...preview.pack.outputInventory.map((output) => output.path),
     AGENT_REPORTS_INDEX_PATH,
     AGENT_CUSTOMIZATION_PACK_REPORT_PATH,
+    ...(options.refreshContext ? [WORKSPACE_CONTEXT_AGENT_REPORT_PATH] : []),
   ];
+  const safeOutputPaths = new Set<string>();
+  for (const relativePath of [...new Set(outputPaths)].sort()) {
+    safeOutputPaths.add(
+      await assertSafeAgentOutputPath(workspacePath, path.resolve(workspacePath, relativePath))
+    );
+  }
   const transaction = await createLifecycleTransaction({ journalDirectory });
   try {
-    for (const relativePath of [...new Set(outputPaths)].sort()) {
-      const absolutePath = path.resolve(workspacePath, relativePath);
-      const relative = path.relative(workspacePath, absolutePath);
-      if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-        throw new Error(`Agent-sync output escapes workspace root: ${relativePath}`);
-      }
-      await transaction.captureFile(absolutePath);
-    }
+    for (const safePath of safeOutputPaths) await transaction.captureFile(safePath);
     const projectTargets = await resolveWorkspaceProjectLensTargets(workspacePath);
     const capturedProjectFiles = new Set<string>();
     for (const project of projectTargets.resolved) {
@@ -3046,7 +3045,15 @@ export async function syncWorkspaceAgentGrounding(
         capturedProjectFiles.add(absolutePath);
       }
     }
-    const result = await syncWorkspaceAgentGroundingUnsafe(options);
+    const result = await syncWorkspaceAgentGroundingUnsafe(options, async (relativePath) => {
+      const safePath = await assertSafeAgentOutputPath(
+        workspacePath,
+        path.resolve(workspacePath, relativePath)
+      );
+      if (safeOutputPaths.has(safePath)) return;
+      await transaction.captureFile(safePath);
+      safeOutputPaths.add(safePath);
+    });
     await transaction.commit();
     return result;
   } catch (error) {

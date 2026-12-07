@@ -5,6 +5,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { ensureDistBuilt } from './helpers/dist';
+import { WORKSPACE_INTELLIGENCE_ARTIFACTS } from '../contracts/workspace-intelligence-runtime-registry.js';
+import { WORKSPAI_AGENT_ENTRY_START } from '../project-agent-entry.js';
+import { readWorkspaceKnowledgeGraphSnapshot } from '../workspace-knowledge-graph-snapshot.js';
 
 const PROCESS_INTEGRATION_TIMEOUT_MS = process.platform === 'win32' ? 120_000 : 20_000;
 const ADOPT_PROCESS_INTEGRATION_TIMEOUT_MS = process.platform === 'win32' ? 120_000 : 60_000;
@@ -432,8 +435,8 @@ describe('Phase 3 commands - CLI process integration', () => {
   });
 
   it(
-    'syncs nested projects inside a workspace registry entry',
-    () => {
+    'syncs nested projects with the requested grounding policy and reports blocked managed entries',
+    async () => {
       const dist = ensureDistBuilt();
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rapidkit-ws-sync-nested-'));
       const isolatedHome = path.join(tempDir, 'home');
@@ -467,15 +470,53 @@ describe('Phase 3 commands - CLI process integration', () => {
         );
         fs.writeFileSync(path.join(nestedProjectDir, 'pom.xml'), '<project />');
 
-        const sync = spawnSync(process.execPath, [dist, 'workspace', 'sync'], {
-          cwd: workspaceDir,
-          encoding: 'utf8',
-          env,
-        });
+        const sync = spawnSync(
+          process.execPath,
+          [dist, 'workspace', 'sync', '--project-grounding', 'off', '--json'],
+          { cwd: workspaceDir, encoding: 'utf8', env }
+        );
         expect(
           sync.status,
           `workspace sync failed\nstdout:\n${sync.stdout}\nstderr:\n${sync.stderr}`
         ).toBe(0);
+        expect(JSON.parse(sync.stdout)).toMatchObject({
+          schemaVersion: 'rapidkit-workspace-sync-v1',
+          status: 'ready',
+          exitCode: 0,
+          registry: { workspaceFound: true },
+          contractSynced: true,
+          projectLenses: { mode: 'off', synced: 1, skipped: [], blockedHosts: [] },
+          consumerArtifacts: { projectCount: 1, freshnessSealed: true },
+          registrySummary: { projectCount: 1 },
+        });
+        expect(
+          fs.existsSync(path.join(nestedProjectDir, '.workspai', 'workspace-link.local.json'))
+        ).toBe(true);
+        expect(fs.existsSync(path.join(nestedProjectDir, '.workspai', 'agent-entry.v1.json'))).toBe(
+          false
+        );
+        expect(fs.existsSync(path.join(nestedProjectDir, 'AGENTS.md'))).toBe(false);
+        expect(await readWorkspaceKnowledgeGraphSnapshot(workspaceDir)).toMatchObject({
+          status: 'hit',
+        });
+        const index = JSON.parse(
+          fs.readFileSync(
+            path.join(workspaceDir, WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex),
+            'utf8'
+          )
+        );
+        for (const artifact of [
+          WORKSPACE_INTELLIGENCE_ARTIFACTS.diff,
+          WORKSPACE_INTELLIGENCE_ARTIFACTS.impact,
+          WORKSPACE_INTELLIGENCE_ARTIFACTS.contractVerify,
+        ]) {
+          const current = JSON.parse(fs.readFileSync(path.join(workspaceDir, artifact), 'utf8'));
+          expect(
+            index.reports.find((report: { path: string }) => report.path === artifact)
+          ).toMatchObject({
+            generatedAt: current.generatedAt,
+          });
+        }
 
         const list = spawnSync(process.execPath, [dist, 'workspace', 'list'], {
           cwd: tempDir,
@@ -487,6 +528,147 @@ describe('Phase 3 commands - CLI process integration', () => {
         const output = `${list.stdout || ''}\n${list.stderr || ''}`;
         expect(output).toContain(workspaceName);
         expect(output).toContain('Projects: 1');
+
+        const authoredInstructions = path.join(
+          nestedProjectDir,
+          '.github',
+          'copilot-instructions.md'
+        );
+        const authoredContent = `${WORKSPAI_AGENT_ENTRY_START}\nAuthored instructions\n`;
+        fs.mkdirSync(path.dirname(authoredInstructions));
+        fs.writeFileSync(authoredInstructions, authoredContent);
+        const managedSync = spawnSync(process.execPath, [dist, 'workspace', 'sync', '--json'], {
+          cwd: workspaceDir,
+          encoding: 'utf8',
+          env,
+        });
+        expect(
+          managedSync.status,
+          `workspace sync failed\nstdout:\n${managedSync.stdout}\nstderr:\n${managedSync.stderr}`
+        ).toBe(2);
+        expect(JSON.parse(managedSync.stdout)).toMatchObject({
+          status: 'partial',
+          exitCode: 2,
+          contractSynced: true,
+          projectLenses: {
+            mode: 'managed',
+            synced: 1,
+            skipped: [],
+            blockedHosts: expect.arrayContaining([
+              expect.objectContaining({ project: 'orders-api', host: 'copilot' }),
+            ]),
+          },
+          consumerArtifacts: { freshnessSealed: true },
+        });
+        expect(fs.readFileSync(authoredInstructions, 'utf8')).toBe(authoredContent);
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    },
+    PROCESS_INTEGRATION_TIMEOUT_MS
+  );
+
+  it(
+    'reports partial workspace sync when a declared project cannot be grounded',
+    () => {
+      const dist = ensureDistBuilt();
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workspai-sync-partial-'));
+      const workspaceDir = path.join(tempDir, 'workspace');
+
+      try {
+        fs.mkdirSync(path.join(workspaceDir, '.workspai'), { recursive: true });
+        fs.writeFileSync(
+          path.join(workspaceDir, '.workspai-workspace'),
+          JSON.stringify({ signature: 'RAPIDKIT_WORKSPACE', name: 'workspace' })
+        );
+        fs.writeFileSync(
+          path.join(workspaceDir, '.workspai', 'workspace.contract.json'),
+          JSON.stringify({
+            workspace: { name: 'workspace' },
+            projects: [
+              {
+                slug: 'missing-project',
+                relativePath: 'missing-project',
+                modules: [],
+                ports: [],
+                contracts: {
+                  apis: [],
+                  owns: [],
+                  publishes: [],
+                  consumes: [],
+                  dependsOn: [],
+                  env: [],
+                },
+              },
+            ],
+          })
+        );
+
+        const sync = spawnSync(process.execPath, [dist, 'workspace', 'sync', '--json'], {
+          cwd: workspaceDir,
+          encoding: 'utf8',
+          env: cliEnv({ WORKSPAI_STATE_DIR: path.join(tempDir, 'state') }),
+        });
+        expect(sync.status, `stdout:\n${sync.stdout}\nstderr:\n${sync.stderr}`).toBe(2);
+        expect(JSON.parse(sync.stdout)).toMatchObject({
+          schemaVersion: 'rapidkit-workspace-sync-v1',
+          status: 'partial',
+          exitCode: 2,
+          contractSynced: true,
+          projectLenses: {
+            mode: 'managed',
+            synced: 0,
+            skipped: [
+              { name: 'missing-project', reason: 'project path is unavailable on this machine' },
+            ],
+          },
+          consumerArtifacts: { freshnessSealed: true },
+        });
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      }
+    },
+    PROCESS_INTEGRATION_TIMEOUT_MS
+  );
+
+  it.each(['registry', 'consumer-artifacts'] as const)(
+    'reports workspace sync failure in the %s stage',
+    (stage) => {
+      const dist = ensureDistBuilt();
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workspai-sync-failed-'));
+      const workspaceDir = path.join(tempDir, 'workspace');
+      const stateDir = path.join(tempDir, 'state');
+
+      try {
+        fs.mkdirSync(workspaceDir);
+        fs.writeFileSync(
+          path.join(workspaceDir, '.workspai-workspace'),
+          JSON.stringify({ signature: 'RAPIDKIT_WORKSPACE', name: 'workspace' })
+        );
+        if (stage === 'registry') {
+          fs.writeFileSync(stateDir, '');
+        } else {
+          fs.mkdirSync(path.join(workspaceDir, WORKSPACE_INTELLIGENCE_ARTIFACTS.impact), {
+            recursive: true,
+          });
+        }
+
+        const sync = spawnSync(process.execPath, [dist, 'workspace', 'sync', '--json'], {
+          cwd: workspaceDir,
+          encoding: 'utf8',
+          env: cliEnv({ WORKSPAI_STATE_DIR: stateDir }),
+        });
+        expect(sync.status, `stdout:\n${sync.stdout}\nstderr:\n${sync.stderr}`).toBe(1);
+        const payload = JSON.parse(sync.stdout);
+        expect(payload).toMatchObject({
+          schemaVersion: 'workspai-cli-operation-result-v1',
+          operation: 'workspace sync',
+          status: 'error',
+          exitCode: 1,
+          error: { code: `workspace.sync.${stage}.failed`, message: expect.any(String) },
+          context: { stage },
+        });
+        expect(payload.contractSynced).toBeUndefined();
       } finally {
         fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       }

@@ -41,13 +41,13 @@ async function workspaceFixture() {
   await fs.outputJson(path.join(workspace, '.workspai/workspace.contract.json'), {
     schemaVersion: 1,
     kind: 'rapidkit.workspace.contract',
+    generatedAt: '2026-01-01T00:00:00.000Z',
     workspace: { name: 'lab', profile: 'polyglot' },
     projects: [
       { slug: 'web', relativePath: 'web', runtime: 'node' },
       { slug: 'worker', relativePath: 'worker', runtime: 'go' },
     ].map((entry) => ({
       ...entry,
-      relationship: 'managed',
       modules: [],
       ports: [],
       contracts: { owns: [], apis: [], publishes: [], consumes: [], dependsOn: [], env: [] },
@@ -95,6 +95,62 @@ afterEach(async () => {
 });
 
 describe('agent host handoff', () => {
+  it('offers bounded local project choices from a workspace root without binding from task text', async () => {
+    const { workspace, root, worker } = await workspaceFixture();
+    const contractPath = path.join(workspace, '.workspai/workspace.contract.json');
+    const contract = await fs.readJson(contractPath);
+    const stale = { ...contract.projects[0], slug: 'stale', relativePath: 'stale' };
+    await fs.outputJson(path.join(root, 'outside', '.workspai/project.json'), { name: 'outside' });
+    await fs.ensureSymlink(path.join(root, 'outside'), path.join(workspace, 'escape'), 'junction');
+    contract.projects.push(
+      stale,
+      { ...stale, slug: 'escape', relativePath: 'escape' },
+      { ...stale, slug: 'outside', relativePath: '../outside' },
+      { ...stale, slug: 'alias', relativePath: 'worker', externalPath: worker }
+    );
+    await fs.writeJson(contractPath, contract);
+
+    const prompt =
+      '\u062f\u0631 worker \u0648 stale\u060c \u0628\u0631\u0631\u0633\u06cc \u06a9\u0646.';
+    const expected = [
+      { project: 'worker', rootFromSessionCwd: 'worker' },
+      { project: 'web', rootFromSessionCwd: 'web' },
+    ];
+    const result = await runAgentHandoff({
+      host: 'generic',
+      payload: { cwd: workspace, task: prompt },
+    });
+    expect(result).toEqual({
+      schemaVersion: 'workspai.agent-handoff.v1',
+      status: 'project-selection-required',
+      reason: 'workspace-root',
+      candidates: expected,
+    });
+    const native = await runAgentHandoff({
+      host: 'codex',
+      payload: { cwd: workspace, prompt, hook_event_name: 'UserPromptSubmit' },
+    });
+    expect(native).toMatchObject({
+      hookSpecificOutput: {
+        additionalContext: expect.stringContaining(JSON.stringify({ candidates: expected })),
+      },
+    });
+    expect(JSON.stringify(native)).not.toContain(prompt);
+    expect(JSON.stringify(native)).not.toContain(root);
+
+    await expect(
+      runAgentHandoff({
+        host: 'generic',
+        explicitProject: workspace,
+        payload: { cwd: workspace, task: prompt },
+      })
+    ).resolves.toMatchObject({
+      status: 'project-selection-required',
+      reason: 'workspace-root',
+      candidates: expected,
+    });
+  });
+
   it('preserves bounded named checks when the host has not selected a source file', async () => {
     const { workspace, web } = await workspaceFixture();
     // A new runtime invalidates the snapshot and leaves multiple units
@@ -104,7 +160,7 @@ describe('agent host handoff', () => {
       scripts: { test: 'php test.php' },
     });
     const prompt =
-      'Fix the form. Run pnpm run check-types and make unit-test, then run `lint:src`.';
+      'Fix the form. Run pnpm run check-types and `make unit-test`, then run `lint:src`.';
     const route = await runAgentHandoff({
       host: 'generic',
       explicitProject: web,
@@ -159,7 +215,8 @@ describe('agent host handoff', () => {
       explicitProject: fs.realpathSync(web),
       payload: {
         cwd: workspace,
-        task: 'Update the form and run the audit:catalog check.',
+        task: '\u30d5\u30a9\u30fc\u30e0\u3092\u66f4\u65b0\u3057\u3001\u691c\u8a3c\u3059\u308b\u3002',
+        hints: { checks: ['audit:catalog'] },
         path: 'src/request-form.tsx',
       },
     });
@@ -202,6 +259,13 @@ describe('agent host handoff', () => {
         host: 'generic',
         explicitProject: fs.realpathSync(web),
         payload: { cwd: workspace, task, path: '../worker/worker.go' },
+      })
+    ).resolves.toMatchObject({ status: 'skipped', reason: 'invalid-input' });
+    await expect(
+      runAgentHandoff({
+        host: 'generic',
+        explicitProject: fs.realpathSync(web),
+        payload: { cwd: workspace, task, hints: { checks: ['npm run audit:catalog'] } },
       })
     ).resolves.toMatchObject({ status: 'skipped', reason: 'invalid-input' });
   });

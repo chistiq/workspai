@@ -72,6 +72,15 @@
               },
               "uniqueItems": true
             },
+            "activeGoal": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["appliesToProject", "status"],
+              "properties": {
+                "appliesToProject": { "type": "boolean" },
+                "status": { "enum": ["ready", "stale", "invalid"] }
+              }
+            },
             "goalEvidence": {
               "type": "array",
               "items": {
@@ -91,6 +100,7 @@
             "status": {
               "enum": ["candidates", "no-matches", "unavailable", "insufficient-budget"]
             },
+            "coverage": { "const": "project-source-only" },
             "reason": {
               "type": "string",
               "minLength": 1
@@ -199,6 +209,29 @@
                   "minLength": 1
                 }
               }
+            },
+            "preflight": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["environment", "blockers"],
+              "properties": {
+                "environment": { "const": "cli-process" },
+                "blockers": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 4,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["cwd", "executable", "reason"],
+                    "properties": {
+                      "cwd": { "type": "string", "minLength": 1 },
+                      "executable": { "type": "string", "minLength": 1, "maxLength": 160 },
+                      "reason": { "enum": ["missing-executable", "not-executable"] }
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -216,8 +249,9 @@
           "const": "project-selection-required"
         },
         "reason": {
-          "enum": ["unverified-working-directory", "path-not-found", "nested-project-boundary"]
+          "enum": ["workspace-root", "unverified-working-directory", "path-not-found", "nested-project-boundary"]
         },
+        "candidates": { "$ref": "agent-task-context.v1.json#/$defs/workspaceProjectCandidates" },
         "recovery": {
           "$ref": "#/$defs/recovery"
         },
@@ -377,6 +411,31 @@
             },
             "cwdBase": {
               "const": "canonical-workspace-root"
+            }
+          }
+        },
+        "retry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scope", "when", "authorization", "effect", "strategy", "appendArgs"],
+          "properties": {
+            "scope": {
+              "const": "project"
+            },
+            "when": {
+              "const": "graph-required"
+            },
+            "authorization": {
+              "const": "required"
+            },
+            "effect": {
+              "const": "write-workspace-metadata"
+            },
+            "strategy": {
+              "const": "repeat-original-invocation"
+            },
+            "appendArgs": {
+              "const": ["--refresh-if-stale"]
             }
           }
         }
@@ -585,6 +644,9 @@
         "preflight": {
           "enum": ["executable-and-inputs", "executable"]
         },
+        "workspacePython": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/workspacePython"
+        },
         "confidence": {
           "enum": ["high", "medium"]
         },
@@ -675,57 +737,137 @@
             {
               "minItems": 11,
               "prefixItems": [
-                { "const": "project" },
-                { "const": "lifecycle" },
-                { "const": "plan" },
-                { "const": "--project" },
-                { "const": "<verified-source-root>" },
-                { "const": "--path" },
-                { "const": "<verified-source-path>" },
-                { "const": "--strict" },
-                { "const": "--json" },
-                { "const": "--check" },
-                { "$ref": "#/$defs/checkRequestName" }
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
               ],
               "items": false
             },
             {
               "minItems": 13,
               "prefixItems": [
-                { "const": "project" },
-                { "const": "lifecycle" },
-                { "const": "plan" },
-                { "const": "--project" },
-                { "const": "<verified-source-root>" },
-                { "const": "--path" },
-                { "const": "<verified-source-path>" },
-                { "const": "--strict" },
-                { "const": "--json" },
-                { "const": "--check" },
-                { "$ref": "#/$defs/checkRequestName" },
-                { "const": "--check" },
-                { "$ref": "#/$defs/checkRequestName" }
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
               ],
               "items": false
             },
             {
               "minItems": 15,
               "prefixItems": [
-                { "const": "project" },
-                { "const": "lifecycle" },
-                { "const": "plan" },
-                { "const": "--project" },
-                { "const": "<verified-source-root>" },
-                { "const": "--path" },
-                { "const": "<verified-source-path>" },
-                { "const": "--strict" },
-                { "const": "--json" },
-                { "const": "--check" },
-                { "$ref": "#/$defs/checkRequestName" },
-                { "const": "--check" },
-                { "$ref": "#/$defs/checkRequestName" },
-                { "const": "--check" },
-                { "$ref": "#/$defs/checkRequestName" }
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
+              ],
+              "items": false
+            },
+            {
+              "minItems": 11,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--observe"},
+                {"enum": ["browser", "off"]}
+              ],
+              "items": false
+            },
+            {
+              "minItems": 13,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--observe"},
+                {"enum": ["browser", "off"]},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
+              ],
+              "items": false
+            },
+            {
+              "minItems": 15,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--observe"},
+                {"enum": ["browser", "off"]},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
+              ],
+              "items": false
+            },
+            {
+              "minItems": 17,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--observe"},
+                {"enum": ["browser", "off"]},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
               ],
               "items": false
             }

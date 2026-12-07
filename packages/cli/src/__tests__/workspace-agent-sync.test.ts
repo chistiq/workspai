@@ -48,23 +48,32 @@ import {
   upsertManagedAgentSection,
 } from '../utils/managed-agent-markers.js';
 import { WORKSPACE_CONTEXT_AGENT_REPORT_PATH } from '../workspace-context.js';
+import { WORKSPAI_GENERATED_OPERATIONAL_SKILL_MARKER } from '../workspace-operational-skills.js';
 
 describe('managed agent markers', () => {
-  it('upserts managed sections without losing surrounding content', () => {
-    const original = [
-      '# Team notes',
-      '',
-      'Keep this custom section.',
-      '',
-      RAPIDKIT_AGENT_GROUNDING_START,
-      'old managed body',
-      RAPIDKIT_AGENT_GROUNDING_END,
-      '',
-    ].join('\n');
+  it('upserts managed sections with literal generated content and preserves authored bytes', () => {
+    const tail = '\n\n## Authored follow-up\nTrailing whitespace is intentional.  \n\n';
+    const original =
+      [
+        '# Team notes',
+        '',
+        'Keep this custom section.',
+        '',
+        RAPIDKIT_AGENT_GROUNDING_START,
+        'old managed body',
+        RAPIDKIT_AGENT_GROUNDING_END,
+      ].join('\n') + tail;
 
-    const updated = upsertManagedAgentSection(original, 'new managed body');
+    const generated = 'Document literal shell text such as $$ and $&.';
+    const updated = upsertManagedAgentSection(original, generated);
     expect(updated).toContain('Keep this custom section.');
-    expect(extractManagedAgentSection(updated)).toBe('new managed body');
+    expect(updated.endsWith(tail)).toBe(true);
+    expect(extractManagedAgentSection(updated)).toBe(generated);
+
+    const whitespaceOnly = '  \t\r\n \r\n';
+    expect(upsertManagedAgentSection(whitespaceOnly, generated).startsWith(whitespaceOnly)).toBe(
+      true
+    );
   });
 });
 
@@ -220,9 +229,7 @@ describe('workspace agent sync', () => {
     expect(agents).toContain(RAPIDKIT_AGENT_GROUNDING_START);
     expect(agents).toContain('Read order (mandatory before workspace diagnosis)');
     expect(agents).toContain('./.workspai/workspace.contract.json');
-    expect(agents).toContain('For a single project, identify its registered source root');
     expect(agents).toContain('For workspace or cross-project work');
-    expect(agents).not.toContain('workspai agent context --task');
     expect(agents).toContain('select only the Skill that matches the task');
 
     const portableReadinessSkill = await fsExtra.readFile(
@@ -337,6 +344,27 @@ describe('workspace agent sync', () => {
     expect(cursorRule).toContain('## Intelligent loop');
     expect(cursorRule).toContain('## Answer contract');
 
+    const copilotWorkspace = await fsExtra.readFile(
+      path.join(workspacePath, WORKSPAI_COPILOT_WORKSPACE_INSTRUCTIONS_PATH),
+      'utf8'
+    );
+    for (const rule of [
+      cursorRule,
+      claudeWorkspace,
+      windsurfRules,
+      windsurfGrounding,
+      grokGrounding,
+      amazonqWorkspace,
+      copilotWorkspace,
+    ]) {
+      const taskPointer = rule.indexOf(
+        'follow the project task route in the workspace `AGENTS.md`'
+      );
+      expect(taskPointer).toBeGreaterThanOrEqual(0);
+      expect(taskPointer).toBeLessThan(rule.indexOf('## Workspace diagnosis read order'));
+      expect(rule).not.toContain('When applying changes, follow the full repair loop');
+    }
+
     const profiles = await Promise.all(
       ['advisor', 'repair', 'release', 'project-onboarder'].map((name) =>
         fsExtra.readFile(
@@ -450,6 +478,54 @@ describe('workspace agent sync', () => {
     ]);
   });
 
+  it('updates both workspace entry surfaces without replacing authored instructions or enabling hooks', async () => {
+    const workspacePath = await makeWorkspace();
+    const before = '# Local repository policy\n\nRead the established contributor guide.\n\n';
+    const after = '\n\n## Team verification notes\n\nFollow project-specific policy.\n';
+    const paths = [
+      { file: 'AGENTS.md', host: 'generic' },
+      { file: '.github/copilot-instructions.md', host: 'copilot' },
+    ];
+    for (const { file } of paths) {
+      await fsExtra.outputFile(
+        path.join(workspacePath, file),
+        `${before}${RAPIDKIT_AGENT_GROUNDING_START}\nUse the old workspace report first.\n${RAPIDKIT_AGENT_GROUNDING_END}${after}`
+      );
+    }
+
+    const input = { workspacePath, write: true, targets: ['copilot'] } satisfies Parameters<
+      typeof syncWorkspaceAgentGrounding
+    >[0];
+    await syncWorkspaceAgentGrounding(input);
+    await syncWorkspaceAgentGrounding(input);
+
+    for (const { file, host } of paths) {
+      const result = await fsExtra.readFile(path.join(workspacePath, file), 'utf8');
+      expect(result.startsWith(before)).toBe(true);
+      expect(result.endsWith(after)).toBe(true);
+      expect(result.match(/workspai agent context --task/gu)).toHaveLength(1);
+      const managed = extractManagedAgentSection(result)!;
+      expect(managed).not.toContain('Use the old workspace report first.');
+      expect(managed).not.toContain('--project .');
+      expect(managed).toContain('`./.workspai/workspace.contract.json`');
+      expect(managed).toContain('An `external/...` identity requires a verified local source path');
+      expect(managed).toContain('Read the project’s `AGENTS.md` and applicable host instructions.');
+      const command = `workspai agent context --task "<user request>" --for-agent ${host} --project "<verified source root>" --view route`;
+      expect(managed).toContain(command);
+      expect(managed.indexOf(command)).toBeLessThan(managed.indexOf(AGENT_REPORTS_INDEX_PATH));
+      expect(managed).toContain(
+        'Check `status` and `scope` against the requested project and workspace'
+      );
+      expect(managed).toContain('search live source only inside the confirmed project');
+    }
+    expect(
+      await fsExtra.pathExists(path.join(workspacePath, WORKSPAI_VSCODE_AGENT_HOOKS_PATH))
+    ).toBe(false);
+    expect(await fsExtra.pathExists(path.join(workspacePath, LEGACY_VSCODE_AGENT_HOOKS_PATH))).toBe(
+      false
+    );
+  });
+
   it('supports a VS Code target dry run without writing files', async () => {
     const workspacePath = await makeWorkspace();
     const result = await syncWorkspaceAgentGrounding({
@@ -535,6 +611,36 @@ describe('workspace agent sync', () => {
       })
     ).rejects.toThrow(/blocked by authored repository state/);
     expect(await fsExtra.readdir(outsidePath)).toEqual([]);
+  });
+
+  it('blocks a generated host rule directory outside the canonical workspace before writing', async (context) => {
+    const workspacePath = await makeWorkspace();
+    const outsidePath = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'rk-host-rules-outside-'));
+    tempDirs.push(outsidePath);
+    const outsideRule = path.join(
+      outsidePath,
+      path.basename(WORKSPAI_COPILOT_WORKSPACE_INSTRUCTIONS_PATH)
+    );
+    await fsExtra.writeFile(outsideRule, '# Authored rule outside the workspace\n');
+    const workspaceRuleDir = path.join(
+      workspacePath,
+      path.dirname(WORKSPAI_COPILOT_WORKSPACE_INSTRUCTIONS_PATH)
+    );
+    await fsExtra.ensureDir(path.dirname(workspaceRuleDir));
+    try {
+      await fsExtra.symlink(outsidePath, workspaceRuleDir, 'dir');
+    } catch {
+      context.skip();
+      return;
+    }
+
+    await expect(
+      syncWorkspaceAgentGrounding({ workspacePath, targets: ['copilot'], write: true })
+    ).rejects.toThrow(/blocked by authored repository state/);
+    expect(await fsExtra.readFile(outsideRule, 'utf8')).toBe(
+      '# Authored rule outside the workspace\n'
+    );
+    expect(await fsExtra.pathExists(path.join(workspacePath, 'AGENTS.md'))).toBe(false);
   });
 
   it('supports a repository-local .agents/skills mirror symlink', async (context) => {
@@ -908,6 +1014,8 @@ describe('workspace agent sync', () => {
     });
     const agentsPath = path.join(workspacePath, 'AGENTS.md');
     await fsExtra.writeFile(agentsPath, '# operator-owned preimage\n');
+    const workspaceContextPath = path.join(workspacePath, WORKSPACE_CONTEXT_AGENT_REPORT_PATH);
+    const previousContext = await fsExtra.readFile(workspaceContextPath, 'utf8');
 
     process.env.WORKSPAI_TEST_FAIL_AGENT_SYNC_BEFORE_PACK = '1';
     try {
@@ -915,6 +1023,7 @@ describe('workspace agent sync', () => {
         syncWorkspaceAgentGrounding({
           workspacePath,
           write: true,
+          refreshContext: true,
           preset: 'enterprise',
           targets: ['all'],
         })
@@ -924,6 +1033,7 @@ describe('workspace agent sync', () => {
     }
 
     expect(await fsExtra.readFile(agentsPath, 'utf8')).toBe('# operator-owned preimage\n');
+    expect(await fsExtra.readFile(workspaceContextPath, 'utf8')).toBe(previousContext);
     expect(
       await fsExtra.pathExists(path.join(workspacePath, AGENT_CUSTOMIZATION_PACK_REPORT_PATH))
     ).toBe(false);
@@ -941,5 +1051,40 @@ describe('workspace agent sync', () => {
     ]) {
       expect(await fsExtra.pathExists(path.join(projectPath, relativePath))).toBe(false);
     }
+  });
+
+  it('restores retired operational skills on sync failure and removes generated copies on retry', async () => {
+    const workspacePath = await makeWorkspace();
+    const retiredId = 'workspai-retired-validation';
+    const canonical = path.join(workspacePath, '.workspai', 'skills', `${retiredId}.md`);
+    const generatedMirror = path.join(workspacePath, '.github', 'skills', retiredId, 'SKILL.md');
+    const authoredMirror = path.join(workspacePath, '.agents', 'skills', retiredId, 'SKILL.md');
+    const generated = `${WORKSPAI_GENERATED_OPERATIONAL_SKILL_MARKER}\n# Retired skill\n`;
+    const authored = '# Team-authored skill\n';
+    await fsExtra.outputFile(canonical, generated);
+    await fsExtra.outputFile(generatedMirror, generated);
+    await fsExtra.outputFile(authoredMirror, authored);
+
+    const input = {
+      workspacePath,
+      write: true,
+      targets: ['copilot', 'agents'],
+    } satisfies Parameters<typeof syncWorkspaceAgentGrounding>[0];
+    process.env.WORKSPAI_TEST_FAIL_AGENT_SYNC_BEFORE_PACK = '1';
+    try {
+      await expect(syncWorkspaceAgentGrounding(input)).rejects.toThrow(
+        'Injected agent-sync failure'
+      );
+    } finally {
+      delete process.env.WORKSPAI_TEST_FAIL_AGENT_SYNC_BEFORE_PACK;
+    }
+    expect(await fsExtra.readFile(canonical, 'utf8')).toBe(generated);
+    expect(await fsExtra.readFile(generatedMirror, 'utf8')).toBe(generated);
+    expect(await fsExtra.readFile(authoredMirror, 'utf8')).toBe(authored);
+
+    await syncWorkspaceAgentGrounding(input);
+    expect(await fsExtra.pathExists(canonical)).toBe(false);
+    expect(await fsExtra.pathExists(generatedMirror)).toBe(false);
+    expect(await fsExtra.readFile(authoredMirror, 'utf8')).toBe(authored);
   });
 });

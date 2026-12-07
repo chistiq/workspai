@@ -212,8 +212,8 @@ describe('revision-bound graph search consumer view', () => {
       expect(detail.proofs.some((item) => item.id === match.proofId)).toBe(true);
     }
     expect(view.omitted.entityDetails).toBe('deferred');
-    expect(view.expand.argv).toContain('--expected-graph-hash');
-    expect(view.expand.expectedGraphHash).toBe(view.source.graphHash);
+    expect(view.expand?.argv).toContain('--expected-graph-hash');
+    expect(view.expand?.expectedGraphHash).toBe(view.source.graphHash);
     expect(graphSearchViewBytes(view)).toBeLessThan(
       Buffer.byteLength(JSON.stringify(baseline, null, 2) + '\n')
     );
@@ -543,6 +543,7 @@ describe('revision-bound graph search consumer view', () => {
       legacy.entities.map((item: { id: string }) => item.id)
     );
     const match = view.matches.find((item) => item.proofId)!;
+    if (!view.expand) throw new Error('Expected canonical evidence expansion');
     const args = view.expand.argv.map((argument) => (argument === '<id>' ? match.id : argument));
     const expanded = await execa(process.execPath, [cli, ...args], { cwd: root });
     const detail = JSON.parse(expanded.stdout);

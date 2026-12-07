@@ -1300,6 +1300,14 @@ export function searchKnowledgeGraph(
       .map(normalized)
   );
   const rawTerms = knowledgeSearchSubjectTerms(options.query);
+  const commandTokens = options.matchFileSymbols ? (query.match(/[\p{L}\p{N}_-]+/gu) ?? []) : [];
+  const invokedNames = new Set(
+    commandTokens.flatMap((token, index) =>
+      token === normalized(options.projectId ?? '') && commandTokens[index + 1]
+        ? [commandTokens[index + 1]]
+        : []
+    )
+  );
   const scopeTerms = new Set(searchTokens(options.projectId ?? ''));
   const contentTerms = options.projectId
     ? rawTerms.filter((term) => !scopeTerms.has(term))
@@ -1380,6 +1388,14 @@ export function searchKnowledgeGraph(
   const eligible = documents
     .map((document) => {
       const namedDefinition = document.entity.kind === 'symbol' && namedSymbols.has(document.label);
+      const artifact = document.entity.attributes.artifact;
+      const commandFile =
+        document.entity.kind === 'file' &&
+        typeof artifact === 'string' &&
+        invokedNames.has(path.posix.parse(normalized(artifact)).name);
+      const exactSourceAnchor = Boolean(
+        options.matchFileSymbols && (namedDefinition || commandFile)
+      );
       const matchedTerms = matchedSearchTerms(document.allTokens, terms);
       const matchedQualifiers = matchedSearchTerms(document.allTokens, qualifierTerms);
       const matchedIdentityQualifiers = matchedIdentityTerms(document, qualifierTerms);
@@ -1398,6 +1414,7 @@ export function searchKnowledgeGraph(
           : 0;
       return {
         entity: document.entity,
+        exactSourceAnchor,
         strongFileMatch:
           document.entity.kind === 'file' &&
           fallbackTerms.some((term) => document.identityTokens.has(term)),
@@ -1418,7 +1435,7 @@ export function searchKnowledgeGraph(
             generatedOrVendoredPenalty(document.entity, termSet) +
             // A literal identifier inside a longer task carries stronger
             // discovery intent than shared words from nearby modules.
-            (namedDefinition ? 4_000 : 0),
+            (namedDefinition || commandFile ? 4_000 : 0),
       };
     })
     .filter((entry) => {
@@ -1432,13 +1449,17 @@ export function searchKnowledgeGraph(
           entry.languageAffinity > 0) &&
         (query.length === 0 ||
           (entry.score > 0 &&
-            (qualifierTerms.length === 0 || entry.matchedQualifiers > 0 || explicitLanguageAnchor)))
+            (qualifierTerms.length === 0 ||
+              entry.matchedQualifiers > 0 ||
+              explicitLanguageAnchor ||
+              entry.exactSourceAnchor)))
       );
     });
   let ranked = eligible.filter(
     (entry) =>
       query.length === 0 ||
       scopeOnlyQuery ||
+      entry.exactSourceAnchor ||
       entry.matchedTerms >= minimumTermMatches ||
       (entry.intentScore > 0 && (broadArchitectureIntent || terms.length <= 2))
   );

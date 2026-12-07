@@ -9,6 +9,7 @@ import { buildAgentTaskContext } from '../agent-task-context.js';
 import * as lifecycle from '../project-lifecycle-context.js';
 import * as entry from '../project-agent-entry.js';
 import { taskContextRetry } from '../agent-task-recovery.js';
+import { syncProjectIntelligenceLens } from '../project-intelligence-lens.js';
 
 const roots: string[] = [];
 const cliPath = path.resolve('dist/index.js');
@@ -31,6 +32,112 @@ async function fixture() {
 }
 
 describe('agent task project selection', () => {
+  it('distinguishes a workspace engine manifest from its registered project on both entry paths', async () => {
+    const { root, source } = await fixture();
+    await fsExtra.outputFile(path.join(root, '.workspai-workspace'), 'lab\n');
+    await fsExtra.outputJson(path.join(root, '.workspai/workspace.json'), {
+      workspace_name: 'lab',
+    });
+    await fsExtra.outputFile(
+      path.join(root, 'pyproject.toml'),
+      '[project]\nname = "workspace-engine"\n'
+    );
+    await fsExtra.outputJson(path.join(root, '.workspai/workspace.contract.json'), {
+      schemaVersion: 1,
+      kind: 'rapidkit.workspace.contract',
+      generatedAt: '2026-01-01T00:00:00.000Z',
+      workspace: { name: 'lab' },
+      projects: [
+        {
+          slug: 'app',
+          relativePath: 'projects/app',
+          modules: [],
+          ports: [],
+          contracts: { owns: [], apis: [], publishes: [], consumes: [], dependsOn: [], env: [] },
+        },
+      ],
+    });
+    await fsExtra.outputJson(path.join(source, '.workspai/project.json'), {
+      name: 'app',
+      runtime: 'python',
+    });
+    await syncProjectIntelligenceLens({
+      workspacePath: root,
+      projectPath: source,
+      projectName: 'app',
+      relationship: 'managed',
+      mode: 'managed',
+    });
+    await fsExtra.outputFile(path.join(source, 'tests/test_parser.py'), 'import unittest\n');
+
+    const args = [
+      cliPath,
+      'agent',
+      'context',
+      '--task',
+      'Inspect the parser in app',
+      '--view',
+      'route',
+    ];
+    for (const [options, exitCode] of [
+      [[], 0],
+      [['--project', '.', '--strict'], 2],
+    ] as const) {
+      const { stdout, exitCode: actual } = await execa(process.execPath, [...args, ...options], {
+        cwd: root,
+        reject: false,
+      });
+      expect(actual).toBe(exitCode);
+      const packet = JSON.parse(stdout);
+      expect(packet).toMatchObject({
+        status: 'project-selection-required',
+        reason: 'workspace-root',
+        candidates: [{ project: 'app', rootFromWorkspace: 'projects/app' }],
+      });
+      expect(packet).not.toHaveProperty('actions');
+      expect(stdout).not.toContain('workspace-engine');
+    }
+    expect(await buildAgentTaskContext({ projectPath: root, task: 'Inspect app' })).toMatchObject({
+      status: 'project-selection-required',
+      selection: { reason: 'workspace-root' },
+    });
+
+    const direct = await execa(process.execPath, [...args, '--path', 'src/parser.py'], {
+      cwd: source,
+    });
+    expect(JSON.parse(direct.stdout)).toMatchObject({
+      scope: { project: 'app', workspace: 'lab', binding: 'canonical-project-member' },
+      selection: { source: 'working-directory', verifiedBy: 'canonical-membership' },
+      execution: {
+        projectRoot: { relativePath: '.' },
+        preflight: {
+          environment: 'cli-process',
+          blockers: [
+            {
+              cwd: '.',
+              executable: expect.stringContaining('.venv'),
+              reason: 'missing-executable',
+            },
+          ],
+        },
+      },
+      actions: [{ id: 'source.inspect' }, { id: 'lifecycle.test', cwd: '.' }],
+    });
+
+    const nested = path.join(source, 'vendor', 'another-project');
+    await mkdir(path.join(nested, '.git'), { recursive: true });
+    expect(
+      await buildAgentTaskContext({
+        projectPath: nested,
+        projectSelected: false,
+        task: 'Inspect the nested project',
+        view: 'route',
+      })
+    ).toMatchObject({
+      status: 'project-selection-required',
+      reason: 'nested-project-boundary',
+    });
+  });
   it('refuses an implicit umbrella directory before scanning descendants or preparing evidence', async () => {
     const { root } = await fixture();
     const plan = vi.spyOn(lifecycle, 'buildProjectLifecycleContext');

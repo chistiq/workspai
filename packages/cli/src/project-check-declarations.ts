@@ -34,25 +34,24 @@ export function parseProjectCheckRequest(value: string): ProjectCheckRequest {
 export function requestedProjectChecks(task: string): ProjectCheckRequest[] {
   const mentions: Array<ProjectCheckRequest & { index: number }> = [];
   for (const match of task.matchAll(
-    /(?:^|[\s`])((?:npm|pnpm|yarn|bun)\s+run|deno\s+task|composer\s+run-script|make)\s+([A-Za-z0-9][A-Za-z0-9:_-]{0,79})(?![\w:/-]|\.[\w./])/gu
+    /(?:^|[\s`])(?:(?:npm|pnpm|yarn|bun)\s+run|deno\s+task|composer\s+run-script)\s+([A-Za-z0-9][A-Za-z0-9:_-]{0,79})(?![\w:/-]|\.[\w./])/gu
   )) {
-    mentions.push({
-      name: match[2],
-      runner: match[1] === 'make' ? 'make' : 'package-script',
-      index: match.index,
-    });
+    mentions.push({ name: match[1], runner: 'package-script', index: match.index });
   }
-  const explicitNames = new Set(mentions.map(({ name }) => name));
   for (const match of task.matchAll(
-    /(?:\b(?:run|execute|verify(?:\s+with)?)\s+(?:the\s+)?|(?:\u0627\u062c\u0631\u0627\u06cc|\u0627\u062c\u0631\u0627\s+\u06a9\u0646|\u0628\u0627)\s+)(`?)([A-Za-z0-9][A-Za-z0-9:_-]{0,79})(?![\w:/-]|\.[\w./])\1/giu
+    /(?:`make[ \t]+([A-Za-z0-9][A-Za-z0-9:_-]{0,79})`|`(?:(make|package-script)\/)?([A-Za-z0-9][A-Za-z0-9:_-]{0,79})`)/gu
   )) {
-    const [, quoted, name] = match;
-    if ((quoted || /[:-]/u.test(name)) && !explicitNames.has(name)) {
-      mentions.push({ name, index: match.index });
+    const [, makeTarget, qualifier, name] = match;
+    if (makeTarget) mentions.push({ name: makeTarget, runner: 'make', index: match.index });
+    else if (qualifier || /[:-]/u.test(name)) {
+      const request = parseProjectCheckRequest(qualifier ? `${qualifier}/${name}` : name);
+      mentions.push({ ...request, index: match.index });
     }
   }
   const distinct = new Map<string, ProjectCheckRequest>();
+  const explicitNames = new Set(mentions.filter(({ runner }) => runner).map(({ name }) => name));
   for (const { name, runner } of mentions.sort((left, right) => left.index - right.index)) {
+    if (!runner && explicitNames.has(name)) continue;
     const key = runner ? `${runner}/${name}` : name;
     if (!distinct.has(key)) distinct.set(key, runner ? { name, runner } : { name });
   }

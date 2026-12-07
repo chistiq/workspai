@@ -190,9 +190,59 @@ export function buildOperationalJsonSchemas(): Record<string, JsonSchema> {
       versions.workspaceSync,
       ['workspacePath', 'registry', 'contractSynced', 'registrySummary'],
       {
+        status: { enum: ['ready', 'partial'] },
+        exitCode: { enum: [0, 2] },
         workspacePath: { type: 'string', minLength: 1 },
         registry: { type: 'object' },
         contractSynced: { type: 'boolean' },
+        projectLenses: {
+          type: 'object',
+          required: ['synced', 'skipped'],
+          properties: {
+            mode: { enum: ['managed', 'local', 'off'] },
+            synced: { type: 'integer', minimum: 0 },
+            skipped: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['name', 'reason'],
+                properties: {
+                  name: { type: 'string', minLength: 1 },
+                  reason: { type: 'string', minLength: 1 },
+                },
+              },
+            },
+            blockedHosts: {
+              type: 'array',
+              items: {
+                type: 'object',
+                required: ['project', 'host'],
+                properties: {
+                  project: { type: 'string', minLength: 1 },
+                  host: { type: 'string', minLength: 1 },
+                  reason: { type: 'string', minLength: 1 },
+                },
+              },
+            },
+          },
+        },
+        consumerArtifacts: {
+          type: 'object',
+          required: [
+            'projectCount',
+            'baselineCreated',
+            'freshnessSealed',
+            'reconciledAfterGrounding',
+            'warnings',
+          ],
+          properties: {
+            projectCount: { type: 'integer', minimum: 0 },
+            baselineCreated: { type: 'boolean' },
+            freshnessSealed: { const: true },
+            reconciledAfterGrounding: { type: 'boolean' },
+            warnings: { type: 'array', items: { type: 'string' } },
+          },
+        },
         registrySummary: { type: 'object' },
       }
     ),

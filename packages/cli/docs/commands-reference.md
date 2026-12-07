@@ -89,7 +89,7 @@ npx workspai create project agent.microsoft.dotnet <name> [--agent-name <name>] 
 npx workspai create project gateway.openrouter.typescript <name> [--skip-git] [--json]
 npx workspai create project gateway.openrouter.python <name> [--skip-git] [--json]
 npx workspai agent bootstrap [--project <path>] [--for-agent <host>] [--no-live-inputs] [--strict] [--json]
-npx workspai agent context --task <request> [--project <path>] [--path <relative-path>] [--workspace <canonical-root> | --workspace-default] [--for-agent <host>] [--view full|route] [--limit <1–12>] [--max-bytes <bytes>] [--strict]
+npx workspai agent context --task <request> [--hints <json>] [--project <path>] [--path <relative-path>] [--workspace <canonical-root> | --workspace-default] [--for-agent <host>] [--view full|route] [--limit <1–12>] [--max-bytes <bytes>] [--strict]
 npx workspai agent framework list [--json]
 npx workspai agent framework plan --project <name> --runtime <python|dotnet|node> [--framework <id>] --name <agent> [--goal <goal-id>] [--workspace <path>] [--json]
 npx workspai agent framework attach --project <name> --runtime <python|dotnet|node> [--framework <id>] --name <agent> [-y] [--granted-by <identity>] [--workspace <path>] [--json]
@@ -124,7 +124,7 @@ Python projects keep the Python engine skipped; use `npx workspai bootstrap
 profile.
 
 ```bash
-npx workspai workspace sync [--json]
+npx workspai workspace sync [--project-grounding managed|local|off] [--json]
 npx workspai workspace registry [--json]
 npx workspai workspace policy show
 npx workspai workspace policy set <key> <value>
@@ -465,8 +465,13 @@ graph package.
 
 See [workspace-run.md](./workspace-run.md) for fleet orchestration semantics.
 
-After cloning or moving an existing workspace, `workspace sync` repairs its
-machine-local global registry entry before project discovery. For workspaces
+After updating the CLI or cloning or moving an existing workspace, run
+`workspace sync` from its root. It reconciles the machine-local registry, then
+refreshes the workspace contract, Model, Graph, and configured agent entry
+files. JSON reports `ready` with exit 0 or `partial` with exit 2 if a registered
+project is skipped or a managed host entry is blocked. A failed stage returns
+exit 1 and a structured operation error. Review `projectLenses.skipped` and
+`projectLenses.blockedHosts` on a partial result. For workspaces
 that only have legacy `.rapidkit-workspace` metadata, run `workspace foundation
 ensure` to add the canonical marker and foundation without deleting legacy
 compatibility inputs.

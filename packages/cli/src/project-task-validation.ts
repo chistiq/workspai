@@ -6,7 +6,10 @@ import {
   type PolyglotLifecycleArgvStep,
 } from './polyglot-lifecycle-plan.js';
 import { detectNodePackageManager } from './utils/node-package-manager.js';
-import { resolveDeclaredNodeLifecycleScript } from './utils/node-lifecycle-scripts.js';
+import {
+  nodeTestNotice,
+  resolveDeclaredNodeLifecycleScript,
+} from './utils/node-lifecycle-scripts.js';
 import { scopedProjectPath } from './utils/scoped-project-path.js';
 import {
   isProjectCheckName,
@@ -53,11 +56,14 @@ export type ProjectTaskValidation = {
   requestedChecks?: RequestedProjectCheck[];
   behavior?: {
     kind: 'ui-observation';
+    when: 'requested' | 'relevant-to-task';
     source: string;
     hostAvailability: 'not-observed';
     preview?: ValidationCommand & { effect: 'start-local-process' };
   };
 };
+
+export type BrowserObservation = 'requested' | 'if-relevant' | 'off';
 
 const sourceRuntimes: ReadonlyArray<{
   extensions: RegExp;
@@ -161,10 +167,18 @@ function declaredTaskCommands(root: string, unit: ProjectLifecycleUnit) {
       ? 'deno'
       : 'composer';
   const subcommand = node ? 'run' : deno ? 'task' : 'run-script';
+  const isFailureOnlyTest = (name: string) =>
+    node && name === 'test' && nodeTestNotice(scripts[name]) !== undefined;
   const declared = (names: readonly string[]) =>
-    names.find((name) => Object.hasOwn(scripts, name) && scripts[name].trim());
+    names.find(
+      (name) => Object.hasOwn(scripts, name) && scripts[name].trim() && !isFailureOnlyTest(name)
+    );
   const resolve = (name: 'test' | 'lint' | 'build' | 'dev') => {
-    const result = resolveDeclaredNodeLifecycleScript(scripts, name);
+    const candidates =
+      name === 'test' && isFailureOnlyTest(name)
+        ? Object.fromEntries(Object.entries(scripts).filter(([key]) => key !== name))
+        : scripts;
+    const result = resolveDeclaredNodeLifecycleScript(candidates, name);
     return result && declared([result.scriptName]);
   };
   const invocation = (script: string): ValidationCommand => {
@@ -191,7 +205,7 @@ function declaredTaskCommands(root: string, unit: ProjectLifecycleUnit) {
       check: declared(['check', 'validate']),
       build: resolve('build'),
     },
-    preview: declared(['preview', 'serve']) ?? resolve('dev'),
+    preview: declared(['preview', 'serve', 'dev', 'start:dev']),
     smoke: declared(smokeScripts),
     has: (name: string) => declared([name]) !== undefined,
     invocation,
@@ -340,7 +354,7 @@ export function buildProjectTaskValidation(
   units: ProjectLifecycleUnit[],
   selectedPath?: string,
   options?: {
-    observeInBrowser?: boolean;
+    observation?: BrowserObservation;
     requestedChecks?: readonly ProjectCheckRequest[];
     requiresPath?: boolean;
     unsupportedRoot?: string;
@@ -367,9 +381,15 @@ export function buildProjectTaskValidation(
       : undefined;
   const unit = selectProjectLifecycleUnit(units, selectedPath)?.unit;
   const checkNeeded = !unit?.stages.some((stage) => stage.stage === 'test');
+  const observation = options?.observation;
   const uiSource =
-    isFile && selectedPath && visualSource.test(selectedPath) ? selectedPath : undefined;
-  const manifestAnchor = !selectedPath && options?.observeInBrowser ? unit?.manifest : undefined;
+    observation !== 'off' && isFile && selectedPath && visualSource.test(selectedPath)
+      ? selectedPath
+      : undefined;
+  const manifestAnchor =
+    observation === 'requested' || observation === 'if-relevant'
+      ? (unit?.manifest ?? explicitMakefile)
+      : undefined;
   const requests = (options?.requestedChecks ?? [])
     .filter(({ name }) => isProjectCheckName(name))
     .slice(0, projectCheckNamesLimit);
@@ -438,7 +458,8 @@ export function buildProjectTaskValidation(
           ? make?.invocation(previewTarget)
           : undefined
       : undefined;
-  const observationAnchor = uiSource ?? (preview ? manifestAnchor : undefined);
+  const observationAnchor =
+    uiSource ?? (preview || observation === 'requested' ? manifestAnchor : undefined);
   if (!checks.length && !observationAnchor && !requested) return undefined;
   return {
     checks,
@@ -447,6 +468,7 @@ export function buildProjectTaskValidation(
       ? {
           behavior: {
             kind: 'ui-observation',
+            when: observation === 'requested' ? 'requested' : 'relevant-to-task',
             source: observationAnchor,
             hostAvailability: 'not-observed',
             ...(preview ? { preview: { ...preview, effect: 'start-local-process' } } : {}),

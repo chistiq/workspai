@@ -2878,7 +2878,7 @@
     {
       "id": "sync",
       "usage": "workspai workspace sync [--project-grounding <mode>] [--json]",
-      "summary": "Synchronize canonical workspace registration and project metadata.",
+      "summary": "Run from the workspace root after updating Workspai. Refresh registration, Model, Graph, and agent entry files. Use Doctor and verify for health and release gates.",
       "options": [
         {
           "flag": "--workspace",
@@ -3301,6 +3301,10 @@
         {
           "flag": "--scope",
           "description": "Limit the operation to a bounded scope such as project:<name>."
+        },
+        {
+          "flag": "--view",
+          "description": "Use agent for a bounded, structured result when searching the Graph."
         },
         {
           "flag": "--write",

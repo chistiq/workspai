@@ -28,6 +28,7 @@ export const WORKSPACE_ACTION_FLAG_DESCRIPTIONS: Readonly<Record<string, string>
   '--scan-depth': 'Set the bounded observable-project discovery depth.',
   '--cache': 'Reuse the model cache when the structural inputs are unchanged.',
   '--refresh-graph': 'Bypass the compatible persisted graph and rebuild from live sources.',
+  '--view': 'Use agent for a bounded, structured result when searching the Graph.',
   '--incremental': 'Reuse unchanged projects and rebuild affected graph relations.',
   '--write': 'Persist the command artifact under .workspai/reports.',
   '--scope': 'Limit the operation to a bounded scope such as project:<name>.',
@@ -339,6 +340,7 @@ export const WORKSPACE_ACTION_CONTRACTS = {
       '--include-evidence',
       '--scan-depth',
       '--scope',
+      '--view',
       '--write',
     ],
     subactions: [
@@ -372,7 +374,8 @@ export const WORKSPACE_ACTION_CONTRACTS = {
   },
   sync: {
     usage: 'workspai workspace sync [--project-grounding <mode>] [--json]',
-    summary: 'Synchronize canonical workspace registration and project metadata.',
+    summary:
+      'Run from the workspace root after updating Workspai. Refresh registration, Model, Graph, and agent entry files. Use Doctor and verify for health and release gates.',
     flags: ['--workspace', '--json', '--project-grounding'],
     examples: ['workspai workspace sync --json'],
   },

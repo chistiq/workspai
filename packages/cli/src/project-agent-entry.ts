@@ -666,6 +666,7 @@ export async function buildAgentBootstrapReceipt(input: {
     try {
       const snapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath, {
         includeInputDiagnostics: true,
+        includeRefreshBase: input.onSnapshot !== undefined,
       });
       input.onSnapshot?.(snapshot);
       liveInputsValidated = snapshot.status === 'hit';

@@ -7,6 +7,9 @@ export const PROJECT_TASK_READ_ORDER = [
   'source:targeted-live-files',
 ] as const;
 
+export const AGENT_RESULT_GUIDANCE =
+  'Preserve exit codes and structured verdicts for post-edit checks. Cite observed browser behavior. Identify blocked, failed, and unverified checks.';
+
 /** Small always-loaded entry; detailed execution rules travel in the task packet. */
 export function buildAgentEntryGuidance(host = 'generic', options?: { compact: boolean }): string {
   const command = `workspai agent context --task "<user request>" --for-agent ${host} --project "<verified source root>" --view route`;
@@ -16,25 +19,27 @@ export function buildAgentEntryGuidance(host = 'generic', options?: { compact: b
 
 \`${command}\`
 
-Pass the complete request as one argument. Include \`--path\` for a known test or source file. Retry without \`--view\` only if unsupported. Check \`status\`, \`recovery\` and \`scope\`. Resolve \`execution.projectRoot.relativePath\` against the absolute \`--project\` root. Use it for \`<verified-source-root>\`; join each action's \`cwd\` to it and set the tool's working directory before running.
+Keep the full request. Use \`--hints\` for source terms, named checks or browser intent. Include \`--path\` for a known test or source file. Check \`status\`, \`recovery\` and \`scope\`. Resolve \`execution.projectRoot.relativePath\` from \`--project\` for \`<verified-source-root>\`. Join the action's \`cwd\` to it and set the tool's working directory before running.
 
-Reuse candidates and checks in \`actions\`. Confirm the source belongs to the reported manifest. For previews, use the declared \`cwd\`, await readiness and open the reported URL. Use strict lifecycle lookup only when a new path needs another check. Follow \`graph.reason\`, \`graph.recovery\` or \`graph.access\` when needed. Resolve \`workspace:\` locators against the canonical workspace. Honor authored rules and mutation policy. Check prerequisites once and report checks actually run.
+Reuse candidates and checks in \`actions\`. Confirm the source belongs to the reported manifest. Check \`execution.preflight\` and \`workspacePython\` prerequisites. For previews, await readiness and use a supported host. Follow Graph recovery and resolve \`workspace:\` locators from its root. Report exit codes, verdicts and browser observations.
 
 Without a task: \`${bootstrap}\`.`;
   }
-  return `Before source search or implementation/test reads, read the selected project instructions. Reuse its current host-delivered route or run once:
+  return `Before source search or implementation/test reads, read the selected project's instructions. Reuse a current route or run once:
 
 \`${command}\`
 
-Pass the complete request as one argument. Include \`--path\` for a known test or source file. Retry once without unsupported \`--view\`. If the CLI is unavailable, use scoped host or native tools.
+Keep the full request in its original language. Use \`--hints '<json>'\` for known \`query\`, \`checks\`, or \`browser\` intent. Include \`--path\` when known. Retry once without unsupported options. If the CLI is unavailable, use scoped native tools.
 
-Check \`status\` first. Follow \`recovery\` once on refusal. Compare \`scope\` with the user target. Resolve \`execution.projectRoot.relativePath\` against the absolute \`--project\` root and use it for \`<verified-source-root>\`. Join the action's \`cwd\` to that root and set the execution tool's working directory before the first command and every retry. A \`cwd\` of \`.\` means the project root.
+Check \`status\`. Compare \`scope\` with the user target. Follow \`recovery\` once on refusal. Resolve \`execution.projectRoot.relativePath\` against \`--project\` for \`<verified-source-root>\`. Join each action's \`cwd\` to that root and set the tool working directory for every command.
 
-Reuse candidates and checks in \`actions\`. While the binding matches and evidence stays current, do not repeat bootstrap, membership lookup or Graph retrieval. Confirm the source belongs to the reported manifest. For previews, use the declared \`cwd\`, await readiness and open the reported URL. Use \`project lifecycle plan --strict\` only when a new path needs another check. Check prerequisites once. Run declared setup only with authorization.
+Reuse current \`actions\` and confirm manifest ownership. While evidence stays current, do not repeat bootstrap, membership lookup or Graph retrieval. Check \`execution.preflight\`. For \`workspacePython\`, resolve its executable in the same bound workspace, verify test dependencies, and keep the original args and cwd. For a relevant preview, await readiness and use a supported browser host. Use \`project lifecycle plan --strict\` when the owning check changes. Run setup with authorization.
 
 When Graph evidence is unavailable, use scoped live source and report the limitation. If the task requires Graph, follow \`graph.access\`, \`graph.reason\` or \`graph.recovery\` (\`graph.userAction\` in the full view). Ask once for the indicated authorization, host read access or workspace choice. Reuse the approved binding for retries and evidence expansion.
 
-Preserve authored rules and live-source authority. Routine local edits use native tools; use Goal/Change when policy or scope requires it, never merely for context retrieval. Follow applicable Goal evidence and the returned mutation policy. Report checks actually run after the last edit.
+Routine local edits use native tools under the project's rules and mutation policy. Use Goal/Change for governed work, never merely for context retrieval. A Goal with \`appliesToProject: false\` needs no follow-up.
+
+${AGENT_RESULT_GUIDANCE}
 
 \`workspace:\` paths belong to the canonical workspace; resolve only when needed via \`workspai project workspace status --json\`. Keep local paths out of shared artifacts.
 
@@ -69,6 +74,7 @@ export const AGENT_CONTEXT_GUIDANCE = [
   AGENT_JSON_CONSUMPTION_GUIDANCE,
   AGENT_CONTINUATION_GUIDANCE,
   AGENT_VERIFICATION_GUIDANCE,
+  AGENT_RESULT_GUIDANCE,
   'Graph results are bounded discovery evidence, not proof of implementation, tests or completion. Expand only relevant IDs with revision-bound evidence. Reuse a delivery receipt only in the same conversation while its graph hash and scope still match; missing or stale Graph context does not prove source is absent.',
   AGENT_MUTATION_GUIDANCE,
   'Never invent permission, commands, evidence or test results. If a required project policy cannot be satisfied, preserve the block and explain it. A passing project test verifies that check only; a project-scoped Change also requires its CLI project-verification receipt, while a workspace-scoped Change still requires the workspace-wide receipt.',

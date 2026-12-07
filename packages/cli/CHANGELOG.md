@@ -7,9 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.84.0] - Unreleased
-
-Prepared December 3, 2026.
+## [0.84.0] - 2026-12-07
 
 ### Security
 
@@ -27,9 +25,27 @@ Prepared December 3, 2026.
   unsupported manifests with scoped recovery guidance.
 - Add opt-in incremental Graph refresh for a task whose validated snapshot is
   stale only within its selected project, then verify the resulting snapshot.
+  Eligible routes include a structured retry that retains the original scope.
 
 ### Changed
 
+- Keep verified local file and symbol discovery available when a different
+  workspace member changes. Omit relationship claims and evidence expansion
+  from this limited route.
+- Prefer focused Python checks and verified native test launchers for
+  selected test files. Report hint validation errors together and publish
+  the workspace reports index after its refreshed evidence.
+- Surface a verified workspace's Python interpreter as a test fallback when
+  no project or unit environment exists, including for projects linked to the
+  managed default workspace. Keep test arguments and cwd project-scoped.
+- Route workspace-root agent entry to the selected member before source
+  discovery. Native handoff can offer up to six verified local member paths
+  for selection. Task context and generic handoff accept optional, language
+  independent search terms, declared checks and browser intent. Routes surface
+  supported previews as conditional capabilities when intent is unspecified.
+- Document `workspace sync` for existing workspaces. Apply project grounding
+  in the first sync pass and report skipped projects and failed stages with
+  distinct exit codes.
 - Align Bun runner ownership in project discovery, Doctor, and lifecycle
   planning, including declared workspace members. Include package framework
   evidence and package-manager identity in scoped task routes.
@@ -57,6 +73,12 @@ Prepared December 3, 2026.
 
 ### Fixed
 
+- Require member selection when agent context starts at a workspace root with
+  setup manifests. Support direct project entry, disclose out-of-scope Goals
+  and report observed executable blockers before running scoped checks.
+- Reject oversized Python OpenRouter timeout values before conversion while
+  preserving valid decimal digits and surrounding whitespace. Ship offline
+  configuration tests that can run without the provider SDK.
 - Keep named checks in task routes and host handoffs when the owning package
   still needs a verified source path.
 - Recognize selected .NET test projects that inherit test declarations from

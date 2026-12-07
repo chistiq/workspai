@@ -561,7 +561,8 @@ export interface SyncWorkspaceResult {
 
 export async function syncWorkspaceProjects(
   workspacePath: string,
-  silent = false
+  silent = false,
+  options: { strict?: boolean } = {}
 ): Promise<SyncWorkspaceResult> {
   const normalizedWorkspacePath = normalizeRegistryPath(workspacePath);
   const emptyResult: SyncWorkspaceResult = {
@@ -579,12 +580,14 @@ export async function syncWorkspaceProjects(
     // registry entry. `workspace sync` is the reconciliation command, so repair that
     // missing link before scanning projects instead of leaving a permanent warning.
     if (!workspace) {
-      await registerWorkspace(normalizedWorkspacePath, path.basename(path.resolve(workspacePath)));
+      await registerWorkspaceStrict(
+        normalizedWorkspacePath,
+        path.basename(path.resolve(workspacePath))
+      );
       registry = await readWorkspaceRegistryCandidates();
       workspace = registry.workspaces.find((w) => w.path === normalizedWorkspacePath);
       if (!workspace) {
-        if (!silent) console.log('⚠️  Workspace could not be registered in registry');
-        return emptyResult;
+        throw new Error('Workspace could not be registered in the shared registry.');
       }
       if (!silent) console.log('✔ Registered workspace in shared registry');
     }
@@ -668,7 +671,9 @@ export async function syncWorkspaceProjects(
       const latestWorkspace = latestRegistry.workspaces.find(
         (entry) => entry.path === normalizedWorkspacePath
       );
-      if (!latestWorkspace) return;
+      if (!latestWorkspace) {
+        throw new Error('The workspace registry entry was removed during synchronization.');
+      }
       const workspacePrefix = `${normalizedWorkspacePath}${path.sep}`;
       const externalProjects = (latestWorkspace.projects || []).filter(
         (project) =>
@@ -693,6 +698,7 @@ export async function syncWorkspaceProjects(
       skipped: skippedCount,
     };
   } catch (error) {
+    if (options.strict) throw error;
     if (!silent) console.error('❌ Failed to sync projects:', (error as Error).message);
     return emptyResult;
   }

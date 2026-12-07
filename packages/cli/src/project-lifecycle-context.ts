@@ -8,14 +8,26 @@ import { detectNodePackageManager, type NodePackageManager } from './utils/node-
 import { detectPackageFramework } from './utils/backend-framework-contract.js';
 import {
   buildProjectTaskValidation,
+  type BrowserObservation,
   type ProjectTaskValidation,
 } from './project-task-validation.js';
 import { projectChecksFile, type ProjectCheckRequest } from './project-check-declarations.js';
+import {
+  resolveProjectWorkspaceSync,
+  type ResolvedProjectWorkspace,
+} from './project-workspace-link.js';
+import { getVenvPythonPath, portablePathFrom } from './utils/platform-capabilities.js';
+import { nodeTestNotice } from './utils/node-lifecycle-scripts.js';
 
 export const PROJECT_LIFECYCLE_CONTEXT_SCHEMA_VERSION =
   'workspai.project-lifecycle-context.v1' as const;
 export const DEFAULT_PROJECT_LIFECYCLE_CONTEXT_MAX_BYTES = 8 * 1024;
 export const MAX_PROJECT_LIFECYCLE_CONTEXT_MAX_BYTES = 64 * 1024;
+
+type WorkspacePython = {
+  executable: `workspace:${string}`;
+  dependencies: 'not-observed';
+};
 
 export type ProjectLifecycleUnit = Pick<
   PolyglotRuntimeUnit,
@@ -30,6 +42,7 @@ export type ProjectLifecycleUnit = Pick<
       ownerManifest?: string;
       setup?: { executable: string; args: string[] };
       focus?: string;
+      workspacePython?: WorkspacePython;
     }
   >;
   workspaceOwner?: PolyglotRuntimeUnit['workspaceOwner'];
@@ -196,6 +209,29 @@ function focusedNodeCheck(
         .replace(/^\.\//u, '');
       return target === relative && /^[\p{L}\p{N}_./-]+$/u.test(target);
     });
+    if (matches.length === 0 && process.platform !== 'win32') {
+      const notice = nodeTestNotice(document.scripts?.test);
+      const entry = notice?.match(/(?:^|\s)(\.\/[A-Za-z0-9_./-]+) --run <file>(?:[.\s]|$)/u)?.[1];
+      const launcher = entry && scopedProjectPath(root, path.posix.join(unit.root, entry));
+      if (
+        launcher &&
+        entry &&
+        !entry.split('/').includes('..') &&
+        fs.statSync(launcher).isFile() &&
+        /^[\p{L}\p{N}_][\p{L}\p{N}_./-]*$/u.test(relative) &&
+        !relative.startsWith('../')
+      ) {
+        return {
+          stage: 'test',
+          command: `${entry} --run ${relative}`,
+          confidence: 'medium',
+          preflight: 'executable-and-inputs',
+          argvSequence: [{ executable: entry, args: ['--run', relative] }],
+          cwd: unit.root,
+          focus: selected,
+        };
+      }
+    }
     if (matches.length !== 1) return undefined;
     const managerRoot = scopedProjectPath(root, unit.workspaceOwner?.root ?? unit.root);
     if (!managerRoot) return undefined;
@@ -215,6 +251,99 @@ function focusedNodeCheck(
   }
 }
 
+function focusedPythonCheck(
+  root: string,
+  unit: PolyglotRuntimeUnit,
+  selected: string | null
+): (PolyglotRuntimeUnit['stages'][number] & { focus: string }) | undefined {
+  if (!selected || !/(?:^|\/)(?:test_[\p{L}\p{N}_-]+|[\p{L}\p{N}_-]+_test)\.py$/u.test(selected))
+    return;
+  const stage = unit.stages.find(({ stage }) => stage === 'test');
+  if (stage?.argvSequence?.length !== 1) return;
+  const { executable, args } = stage.argvSequence[0];
+  if (args[0] !== '-m') return;
+  const relative = path.posix.relative(unit.root, selected);
+  if (relative.startsWith('../') || !/^[\p{L}\p{N}_./-]+$/u.test(relative)) return;
+  const target = scopedProjectPath(root, selected);
+  if (!target || !fs.statSync(target, { throwIfNoEntry: false })?.isFile()) return;
+  const focusedArgs =
+    args[1] === 'pytest'
+      ? ['-m', 'pytest', `./${relative}`]
+      : args[1] === 'unittest' && args[2] === 'discover' && relative.startsWith('tests/')
+        ? [
+            '-m',
+            'unittest',
+            'discover',
+            '-s',
+            path.posix.dirname(relative),
+            '-p',
+            path.posix.basename(relative),
+          ]
+        : undefined;
+  if (!focusedArgs) return;
+  return {
+    ...stage,
+    command: [executable.replaceAll('\\', '/'), ...focusedArgs].join(' '),
+    argvSequence: [{ executable, args: focusedArgs }],
+    focus: selected,
+  };
+}
+
+/** Shared environments can supply a test interpreter without owning project setup. */
+function workspacePythonForTest(
+  root: string,
+  unitRoot: string | undefined,
+  stage: PolyglotRuntimeUnit['stages'][number],
+  binding: ResolvedProjectWorkspace | null | undefined
+): WorkspacePython | undefined {
+  if (!unitRoot || stage.stage !== 'test' || stage.argvSequence?.length !== 1) return;
+  const { executable, args } = stage.argvSequence[0];
+  if (args[0] !== '-m' || (args[1] !== 'unittest' && args[1] !== 'pytest')) return;
+  try {
+    const projectRoot = fs.realpathSync(root);
+    const projectVenv = path.join(projectRoot, '.venv');
+    if (
+      path.relative(getVenvPythonPath(projectVenv), path.resolve(unitRoot, executable)) ||
+      fs.lstatSync(projectVenv, { throwIfNoEntry: false }) ||
+      fs.lstatSync(path.join(unitRoot, '.venv'), { throwIfNoEntry: false })
+    )
+      return;
+    const workspace =
+      binding === undefined
+        ? resolveProjectWorkspaceSync({
+            startPath: projectRoot,
+            strict: true,
+            requireProjectMembership: true,
+          })
+        : binding;
+    if (
+      !workspace?.projectPath ||
+      path.relative(projectRoot, fs.realpathSync(workspace.projectPath))
+    )
+      return;
+
+    const workspaceRoot = fs.realpathSync(workspace.workspacePath);
+    const interpreter = getVenvPythonPath(path.join(workspaceRoot, '.venv'));
+    // POSIX virtual environments commonly symlink python to their base interpreter.
+    // Validate the containing directory's scope while allowing that final symlink.
+    if (
+      !scopedProjectPath(workspaceRoot, portablePathFrom(workspaceRoot, path.dirname(interpreter)))
+    )
+      return;
+    if (!fs.statSync(interpreter).isFile()) return;
+    fs.accessSync(
+      interpreter,
+      process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK
+    );
+    return {
+      executable: `workspace:${portablePathFrom(workspaceRoot, interpreter)}`,
+      dependencies: 'not-observed',
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export function buildProjectLifecycleContext(
   projectPath: string,
   options: {
@@ -222,8 +351,9 @@ export function buildProjectLifecycleContext(
     maxBytes?: string | number;
     includeWorkspaceMembers?: boolean;
     requireExistingPath?: boolean;
-    observeInBrowser?: boolean;
+    observation?: BrowserObservation;
     requestedChecks?: readonly ProjectCheckRequest[];
+    workspaceBinding?: ResolvedProjectWorkspace | null;
   } = {}
 ): ProjectLifecycleContext | ProjectLifecycleContextFailure {
   const selectedPath = normalizeRelativeSelection(options.path);
@@ -277,7 +407,10 @@ export function buildProjectLifecycleContext(
       scoped && (unit.runtime === 'node' || unit.runtime === 'bun')
         ? focusedNodeCheck(canonicalRoot, unit, effectivePath)
         : undefined;
-    const scopedTest = uv?.test ?? focused;
+    const python =
+      scoped && !uv && unit.runtime === 'python'
+        ? focusedPythonCheck(canonicalRoot, unit, effectivePath)
+        : undefined;
     const unitRoot = scopedProjectPath(canonicalRoot, unit.root);
     const framework = unitRoot ? detectPackageFramework(unitRoot, unit.runtime) : undefined;
     const packageManager =
@@ -286,9 +419,24 @@ export function buildProjectLifecycleContext(
         : undefined;
     const stages = unit.stages
       .filter((stage) =>
-        stage.stage === 'init' ? !uv : stage.stage === 'test' ? !uv && !focused : true
+        stage.stage === 'init' ? !uv : stage.stage === 'test' ? !uv && !focused && !python : true
       )
-      .map((stage) => ({ ...stage, cwd: unit.root }));
+      .map((stage) => {
+        const workspacePython =
+          unit.runtime === 'python'
+            ? workspacePythonForTest(canonicalRoot, unitRoot, stage, options.workspaceBinding)
+            : undefined;
+        return { ...stage, cwd: unit.root, ...(workspacePython ? { workspacePython } : {}) };
+      });
+    const workspacePython = python
+      ? workspacePythonForTest(canonicalRoot, unitRoot, python, options.workspaceBinding)
+      : undefined;
+    const scopedTest =
+      uv?.test ??
+      focused ??
+      (python
+        ? { ...python, cwd: unit.root, ...(workspacePython ? { workspacePython } : {}) }
+        : undefined);
     return {
       id: unit.id,
       runtime: unit.runtime,
@@ -307,7 +455,7 @@ export function buildProjectLifecycleContext(
     (!plan.taskPathRequired || options.requestedChecks?.length) &&
     (selectedPath === null || verifiedPath)
       ? buildProjectTaskValidation(canonicalRoot, units, effectivePath ?? undefined, {
-          observeInBrowser: options.observeInBrowser,
+          observation: options.observation,
           requestedChecks: options.requestedChecks,
           requiresPath: plan.taskPathRequired,
           ...(unsupportedManifest

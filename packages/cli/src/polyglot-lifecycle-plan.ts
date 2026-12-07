@@ -3,6 +3,7 @@ import path from 'path';
 import { parse, type ParseError } from 'jsonc-parser';
 
 import { detectNodePackageManager, type NodePackageManager } from './utils/node-package-manager.js';
+import { nodeTestNotice } from './utils/node-lifecycle-scripts.js';
 import {
   boundaryOwnsDirectory,
   findNodeWorkspaceOwner,
@@ -687,7 +688,9 @@ function nodeStages(
     // Workspace dependency installation belongs to the owning root. A targeted
     // member view must not recommend an independent install or lockfile.
     ...(!workspaceOwned ? [stage('init', `${runner} install`)] : []),
-    ...(typeof scripts.test === 'string' ? [stage('test', run('test'))] : []),
+    ...(typeof scripts.test === 'string' && nodeTestNotice(scripts.test) === undefined
+      ? [stage('test', run('test'))]
+      : []),
     ...(typeof scripts.build === 'string' ? [stage('build', run('build'))] : []),
     ...(typeof scripts.start === 'string' ? [stage('start', run('start'))] : []),
   ];

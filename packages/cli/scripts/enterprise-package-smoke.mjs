@@ -830,6 +830,7 @@ function smokeCreateOpenRouterGatewayKits() {
         'src/model_gateway/gateway.py',
         'src/model_gateway/main.py',
         'tests/test_gateway.py',
+        'tests/test_config.py',
         '.workspai/project.json',
       ],
     },

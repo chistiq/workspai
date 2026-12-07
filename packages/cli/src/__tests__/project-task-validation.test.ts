@@ -39,9 +39,7 @@ describe('project task validation commands', () => {
       },
     });
     await fs.outputFile(path.join(project, 'apps/site/index.tsx'), 'export const page = null;');
-    const request = requestedProjectChecks(
-      'Run the audit:catalog check, then run `bun run check:root`.'
-    );
+    const request = requestedProjectChecks('Run `audit:catalog`, then run `bun run check:root`.');
     const context = buildProjectLifecycleContext(project, {
       path: 'apps/site/index.tsx',
       requireExistingPath: true,

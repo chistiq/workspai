@@ -133,6 +133,9 @@
             "kind": {
               "const": "ui-observation"
             },
+            "when": {
+              "enum": ["requested", "relevant-to-task"]
+            },
             "source": {
               "type": "string",
               "minLength": 1
@@ -329,6 +332,17 @@
         }
       }
     },
+    "workspacePython": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["executable", "dependencies"],
+      "properties": {
+        "executable": {
+          "enum": ["workspace:.venv/bin/python", "workspace:.venv/Scripts/python.exe"]
+        },
+        "dependencies": { "const": "not-observed" }
+      }
+    },
     "stage": {
       "type": "object",
       "additionalProperties": false,
@@ -360,6 +374,7 @@
           "type": "string",
           "minLength": 1
         },
+        "workspacePython": { "$ref": "#/$defs/workspacePython" },
         "setup": {
           "type": "object",
           "additionalProperties": false,

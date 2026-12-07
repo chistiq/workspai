@@ -5,9 +5,9 @@
 > `rapidkit` commands and `.rapidkit` paths. Use the [CLI README](./README.md) and
 > [Command Reference](./docs/commands-reference.md) for current usage.
 
-## Planned Release: v0.84.0 (publication pending)
+## v0.84.0 (December 7, 2026)
 
-Prepared December 3, 2026. **Publication status: pending.**
+**Publication status: Published December 7, 2026.**
 
 Workspai CLI 0.84.0 delivers package-scoped task context, improves workspace
 artifact recovery, and updates the OpenRouter gateway starter SDKs.
@@ -37,9 +37,8 @@ artifact recovery, and updates the OpenRouter gateway starter SDKs.
   rollback restores prior revisions and retains recovery copies when a
   restore fails.
 
-After publication, install `workspai@0.84.0` or the optional alias
-`wspai@0.84.0`. See the
-[full v0.84.0 release notes](https://github.com/chistiq/workspai/blob/main/packages/cli/releases/RELEASE_NOTES_v0.84.0.md)
+Install `workspai@0.84.0` or the optional alias `wspai@0.84.0`. See the
+[full v0.84.0 release notes](https://github.com/chistiq/workspai/blob/v0.84.0/packages/cli/releases/RELEASE_NOTES_v0.84.0.md)
 for the admitted versions and release gates.
 
 ## v0.83.0 (November 24, 2026)

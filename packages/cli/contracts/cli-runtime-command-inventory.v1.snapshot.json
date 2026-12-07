@@ -119,6 +119,10 @@
           "attributeName": "task"
         },
         {
+          "flags": "--hints <json>",
+          "attributeName": "hints"
+        },
+        {
           "flags": "--project <path>",
           "attributeName": "project"
         },
@@ -1978,6 +1982,10 @@
         {
           "flags": "--check <name>",
           "attributeName": "check"
+        },
+        {
+          "flags": "--observe <mode>",
+          "attributeName": "observe"
         },
         {
           "flags": "--max-bytes <bytes>",

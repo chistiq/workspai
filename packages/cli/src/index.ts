@@ -9067,6 +9067,10 @@ agentCommand
   .description('Prepare bounded, project-scoped Workspai context for one agent task')
   .requiredOption('--task <request>', 'The user’s current task; used as a retrieval query')
   .option(
+    '--hints <json>',
+    'Optional JSON with query (text), checks (exact declared names), and browser (boolean)'
+  )
+  .option(
     '--project <path>',
     'Explicit source root; defaults to cwd only when a project boundary is present'
   )
@@ -9094,6 +9098,7 @@ agentCommand
   .action(
     async (options: {
       task: string;
+      hints?: string;
       project?: string;
       path?: string;
       workspace?: string;
@@ -9110,6 +9115,7 @@ agentCommand
           throw new Error('--view must be full or route.');
         }
         const { buildAgentTaskContext } = await import('./agent-task-context.js');
+        const { readAgentTaskHintsJson } = await import('./agent-task-hints.js');
         const output = await buildAgentTaskContext({
           projectPath: options.project ?? process.cwd(),
           projectSelected: options.project !== undefined,
@@ -9117,6 +9123,7 @@ agentCommand
           managedDefaultWorkspace: options.workspaceDefault,
           refreshIfStale: options.refreshIfStale,
           task: options.task,
+          ...(options.hints === undefined ? {} : { hints: readAgentTaskHintsJson(options.hints) }),
           ...(options.path === undefined ? {} : { path: options.path }),
           forAgent: options.forAgent,
           view: options.view,
@@ -9260,6 +9267,9 @@ lifecycleCommand
     (value: string, checks: string[]) => [...checks, value],
     [] as string[]
   )
+  .addOption(
+    new Option('--observe <mode>', 'Browser observation intent').choices(['browser', 'off'])
+  )
   .option('--max-bytes <bytes>', 'Maximum UTF-8 JSON output size (default 8192)')
   .option('--strict', 'Require an existing in-project path and return exit 2 for a refused plan')
   .option('--json', 'Emit the versioned machine-readable context')
@@ -9268,6 +9278,7 @@ lifecycleCommand
       project: string;
       path?: string;
       check: string[];
+      observe?: 'browser' | 'off';
       maxBytes?: string;
       json?: boolean;
       strict?: boolean;
@@ -9285,6 +9296,12 @@ lifecycleCommand
           requireExistingPath:
             options.strict && (options.path !== undefined || !options.check.length),
           requestedChecks: options.check.map(parseProjectCheckRequest),
+          observation:
+            options.observe === 'browser'
+              ? 'requested'
+              : options.observe === 'off'
+                ? 'off'
+                : undefined,
         });
         if (
           options.strict &&
@@ -9314,6 +9331,13 @@ lifecycleCommand
               console.log(
                 `  ${stage.stage}: ${stage.command} [${stage.confidence}; ${stage.preflight}]`
               );
+              if (stage.workspacePython) {
+                console.log(
+                  chalk.gray(
+                    `    Workspace runner: ${stage.workspacePython.executable} (check dependencies)`
+                  )
+                );
+              }
             }
           }
           if (context.units.length === 0) {
@@ -12377,39 +12401,90 @@ See the command reference for action-specific required inputs and output artifac
     } else if (action === 'sync') {
       const workspacePath = requireWorkspaceRootForAction('sync');
       const { syncWorkspaceProjects } = await import('./workspace.js');
+      const { syncWorkspaceConsumerArtifacts } = await import('./utils/workspace-onboarding.js');
+      const { readWorkspaceRegistrySummary } =
+        await import('./utils/workspace-registry-summary.js');
       if (!actionOptions.json) {
         console.log(chalk.cyan(`📂 Scanning workspace: ${path.basename(workspacePath)}`));
       }
-      const syncResult = await syncWorkspaceProjects(workspacePath, actionOptions.json === true);
-      await syncWorkspaceContractAfterProjectChange(workspacePath, {
-        silent: actionOptions.json === true,
-      });
-      const { syncWorkspaceProjectLenses } = await import('./project-intelligence-lens.js');
-      const projectLenses = await syncWorkspaceProjectLenses({
-        workspacePath,
-        mode: actionOptions.projectGrounding ?? 'managed',
-      });
-      const { readWorkspaceRegistrySummary } =
-        await import('./utils/workspace-registry-summary.js');
-      const registrySummary = await readWorkspaceRegistrySummary(workspacePath);
-      if (actionOptions.json) {
-        console.log(
-          JSON.stringify(
-            {
-              schemaVersion: 'rapidkit-workspace-sync-v1',
-              workspacePath,
-              registry: syncResult,
-              contractSynced: true,
-              projectLenses: {
-                synced: projectLenses.projects.length,
-                skipped: projectLenses.skipped,
+      let stage = 'registry';
+      try {
+        const registry = await syncWorkspaceProjects(workspacePath, actionOptions.json === true, {
+          strict: true,
+        });
+        stage = 'consumer-artifacts';
+        const {
+          projectLenses,
+          projectCount,
+          baselineCreated,
+          freshnessSealed,
+          reconciledAfterGrounding,
+          warnings,
+        } = await syncWorkspaceConsumerArtifacts(workspacePath, {
+          silent: true,
+          projectGrounding: actionOptions.projectGrounding,
+        });
+        stage = 'registry-summary';
+        const registrySummary = await readWorkspaceRegistrySummary(workspacePath);
+        if (!registrySummary) {
+          throw new Error('The published workspace registry summary is missing or invalid.');
+        }
+        const partial = projectLenses.skipped.length > 0 || projectLenses.blockedHosts.length > 0;
+        const exitCode = partial ? 2 : 0;
+        if (actionOptions.json) {
+          console.log(
+            JSON.stringify(
+              {
+                schemaVersion: 'rapidkit-workspace-sync-v1',
+                status: partial ? 'partial' : 'ready',
+                exitCode,
+                workspacePath,
+                registry,
+                contractSynced: true,
+                projectLenses,
+                consumerArtifacts: {
+                  projectCount,
+                  baselineCreated,
+                  freshnessSealed,
+                  reconciledAfterGrounding,
+                  warnings,
+                },
+                registrySummary,
               },
-              registrySummary,
-            },
-            null,
-            2
-          )
-        );
+              null,
+              2
+            )
+          );
+        } else {
+          console.log(
+            partial
+              ? chalk.yellow(
+                  `Workspace sync incomplete · ${projectLenses.skipped.length} project(s) skipped · ${projectLenses.blockedHosts.length} host entry artifact(s) blocked`
+                )
+              : chalk.green(`✓ Workspace synced · ${projectCount} project(s) · freshness sealed`)
+          );
+          for (const warning of warnings) console.warn(chalk.yellow(`   ${warning}`));
+        }
+        process.exitCode = exitCode;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (actionOptions.json) {
+          console.log(
+            JSON.stringify(
+              cliOperationError({
+                operation: 'workspace sync',
+                code: `workspace.sync.${stage}.failed`,
+                message,
+                context: { workspacePath, stage },
+              }),
+              null,
+              2
+            )
+          );
+        } else {
+          console.error(chalk.red(`❌ Workspace sync failed (${stage}): ${message}`));
+        }
+        process.exitCode = 1;
       }
     } else if (action === 'registry') {
       const workspacePath = requireWorkspaceRootForAction('registry');
@@ -13821,12 +13896,12 @@ export function printHelp() {
     text.replace(/\bnpx (?:rapidkit|workspai)\b/g, primaryNpxCommand);
   const line = (command: string, description: string): void => {
     const renderedCommand = cmd(command);
-    if (renderedCommand.length > 65) {
+    if (renderedCommand.length + description.length + 6 > 80) {
       console.log(chalk.cyan(`  ${renderedCommand}`));
       console.log(chalk.gray(`      ${description}`));
       return;
     }
-    console.log(chalk.cyan(`  ${renderedCommand.padEnd(67)}  `) + chalk.gray(description));
+    console.log(chalk.cyan(`  ${renderedCommand}`) + chalk.gray(`    ${description}`));
   };
   const commandFamily = (label: string, commands: readonly string[]): void => {
     console.log(chalk.white(`  ${label}`));
@@ -13857,7 +13932,7 @@ export function printHelp() {
     'npx workspai create workspace my-workspace --profile minimal --yes',
     'Start a new canonical workspace'
   );
-  line('npx workspai create project', 'Choose an official frontend or backend kit interactively');
+  line('npx workspai create project', 'Choose a category and scaffold a supported kit');
   line(
     'npx workspai create project nextjs web --yes',
     'Scaffold an official kit and register the project'
@@ -13865,12 +13940,20 @@ export function printHelp() {
   line('npx workspai adopt .', 'Link the current project without moving its source');
   line('npx workspai import <path|git-url>', 'Copy or clone software into a workspace');
   line(
+    'npx workspai workspace sync --json',
+    'From the workspace root, refresh registration and agent evidence'
+  );
+  line(
     'npx workspai workspace intelligence run --for-agent generic --strict --json',
     'Build or refresh the complete canonical evidence chain'
   );
   line(
+    'npx workspai agent context --project <root> --task "<request>" --view route',
+    'Pass the source project root to discover files and scoped checks'
+  );
+  line(
     'npx workspai agent bootstrap --for-agent <host> --strict --json',
-    'Prove agent entry before broad source discovery'
+    'Inspect project entry when there is no task yet'
   );
 
   printHelpSectionDivider('Golden Path · Understand → Impact → Act → Verify');
@@ -13927,6 +14010,8 @@ export function printHelp() {
   line('npx workspai create --help', 'Creation, adoption, import, and supported kits');
   line('npx workspai workspace --help', 'Model, graph, evidence, operations, and governance');
   line('npx workspai doctor --help', 'Project and workspace diagnosis');
+  line('npx workspai project --help', 'Inspect project binding, entry files, and checks');
+  line('npx workspai agent --help', 'Find task context, entry inspection, and host handoff');
   line('npx workspai commands --json', 'Complete machine-readable command inventory');
   line('npx workspai mirror [status|sync|verify|rotate]', 'Registry mirror management');
   line('npx workspai cache [status|clear|prune|repair]', 'Package cache management');

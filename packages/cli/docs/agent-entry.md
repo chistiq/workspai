@@ -26,10 +26,24 @@ or check. Read `./.workspai/workspace.contract.json` there for project membershi
 registered paths and declared relationships. Run workspace contract verification
 from that root when those declarations are affected.
 
-For a local task, read the selected project's entry and use its task packet.
-Join the action's `cwd` to the canonical project root and set the execution
-tool's working directory before starting the command. A project entry uses the
-`workspace:` contract locator for cross-project work.
+For a task about one member, confirm its registered root from the workspace
+contract, read its entry, and request a route before broad source discovery.
+From the workspace root, pass the verified member path to `--project`.
+
+```bash
+workspai agent context --project "<verified absolute member root>" --task "<entire request>" --view route
+```
+
+If the execution tool already starts in the registered project directory, the
+CLI can resolve its workspace and member automatically. For a task started at
+the workspace root, the CLI returns `project-selection-required` and can supply
+local member candidates with paths relative to that workspace. Workspace setup
+manifests alone do not identify a source project. If the editor opened a project
+but starts commands elsewhere, pass the verified absolute project path.
+
+Reuse a current host-delivered route. Join each action's `cwd` to the canonical
+project root and set the execution tool's working directory. A project entry
+uses the `workspace:` contract locator for cross-project work.
 
 ## Discoverable entry versus observed use
 
@@ -76,9 +90,11 @@ The input is limited to 128 KiB and the embedded route to 8 KiB.
 
 Use the host's session directory or pass an explicitly selected absolute root
 with `--project`. The CLI validates the canonical Workspai binding. From a
-workspace root, the response gives project selection guidance. From a general
-directory, an unbound event is skipped. Select a project explicitly to prepare
-its route from outside the workspace. The host must start in a directory
+workspace root, the response can include up to six live local member candidates.
+Task terms can put exact registered names first while the host confirms the
+intended project. From a general directory, an unbound event is skipped.
+Select a project explicitly to prepare its route from outside the workspace.
+The host must start in a directory
 where it discovers the configured hook, or launch the command from a trusted
 session-level integration. A project hook only helps when it actually loads.
 Prompt text is retrieved as task content. It supplies no project selection,
@@ -87,14 +103,19 @@ workspace override or shell arguments.
 ### Programmatic adapters
 
 The default `--for-agent generic` accepts `cwd`, `task`, and optional
-`sessionId`, `requestId` and `path`. Pass `path` as a verified
+`sessionId`, `requestId`, `path` and `hints`. The `hints` object has the same
+fields as `agent context --hints`. Pass `path` as a verified
 project-relative file or directory when the host already knows the affected
 package. Use the
 [agent handoff contract](../contracts/workspace-intelligence/agent-handoff.v1.json)
 to consume the result. For `prepared`, the local `projectRoot` is the execution
 anchor and each command `cwd` is relative to it. Resolve the command working
 directory once and pass it to the native execution API together with the
-declared argv. Keep the local absolute path within the runtime.
+declared argv. Keep the local absolute path within the runtime. In a workspace
+root `project-selection-required` response, each optional `candidates` entry
+provides a project name and `rootFromSessionCwd`. Resolve the selected member
+against the canonical session directory and pass it to `--project` to prepare
+its route.
 
 The receipt correlates preparation with the route hash and any available host
 identifiers. The host can record delivery and the first actual command cwd using
@@ -176,6 +197,34 @@ against it. The route emits no absolute path. Set the host working directory
 for each action from that root, including when the session opened its parent.
 Include `--path` in the first call when the relevant test or source file is
 known. Pass the original request in full to preserve its acceptance criteria.
+Keep its original language. A model or adapter that has interpreted the
+request can supply optional `--hints` as one JSON argument.
+Use a boolean for `browser`, exact declared check names for `checks`, and a
+short code identifier or query for `query`. Keep locale, viewport and other
+acceptance criteria in the original task. The CLI reports invalid hint fields
+together so the caller can correct them in one retry.
+
+```bash
+workspai agent context --project "<verified source root>" \
+  --task "<entire request in the user's language>" --view route \
+  --hints '{"query":"RequestFlow visibleServices","checks":["package-script/check:accessibility"],"browser":true}'
+```
+
+- `query` supplies up to 512 UTF-8 bytes of source terms, symbols or paths that
+  match the repository. The CLI uses them for lookup within the verified
+  project. With no hint, it searches the original task. A query may still
+  return no matches, in which case scoped source inspection is available.
+- `checks` supplies up to three declared names. An empty list skips extraction
+  of named references from the prompt while keeping normal lifecycle checks.
+- `browser` expresses observation intent. `true` records a requested check,
+  `false` omits it, and an omitted value lets the route offer relevant project
+  capabilities that the host evaluates against the original request.
+
+Hints are lookup inputs. Project membership, scope, command provenance and
+authorization still come from the selected project, its declarations and the
+host. Preserve the same hints when retrying a request and review the returned
+paths and argv before use.
+
 The route can plan checks from fresh direct source candidates when their
 manifest ownership agrees. Competing or unresolved owners produce
 `lifecycle.select`. Confirm the chosen source belongs to the reported manifest
@@ -192,10 +241,39 @@ different owner or check. Each route contains at most three actions.
   placeholder with that ID. If present, fill `<approved-workspace-root>` only
   from the previously approved workspace. `source.search` uses native tools
   in the same project when there are no usable file candidates.
+- If `graph.recovery.retry` is present and the task needs the Graph, obtain
+  authorization for the indicated workspace metadata write. Repeat the
+  original invocation from the same directory with its verified project and
+  workspace selection and append `--refresh-if-stale`. The route includes
+  this option only before an eligible attempt. Scoped live source remains
+  available when the Graph is unnecessary or the retry stays blocked.
+- When `graph.coverage` is `project-source-only`, use the cited files and
+  symbols for discovery in that project. The CLI has validated the selected
+  source and omitted cross-project relations and evidence expansion. In the
+  full view this scope appears in `graph.validation.scope`.
 - A declared preview carries its own argv, working directory and manifest.
-  Use it to reproduce or verify the requested behavior. Wait for the process
-  to report readiness, then open its reported URL with an available host tool.
+  Start it when the task needs the observed behavior. Wait for the process
+  to report readiness, then open the repository-supported URL with an available
+  host tool. A bind address and a usable browser hostname can differ. Check the
+  effective layout viewport for mobile assertions and stop the process you
+  started when the observation is complete.
   The CLI leaves host availability and execution unobserved.
+- `execution.preflight` lists executable blockers observed through filesystem
+  metadata in the CLI process. It does not import dependencies or run scripts.
+  Recheck a blocker in the actual execution environment. An absent blocker
+  does not establish that the check can run or that it passed.
+- For a manifest-backed Python test, `workspacePython` identifies an alternate
+  interpreter when the project and runtime unit have no local virtual
+  environment. Resolve the `workspace:` locator against the verified workspace
+  root. This can be an ancestor workspace or an external linked workspace,
+  including the managed default. Reuse an explicit workspace selection if
+  supplied. Otherwise use `workspai project workspace status --json` from the
+  selected project and take its `workspacePath`. Check the test dependencies in
+  that environment. Keep the original test arguments and the project-relative
+  `cwd`. Project setup and dependency installation remain project-owned.
+- `grounding.activeGoal.appliesToProject` identifies whether the active Goal
+  governs the selected project. When false, skip its artifacts and use the
+  project's own mutation policy and findings.
 - `lifecycle.test` identifies the manifest, working directory and runner
   preflight for the recommended check. `selectedBy` identifies an exact
   manifest match, a unique source-compatible runtime, or a single lifecycle
@@ -221,24 +299,26 @@ different owner or check. Each route contains at most three actions.
   When a workspace declares member packages and the source path is unknown,
   `lifecycle.select` defers selection until the affected path is known.
   Substitute the verified root and source path in its argv. Keep its
-  `--check` arguments so the planner can resolve them in the owning unit.
+  `--check` and `--observe` arguments so the planner retains the intended
+  checks and observation in the owning unit.
   Review the manifest and use `argvSequence` from the declared `cwd` when
   present. Treat a bare `command` as a display preview. `hookScripts` names
   lifecycle hooks declared by the project. Check the package manager's hook
   behavior before inferring coverage or running a hook independently.
-- A named check can take precedence over a conventional test. The route
-  recognizes literal package-runner and Make invocations in the task and common
-  named-check requests such as “run the audit:catalog check.” Review
+- A named check can take precedence over a conventional test. Supply it in
+  `hints.checks` or use an explicit command reference such as `npm run lint`,
+  inline code for `make audit`, or `package-script/audit:catalog`. Review
   `validation.requestedChecks` before using its commands. A name can be
   unresolved, ambiguous, or require a source path. Use the runner, manifest,
   and project-relative `cwd` from the returned check. The command comes from
   the repository declaration. Review that declaration and any lifecycle hooks
   before execution.
 - A `lifecycle.test` or `lifecycle.review` action can include
-  `validation.behavior` for a selected UI source file. For a browser check with
-  no identified source, a unique lifecycle owner can supply its declared
-  preview. In that case `behavior.source` names the manifest that supplies the
-  command. Use the actual host's
+  `validation.behavior`. `when: "requested"` reflects explicit browser intent.
+  `when: "relevant-to-task"` marks a capability for the host to use when the
+  user's task needs it. A unique lifecycle owner can supply its declared
+  preview even before a source path is known. In that case `behavior.source`
+  names the manifest that supplies the command. Use the actual host's
   tools to observe the behavior requested by the user. When `preview` is
   present, inspect its declaration, prerequisites, and port requirements
   before starting it. Reuse an existing preview when available. Use the local
@@ -603,6 +683,11 @@ units. The default output budget is 8,192 UTF-8 bytes; `--max-bytes` accepts
 `insufficient-budget` and exit 2 with the required size or package-selection
 guidance; no lifecycle unit is silently dropped. An unmapped `--path` returns
 `path-not-mapped` rather than guessing a runtime or command.
+
+After the last edit, report the actual exit code and structured verdict for
+each executed check. When formatting JSON, preserve the producing command's
+exit code as well as its verdict. For browser verification, record the observed
+behavior or assertion result at the requested locale and viewport.
 
 Lifecycle units retain their own runtime and, for JavaScript packages, the
 package manager selected at the package or its declared workspace owner. When a

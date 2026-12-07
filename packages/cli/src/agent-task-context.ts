@@ -8,6 +8,11 @@ import { isFilesystemReadDenied } from './utils/filesystem-read-errors.js';
 import { taskContextRetry } from './agent-task-recovery.js';
 import type { AgentTaskRecovery, AgentTaskRequest } from './agent-task-recovery.js';
 import {
+  requiresWorkspaceMemberSelection,
+  workspaceProjectCandidates,
+  type WorkspaceProjectCandidate,
+} from './agent-project-selection.js';
+import {
   buildAgentTaskRoute,
   buildRouteRefusal,
   DEFAULT_AGENT_TASK_ROUTE_MAX_BYTES,
@@ -23,7 +28,9 @@ import {
   buildProjectLifecycleContext,
   MAX_PROJECT_LIFECYCLE_CONTEXT_MAX_BYTES,
 } from './project-lifecycle-context.js';
-import { requestedProjectChecks } from './project-check-declarations.js';
+import { parseProjectCheckRequest, requestedProjectChecks } from './project-check-declarations.js';
+import { parseAgentTaskHints, type AgentTaskHints } from './agent-task-hints.js';
+import type { BrowserObservation } from './project-task-validation.js';
 import {
   buildAgentBootstrapReceipt,
   PROJECT_AGENT_ENTRY_RELATIVE_PATH,
@@ -40,6 +47,7 @@ import { resolveManagedDefaultImportWorkspacePath } from './utils/workspace-path
 import { assertJsonSchemaContract } from './utils/json-schema-contract.js';
 import {
   isAgentTaskGraphRefreshEligible,
+  projectSourceGraphAfterPeerDrift,
   readWorkspaceKnowledgeGraphSnapshot,
 } from './workspace-knowledge-graph-snapshot.js';
 import type { WorkspaceKnowledgeGraphSnapshotResult } from './workspace-knowledge-graph-snapshot.js';
@@ -158,10 +166,15 @@ export type AgentTaskContextSelectionRequired = {
   schemaVersion: typeof AGENT_TASK_CONTEXT_SCHEMA_VERSION;
   status: 'project-selection-required';
   selection: {
-    reason: 'unverified-working-directory' | 'path-not-found' | 'nested-project-boundary';
+    reason:
+      | 'workspace-root'
+      | 'unverified-working-directory'
+      | 'path-not-found'
+      | 'nested-project-boundary';
     source: 'explicit-project' | 'working-directory';
     path?: string;
   };
+  candidates?: WorkspaceProjectCandidate[];
   message: string;
   nextActions: string[];
   recovery: AgentTaskRecovery[];
@@ -382,6 +395,7 @@ type AgentTaskContextInput = {
   projectPath: string;
   projectSelected?: boolean;
   task: string;
+  hints?: AgentTaskHints;
   forAgent?: string;
   path?: string;
   /** Explicit workspace root supplied by the user; membership is validated and no link is written. */
@@ -434,7 +448,16 @@ export async function buildAgentTaskContext(
       'Supply either --workspace with an absolute canonical root or --workspace-default, not both.'
     );
   }
+  const hints = parseAgentTaskHints(input.hints);
   const view = input.view ?? 'full';
+  const observation: BrowserObservation | undefined =
+    hints?.browser === undefined
+      ? view === 'route'
+        ? 'if-relevant'
+        : undefined
+      : hints.browser
+        ? 'requested'
+        : 'off';
   const limit = input.limit ?? (view === 'route' ? 4 : 8);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 12) {
     throw new Error(
@@ -446,6 +469,7 @@ export async function buildAgentTaskContext(
     input.projectSelected === false ? 'working-directory' : 'explicit-project';
   const request: AgentTaskRequest = {
     task,
+    ...(hints ? { retainHints: true } : {}),
     forAgent: input.forAgent ?? 'generic',
     project: '.',
     ...(input.path === undefined ? {} : { path: input.path }),
@@ -460,7 +484,8 @@ export async function buildAgentTaskContext(
   const selectionRequired = (
     reason: AgentTaskContextSelectionRequired['selection']['reason'],
     message: string,
-    recovery: AgentTaskRecovery[]
+    recovery: AgentTaskRecovery[],
+    candidates?: WorkspaceProjectCandidate[]
   ): AgentTaskContextSelectionRequired | AgentTaskRouteResult => {
     if (view === 'route') {
       return buildRouteRefusal({
@@ -473,11 +498,12 @@ export async function buildAgentTaskContext(
                   kind: 'select-project',
                   requiredOption: '--project',
                   message:
-                    'Confirm the nested project is the user target. Rerun with its verified root and a path relative to that root, preserving the approved workspace choice.',
+                    'Confirm the nested project is the user target. Use its verified root and a project-relative source path when known. Preserve an approved workspace choice for a registered target. Use scoped native tools for an unregistered nested repository.',
                 },
               ]
             : recovery,
         maxBytes,
+        candidates,
       });
     }
     const failure: AgentTaskContextSelectionRequired = {
@@ -491,6 +517,7 @@ export async function buildAgentTaskContext(
       message,
       nextActions: recovery.map((action) => action.message),
       recovery,
+      ...(candidates?.length ? { candidates } : {}),
     };
     assertJsonSchemaContract(
       failure,
@@ -505,6 +532,7 @@ export async function buildAgentTaskContext(
   let validatedRouteGraph: WorkspaceKnowledgeGraph | undefined;
   let graphSnapshotMiss:
     Extract<WorkspaceKnowledgeGraphSnapshotResult, { status: 'miss' }> | undefined;
+  let canRetryScopedGraphRefresh = false;
   let projectName = path.basename(selectedProjectPath);
   let projectRelativePathForContext = '.';
   let workspaceName: string | null = null;
@@ -538,6 +566,21 @@ export async function buildAgentTaskContext(
   ) {
     throw new Error('The selected project binding changed before preparing task context.');
   }
+  if (requiresWorkspaceMemberSelection(selectedProjectPath, resolution)) {
+    return selectionRequired(
+      'workspace-root',
+      'The selected directory is a workspace root. Choose a registered member for a project task.',
+      [
+        {
+          kind: 'select-project',
+          requiredOption: '--project',
+          message:
+            'Match the user target to a registered member. Resolve its path from the selected workspace root and pass it with --project. For workspace-level work, use the workspace entry and commands.',
+        },
+      ],
+      await workspaceProjectCandidates(selectedProjectPath, task)
+    );
+  }
   const workspaceResolution = describeWorkspaceResolution(
     resolution,
     resolutionError,
@@ -545,6 +588,28 @@ export async function buildAgentTaskContext(
   );
   if (workspaceResolution.status === 'blocked') binding = 'resolution-blocked';
   const projectPath = resolution?.projectPath ?? selectedProjectPath;
+  const relativeRequestPath = path
+    .relative(projectPath, selectedProjectPath)
+    .split(path.sep)
+    .join('/');
+  if (
+    resolution?.projectPath &&
+    relativeRequestPath &&
+    !scopedProjectPath(projectPath, relativeRequestPath)
+  ) {
+    return selectionRequired(
+      'nested-project-boundary',
+      'The selected directory crosses another project boundary. Parent project context was withheld.',
+      [
+        {
+          kind: 'select-project',
+          requiredOption: '--project',
+          message:
+            'Confirm the target and use its verified source root. Select the parent only when it is the requested project.',
+        },
+      ]
+    );
+  }
   const projectRelativePath = pathInsideProject(projectPath, input.path);
   request.project =
     path.relative(selectedProjectPath, projectPath).split(path.sep).join('/') || '.';
@@ -683,7 +748,10 @@ export async function buildAgentTaskContext(
         });
       const readSnapshot = () =>
         validatedSnapshot ??
-        readWorkspaceKnowledgeGraphSnapshot(boundWorkspacePath, { includeInputDiagnostics: true });
+        readWorkspaceKnowledgeGraphSnapshot(boundWorkspacePath, {
+          includeInputDiagnostics: true,
+          includeRefreshBase: true,
+        });
       let receipt = await readReceipt();
       let snapshot = await readSnapshot();
       const refreshEligible =
@@ -742,22 +810,44 @@ export async function buildAgentTaskContext(
         projectTask: true,
         completedReads: completedReads.flatMap((entry) => [entry, `${entry} --view agent`]),
       });
+      const localGraph =
+        snapshot.status === 'miss' &&
+        !receipt.checks.some(
+          ({ id, status }) => id === 'canonical-project-membership' && status !== 'passed'
+        )
+          ? projectSourceGraphAfterPeerDrift(
+              snapshot,
+              projectName,
+              boundProjectPath,
+              boundWorkspacePath
+            )
+          : undefined;
       if (snapshot.status === 'hit') {
         if (view === 'route') validatedRouteGraph = snapshot.graph;
         graph = buildWorkspaceGraphSearchView(snapshot.graph, {
-          query: task,
+          query: hints?.query ?? task,
           projectId: receipt.project.name,
           limit,
           maxBytes: MAX_GRAPH_SEARCH_BYTES,
           liveInputsValidated: true,
           matchFileSymbols: view === 'route',
         });
+      } else if (localGraph) {
+        graph = buildWorkspaceGraphSearchView(localGraph, {
+          query: hints?.query ?? task,
+          projectId: projectName,
+          limit,
+          maxBytes: MAX_GRAPH_SEARCH_BYTES,
+          liveInputsValidated: true,
+          projectSourceOnly: true,
+          matchFileSymbols: true,
+        });
       } else {
         graphSnapshotMiss = snapshot;
-        const scopedRetry =
-          refreshEligible && !input.refreshIfStale
-            ? 'If Graph is required and metadata writes are authorized, retry the same task once with --refresh-if-stale.'
-            : undefined;
+        canRetryScopedGraphRefresh = refreshEligible && !input.refreshIfStale;
+        const scopedRetry = canRetryScopedGraphRefresh
+          ? 'If Graph is required and metadata writes are authorized, retry the same task once with --refresh-if-stale.'
+          : undefined;
         const nativeFallback = 'Continue with targeted native source and test search.';
         graph =
           snapshot.reason === 'permission-denied'
@@ -819,24 +909,17 @@ export async function buildAgentTaskContext(
     );
   }
 
-  const observeInBrowser =
-    view === 'route' &&
-    (/\b(?:verify|test|check|validate|confirm|reproduce|open)\b[^.!?\n]{0,96}\b(?:browser|playwright|viewport|mobile width)\b/iu.test(
-      task
-    ) ||
-      /\b(?:browser|playwright)\s+(?:check|test|verification)\b/iu.test(task) ||
-      /(?:\u062a\u0633\u062a|\u0628\u0631\u0631\u0633\u06cc|\u0686\u06a9|\u0627\u062e\u062a\u0628\u0631|\u062a\u062d\u0642\u0642)[^.!?\n]{0,96}(?:\u0645\u0631\u0648\u0631\u06af\u0631|\u0645\u062a\u0635\u0641\u062d)/u.test(
-        task
-      ));
-  const requestedChecks = requestedProjectChecks(task);
+  const requestedChecks =
+    hints?.checks?.map(parseProjectCheckRequest) ?? requestedProjectChecks(task);
   const readLifecycle = (sourcePath?: string): AgentTaskContext['lifecycle'] => {
     try {
       return buildProjectLifecycleContext(projectPath, {
         path: sourcePath,
         includeWorkspaceMembers: view === 'route',
         requireExistingPath: view === 'route' && sourcePath !== undefined,
-        observeInBrowser,
+        observation,
         requestedChecks,
+        workspaceBinding: resolution,
         maxBytes: MAX_PROJECT_LIFECYCLE_CONTEXT_MAX_BYTES,
       });
     } catch {
@@ -889,10 +972,12 @@ export async function buildAgentTaskContext(
       selection,
       validatedGraph: validatedRouteGraph,
       snapshotMiss: graphSnapshotMiss,
+      canRetryScopedGraphRefresh,
       grounding,
       graph,
       readLifecycle,
       requestedChecks,
+      browserRequested: hints?.browser,
       maxBytes,
     });
   }

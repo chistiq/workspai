@@ -13,6 +13,7 @@ import {
   BUILTIN_OPERATIONAL_SKILL_IDS,
   WORKSPAI_COPILOT_DIAGNOSE_PROMPT_PATH,
   WORKSPAI_COPILOT_RELEASE_READINESS_PROMPT_PATH,
+  WORKSPAI_SKILLS_DIR,
   OPERATIONAL_SKILL_PROMPT_STEM,
   WORKSPACE_SKILLS_INDEX_PATH,
   isBuiltinOperationalSkillId,
@@ -785,6 +786,7 @@ export async function writeWorkspaceOperationalSkills(input: {
   generatedAt: string;
   write: boolean;
   decisions?: WorkspaceOperationalSkillDecision[];
+  checkpointRemoval?: (relativePath: string) => Promise<void>;
 }): Promise<WriteWorkspaceOperationalSkillsResult> {
   const workspacePath = path.resolve(input.workspacePath);
   const writtenPaths: string[] = [];
@@ -807,7 +809,7 @@ export async function writeWorkspaceOperationalSkills(input: {
   const removedSkillIds: string[] = [];
 
   if (input.write) {
-    const skillsDirectory = path.join(workspacePath, '.workspai', 'skills');
+    const skillsDirectory = path.join(workspacePath, WORKSPAI_SKILLS_DIR);
     if (await fsExtra.pathExists(skillsDirectory)) {
       for (const entry of await fsExtra.readdir(skillsDirectory, { withFileTypes: true })) {
         if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
@@ -816,6 +818,7 @@ export async function writeWorkspaceOperationalSkills(input: {
         const stalePath = path.join(skillsDirectory, entry.name);
         const markdown = await fsExtra.readFile(stalePath, 'utf8');
         if (!markdown.includes(WORKSPAI_GENERATED_OPERATIONAL_SKILL_MARKER)) continue;
+        await input.checkpointRemoval?.(path.posix.join(WORKSPAI_SKILLS_DIR, entry.name));
         await fsExtra.remove(stalePath);
         removedSkillIds.push(skillId);
       }
