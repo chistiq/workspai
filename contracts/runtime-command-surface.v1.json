@@ -93,7 +93,30 @@
     ],
     [
       "agent",
+      "gate"
+    ],
+    [
+      "agent",
       "handoff"
+    ],
+    [
+      "agent",
+      "enforcement"
+    ],
+    [
+      "agent",
+      "enforcement",
+      "install"
+    ],
+    [
+      "agent",
+      "enforcement",
+      "status"
+    ],
+    [
+      "agent",
+      "enforcement",
+      "uninstall"
     ],
     [
       "agent",
@@ -343,18 +366,17 @@
     },
     {
       "invocation": "agent context",
-      "summary": "Prepare one byte-bounded packet for a user task. The default is read-only. Use --view route for scoped next actions. When stale inputs are isolated to the selected project, --refresh-if-stale permits publishing the canonical workspace Model, Graph, and their project references.",
+      "summary": "Prepare one byte-bounded packet from a task passed as one argument or strict UTF-8 stdin. The default is read-only. Use --view route for scoped next actions. When stale inputs are isolated to the selected project, --refresh-if-stale permits publishing the canonical workspace Model, Graph, and their project references.",
       "canonicalArgv": [
         "agent",
         "context",
-        "--task",
-        "<request>"
+        "--task-stdin"
       ],
       "output": {
         "defaultFormat": "human-or-json",
         "modes": [
           {
-            "selector": "--task <request> [--project <path>] [--path <relative-path>] [--workspace <path> | --workspace-default] [--refresh-if-stale] [--view full|route]",
+            "selector": "(--task <request> | --task-stdin) [--project <path>] [--path <relative-path>] [--workspace <path> | --workspace-default] [--refresh-if-stale] [--view full|route]",
             "format": "json",
             "mediaType": "application/json"
           }
@@ -363,8 +385,61 @@
       "exitSemantics": {
         "default": "Ready, partial and actionable project-selection or budget refusals return 0.",
         "strict": "Project-selection and budget refusals return 2.",
-        "failure": "Invalid task, path, bounds or contract input returns 2."
+        "failure": "Missing or conflicting task inputs, invalid UTF-8, oversized task, path, bounds or contract input returns 2."
       }
+    },
+    {
+      "invocation": "agent enforcement",
+      "summary": "Manage opt-in Codex, Claude Code and Gemini CLI prompt-routing and pre-tool gates for a canonical adopted project.",
+      "canonicalArgv": [
+        "agent",
+        "enforcement",
+        "status",
+        "--project",
+        "<canonical-project-root>"
+      ],
+      "output": {
+        "defaultFormat": "human-or-json",
+        "modes": [
+          {
+            "selector": "install|status|uninstall [--project <canonical-project-root>] [--for-agent <host|all>] [--json]",
+            "format": "json",
+            "mediaType": "application/json"
+          }
+        ]
+      },
+      "exitSemantics": {
+        "default": "Installed configuration is reported separately from host activation, which remains not-observed.",
+        "strict": "No strict mode.",
+        "failure": "Unadopted roots, unsafe host config paths, malformed host JSON or unsupported hosts return 2."
+      }
+    },
+    {
+      "invocation": "agent enforcement install",
+      "summary": "Merge Workspai prompt-routing and pre-tool gate hooks into supported Codex, Claude Code and Gemini CLI configurations without replacing unrelated settings.",
+      "canonicalArgv": [
+        "agent",
+        "enforcement",
+        "install"
+      ]
+    },
+    {
+      "invocation": "agent enforcement status",
+      "summary": "Inspect Workspai hook configuration while reporting host loading and trust as not observed.",
+      "canonicalArgv": [
+        "agent",
+        "enforcement",
+        "status"
+      ]
+    },
+    {
+      "invocation": "agent enforcement uninstall",
+      "summary": "Remove only Workspai-owned native hook entries and preserve unrelated host configuration.",
+      "canonicalArgv": [
+        "agent",
+        "enforcement",
+        "uninstall"
+      ]
     },
     {
       "invocation": "agent framework",
@@ -409,6 +484,31 @@
         "framework",
         "plan"
       ]
+    },
+    {
+      "invocation": "agent gate",
+      "summary": "Evaluate a Codex, Claude Code or Gemini CLI pre-tool event against the current short-lived session route and return its native response.",
+      "canonicalArgv": [
+        "agent",
+        "gate",
+        "--for-agent",
+        "<host>"
+      ],
+      "output": {
+        "defaultFormat": "native-json",
+        "modes": [
+          {
+            "selector": "--for-agent codex|claude|gemini",
+            "format": "json",
+            "mediaType": "application/json"
+          }
+        ]
+      },
+      "exitSemantics": {
+        "default": "Emit a native pre-tool deny decision when the short-lived canonical route is missing; prompt and tool arguments are not persisted.",
+        "strict": "No strict mode. Invalid event data is returned as a native deny decision.",
+        "failure": "Missing or unsupported host identifiers fail."
+      }
     },
     {
       "invocation": "agent handoff",
@@ -3232,6 +3332,14 @@
           "description": "Do not require test validation for the selected verified goal."
         },
         {
+          "flag": "--criteria",
+          "description": "Read explicit acceptance criteria for a task goal."
+        },
+        {
+          "flag": "--criterion",
+          "description": "Run one task criterion and check the remaining saved receipts for freshness."
+        },
+        {
           "flag": "--no-run",
           "description": "Read current goal evidence without executing verification commands."
         },
@@ -3250,6 +3358,7 @@
         "workspai workspace goal plan release-readiness --json",
         "workspai workspace goal plan dependency-security --scope project:api --json",
         "workspai workspace goal plan test-coverage --scope project:web --runtime node --target 75 --json",
+        "workspai workspace goal plan task --scope project:web --criteria goal-criteria.json --json",
         "workspai workspace goal verify <goal-id> --json"
       ]
     },

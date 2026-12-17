@@ -5,6 +5,47 @@
 > `rapidkit` commands and `.rapidkit` paths. Use the [CLI README](./README.md) and
 > [Command Reference](./docs/commands-reference.md) for current usage.
 
+## Planned Release: v0.85.0 (publication pending)
+
+Prepared December 17, 2026. **Publication status: pending.**
+
+Workspai CLI 0.85.0 strengthens project-scoped agent entry and adds verifiable
+task acceptance to workspace goals. Supported native hooks can prepare a task
+route before tools run; criteria bind requested outcomes to checks declared by
+the selected project. Host activation and model compliance remain explicitly
+unverified unless the host can report them.
+
+### Agent entry and task transport
+
+- Install, inspect, or remove project-level prompt-routing and pre-tool hooks
+  for Codex, Claude Code, and Gemini CLI. The gate denies covered tool calls
+  without a current session route; its receipt still reports host loading and
+  trust as `not-observed`.
+- Pass multilingual task text through bounded UTF-8 stdin, avoiding shell
+  interpolation and rejecting invalid encodings or requests over 4 KiB.
+- Copilot route injection remains available for a compatible transformed-prompt
+  event; the CLI does not claim an installed Copilot pre-tool gate.
+
+- Plan a task goal from a bounded UTF-8 criteria file with 1–16 uniquely
+  identified requirements, written in the task's original language.
+- Bind each requirement to a named check already declared by its registered
+  project. Criteria files cannot inject commands or arguments.
+- Run all criteria or one selected criterion; reuse a check when multiple
+  criteria reference it, and re-evaluate saved receipts for freshness.
+- Record project/check ownership, working directory, timing, exit status, and
+  source fingerprints. A check that changes eligible source during its run is
+  blocked; prose-only observations remain unverified.
+- Resolve Python check interpreters from project, package, active-project, or
+  registered workspace environments while preserving the project's working
+  directory.
+- Detect Python frameworks from parsed dependency declarations rather than raw
+  manifest text, so comments and explanatory prose cannot misclassify a
+  polyglot project.
+
+See the [task acceptance guide](./docs/workspace-intelligence-runner.md#verify-task-acceptance-one-criterion-at-a-time)
+and [versioned v0.85.0 notes](https://github.com/chistiq/workspai/blob/main/packages/cli/releases/RELEASE_NOTES_v0.85.0.md)
+for the contract, security boundaries, and verification behavior.
+
 ## v0.84.0 (December 7, 2026)
 
 **Publication status: Published December 7, 2026.**

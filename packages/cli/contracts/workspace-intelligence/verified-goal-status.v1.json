@@ -14,13 +14,34 @@
     "state": { "enum": ["planned", "active", "blocked", "verified", "failed", "cancelled"] },
     "attempt": { "type": "integer", "minimum": 0 },
     "progress": { "$ref": "#/$defs/measurement" },
-    "checks": { "type": "array", "items": { "type": "object", "required": ["id", "label", "status", "expected", "actual", "message"], "properties": { "id": { "type": "string", "minLength": 1 }, "label": { "type": "string", "minLength": 1 }, "status": { "enum": ["passed", "failed", "blocked", "missing", "skipped"] }, "expected": { "type": "string", "minLength": 1 }, "actual": { "type": "string", "minLength": 1 }, "evidencePath": { "type": "string", "minLength": 1 }, "message": { "type": "string", "minLength": 1 } }, "additionalProperties": false } },
+    "checks": { "type": "array", "items": { "type": "object", "required": ["id", "label", "status", "expected", "actual", "message"], "properties": { "id": { "type": "string", "minLength": 1 }, "label": { "type": "string", "minLength": 1 }, "status": { "enum": ["passed", "failed", "blocked", "missing", "skipped"] }, "expected": { "type": "string", "minLength": 1 }, "actual": { "type": "string", "minLength": 1 }, "evidencePath": { "type": "string", "minLength": 1 }, "receipt": { "$ref": "#/$defs/taskCheckReceipt" }, "message": { "type": "string", "minLength": 1 } }, "additionalProperties": false } },
     "blockingReasons": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "evidencePaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
     "nextActions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "artifactPath": { "type": "string", "minLength": 1 }
   },
   "$defs": {
+    "taskCheckReceipt": {
+      "type": "object",
+      "required": ["kind", "project", "name", "manifest", "cwd", "inputs", "startedAt", "finishedAt", "exitCode", "sourceBefore", "sourceAfter"],
+      "properties": {
+        "kind": { "const": "project-check" },
+        "project": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "manifest": { "type": "string", "minLength": 1 },
+        "cwd": { "type": "string", "minLength": 1 },
+        "inputs": { "type": "array", "maxItems": 4, "items": { "type": "string", "minLength": 1 } },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "finishedAt": { "type": "string", "format": "date-time" },
+        "exitCode": { "type": ["integer", "null"] },
+        "sourceBefore": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "sourceAfter": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+        "pythonInterpreterSource": {
+          "enum": ["project-venv", "unit-venv", "active-project-venv", "workspace-venv", "configured", "declared"]
+        }
+      },
+      "additionalProperties": false
+    },
     "measurement": { "type": "object", "required": ["measuredAt", "value", "target", "unit", "status", "evidencePaths", "message"], "properties": { "measuredAt": { "type": "string", "format": "date-time" }, "value": { "type": ["number", "null"] }, "target": { "type": ["number", "null"] }, "unit": { "enum": ["percent", "blocking-vulnerabilities", "gates", "unknown"] }, "status": { "enum": ["satisfied", "unsatisfied", "unavailable"] }, "evidencePaths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }, "message": { "type": "string", "minLength": 1 } }, "additionalProperties": false }
   },
   "additionalProperties": false

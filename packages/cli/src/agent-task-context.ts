@@ -6,6 +6,7 @@ import { findContainingGitRoot } from './utils/git-worktree.js';
 import { normalizeRegistryPath } from './utils/registry-path.js';
 import { isFilesystemReadDenied } from './utils/filesystem-read-errors.js';
 import { taskContextRetry } from './agent-task-recovery.js';
+import { MAX_AGENT_TASK_BYTES } from './agent-task-input.js';
 import type { AgentTaskRecovery, AgentTaskRequest } from './agent-task-recovery.js';
 import {
   requiresWorkspaceMemberSelection,
@@ -72,7 +73,6 @@ import { scopedProjectPath } from './utils/scoped-project-path.js';
 export const AGENT_TASK_CONTEXT_SCHEMA_VERSION = 'workspai.agent-task-context.v1' as const;
 export const DEFAULT_AGENT_TASK_CONTEXT_MAX_BYTES = 32 * 1024;
 export const MAX_AGENT_TASK_CONTEXT_MAX_BYTES = 128 * 1024;
-const MAX_TASK_BYTES = 4 * 1024;
 
 type ContextUnavailable = {
   status: 'unavailable';
@@ -431,8 +431,8 @@ export async function buildAgentTaskContext(
   }
   const task = input.task.trim();
   if (!task) throw new Error('--task must contain a non-empty request.');
-  if (Buffer.byteLength(task, 'utf8') > MAX_TASK_BYTES) {
-    throw new Error(`--task must not exceed ${MAX_TASK_BYTES} UTF-8 bytes.`);
+  if (Buffer.byteLength(task, 'utf8') > MAX_AGENT_TASK_BYTES) {
+    throw new Error(`--task must not exceed ${MAX_AGENT_TASK_BYTES} UTF-8 bytes.`);
   }
   if (task.includes('\u0000')) throw new Error('--task must not contain NUL characters.');
   if (

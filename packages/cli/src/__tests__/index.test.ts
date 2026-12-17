@@ -17,6 +17,7 @@ import { buildCleanGitEnv } from '../utils/git-worktree';
 interface CliExecOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  input?: string | Buffer;
   reject?: boolean;
 }
 
@@ -36,12 +37,17 @@ async function execa(
   const stderrPath = path.join(captureDir, 'stderr.log');
   const stdoutFd = fs.openSync(stdoutPath, 'w');
   const stderrFd = fs.openSync(stderrPath, 'w');
+  let stdinFd: number | undefined;
 
   try {
+    const stdinPath = options.input === undefined ? undefined : path.join(captureDir, 'stdin.txt');
+    if (stdinPath) await fs.writeFile(stdinPath, options.input);
+    stdinFd = stdinPath ? fs.openSync(stdinPath, 'r') : undefined;
+
     const child = spawnSync(command, args, {
       cwd: options.cwd,
       env: buildCleanGitEnv(options.env ?? process.env),
-      stdio: ['ignore', stdoutFd, stderrFd],
+      stdio: [stdinFd ?? 'ignore', stdoutFd, stderrFd],
       windowsHide: true,
     });
 
@@ -65,6 +71,7 @@ async function execa(
 
     return result;
   } finally {
+    if (stdinFd !== undefined) fs.closeSync(stdinFd);
     fs.closeSync(stdoutFd);
     fs.closeSync(stderrFd);
     await fs.remove(captureDir);
@@ -90,6 +97,55 @@ describe('CLI Entry Point', () => {
 
   afterEach(async () => {
     await removeTestDirectory(TEST_DIR);
+  });
+
+  describe('agent context task input', () => {
+    it('accepts a complete request on stdin without shell interpolation', async () => {
+      await fs.writeJson(path.join(TEST_DIR, 'package.json'), {
+        name: 'task-input-fixture',
+        scripts: { test: 'node -e "process.exit(0)"' },
+      });
+      const marker = path.join(TEST_DIR, 'shell-interpolation-marker');
+      const task = `Treat \`touch ${marker}\` and "$(touch ${marker})" as literal request text.`;
+      const result = await execa(
+        'node',
+        [
+          CLI_PATH,
+          'agent',
+          'context',
+          '--project',
+          TEST_DIR,
+          '--task-stdin',
+          '--for-agent',
+          'generic',
+          '--view',
+          'route',
+        ],
+        { cwd: TEST_DIR, input: task, reject: false }
+      );
+
+      expect(result.exitCode, result.stderr || result.stdout).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        schemaVersion: 'workspai.agent-task-route.v1',
+      });
+      expect(await fs.pathExists(marker)).toBe(false);
+    });
+
+    it('requires exactly one task input mode', async () => {
+      const result = await execa(
+        'node',
+        [CLI_PATH, 'agent', 'context', '--task', 'literal', '--task-stdin'],
+        { cwd: TEST_DIR, input: 'also literal', reject: false }
+      );
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: {
+          code: 'agent.task-context.invalid-input',
+          message: 'Supply exactly one of --task <request> or --task-stdin.',
+        },
+      });
+    });
   });
 
   describe('Version and Help', () => {
@@ -150,9 +206,7 @@ describe('CLI Entry Point', () => {
       expect(stdout).toContain('workspai adopt .');
       expect(stdout).toContain('workspai agent bootstrap --for-agent <host> --strict --json');
       expect(stdout).toContain('workspai workspace sync --json');
-      expect(stdout).toContain(
-        'workspai agent context --project <root> --task "<request>" --view route'
-      );
+      expect(stdout).toContain('workspai agent context --project <root> --task-stdin --view route');
       expect(stdout).toContain('workspai workspace intelligence run');
       expect(stdout).toContain('workspai goal "<outcome>"');
       expect(stdout).toContain('workspai workspace graph search "<question>"');

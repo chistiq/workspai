@@ -31,8 +31,12 @@ contract, read its entry, and request a route before broad source discovery.
 From the workspace root, pass the verified member path to `--project`.
 
 ```bash
-workspai agent context --project "<verified absolute member root>" --task "<entire request>" --view route
+cat request.txt | workspai agent context --project "<verified absolute member root>" --task-stdin --view route
 ```
+
+When invoking from an agent, use the host's stdin channel for the original
+request. `--task <request>` is available only when the caller can pass it as one
+structured argument. Never interpolate arbitrary prompt text into shell syntax.
 
 If the execution tool already starts in the registered project directory, the
 CLI can resolve its workspace and member automatically. For a task started at
@@ -102,6 +106,11 @@ workspace override or shell arguments.
 
 ### Programmatic adapters
 
+`--for-agent` accepts `generic`, `codex`, `claude`, `gemini`, `qwen`, `kimi`,
+`grok`, `copilot`, `cursor`, `windsurf`, and `amazon-q`; `orca` is an alias for
+`grok`. This selects the output adapter. It does not show that the host is
+installed, active, or has loaded the generated entry files.
+
 The default `--for-agent generic` accepts `cwd`, `task`, and optional
 `sessionId`, `requestId`, `path` and `hints`. The `hints` object has the same
 fields as `agent context --hints`. Pass `path` as a verified
@@ -125,21 +134,38 @@ same route while the task, project and evidence stay current.
 
 ### Native command hooks
 
-These are opt-in integrations. Register the command through the host's trusted
-hook mechanism and ensure it resolves the installed Workspai binary. Use the
-configured executable path where the host launches hooks with a separate PATH.
-The CLI prepares the route read-only. Hook installation and trust remain
-explicit host actions.
+These are opt-in integrations. For a managed installation, run
+`workspai agent enforcement install --project "<canonical project root>"`
+after adoption. The installer merges Workspai-owned entries into the native
+configuration files and preserves other hooks and settings. It uses the
+`workspai` executable available to the host process, so ensure the CLI is
+installed and on the host's PATH. Start a new host session after installation.
+This installer currently targets one canonical adopted project; it does not
+install or enforce a multi-project workspace-root hook.
+Use `workspai agent enforcement status --project "<canonical project root>"`
+to inspect configured entries; host activation and trust cannot be inferred by
+the CLI. Use `uninstall` to remove only Workspai-owned entries.
 
-| Host        | Event                   | Command                                      | Response                                                                                |
-| ----------- | ----------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Codex       | `UserPromptSubmit`      | `workspai agent handoff --for-agent codex`   | `hookSpecificOutput.additionalContext`                                                  |
-| Claude Code | `UserPromptSubmit`      | `workspai agent handoff --for-agent claude`  | `hookSpecificOutput.additionalContext`                                                  |
-| Gemini CLI  | `BeforeAgent`           | `workspai agent handoff --for-agent gemini`  | `hookSpecificOutput.additionalContext`                                                  |
-| Copilot     | `userPromptTransformed` | `workspai agent handoff --for-agent copilot` | `modifiedTransformedPrompt` with the original transformed content followed by the route |
+| Host        | Prompt route event      | Pre-tool event | Gate response |
+| ----------- | ----------------------- | -------------- | ------------- |
+| Codex       | `UserPromptSubmit`      | `PreToolUse`   | Native `hookSpecificOutput.permissionDecision` |
+| Claude Code | `UserPromptSubmit`      | `PreToolUse`   | Native `hookSpecificOutput.permissionDecision` |
+| Gemini CLI  | `BeforeAgent`           | `BeforeTool`   | `decision: allow / deny` |
+| Copilot CLI | `userPromptTransformed` | Not installed by the CLI | Route injection only; invoke the handoff from a Copilot CLI hook that consumes transformed-prompt output |
 
-For example, a Codex project can declare this entry in its trusted
-`.codex/hooks.json`. Add it to the existing hook configuration if present.
+Each gated host receives its own documented payload and output shape. Copilot
+handoff is route injection only: Copilot CLI and VS Code differ in event and
+output support, so the CLI deliberately does not install a shared Copilot
+pre-tool gate. For gated hosts, the prompt route event invalidates the previous
+session gate, prepares the new route, and stores only a short-lived local
+receipt. The pre-tool gate allows calls only when that receipt still matches
+the canonical project and workspace. It does not restrict paths or inspect
+shell/MCP semantics after routing.
+
+For handoff-only integrations, a Codex project can declare this entry in its
+trusted `.codex/hooks.json`. This example does not install the pre-tool gate;
+use the installer above for both events. Add manual entries to an existing hook
+configuration without replacing user-authored settings.
 
 ```json
 {
@@ -159,11 +185,12 @@ For example, a Codex project can declare this entry in its trusted
 }
 ```
 
-In Copilot, use the transformed-prompt event on a host version that consumes
-its output. A command hook on `userPromptSubmitted` delivers no Workspai
-packet. A mismatched event, missing binding or unusable input returns an empty
-native response, except that an identified workspace root can receive project
-selection guidance. Existing instruction files provide the manual route.
+The Copilot handoff adapter uses the transformed-prompt event because a command
+hook on `userPromptSubmitted` does not deliver modified prompt content. This
+handoff is route injection only; the CLI does not install it or a Copilot
+pre-tool gate. A mismatched event returns an empty native response. For a
+recognized event that cannot prepare a route, the hook returns a short failure
+notice without echoing the prompt or local paths.
 Consult the native event references for configuration and trust.
 [Codex](https://learn.chatgpt.com/docs/hooks#userpromptsubmit)
 · [Claude Code](https://code.claude.com/docs/en/hooks#userpromptsubmit)
@@ -173,20 +200,22 @@ Consult the native event references for configuration and trust.
 ## Prepare context for a task
 
 For an existing Workspai project, ask for one bounded packet tied to the
-current request:
+current request. The shell example reads the request from a UTF-8 file:
 
 ```bash
 npx workspai agent context \
   --project "<verified source root>" \
-  --task "Find why the retry policy fails for empty input and fix it" \
+  --task-stdin \
   --path src/retry.py \
-  --view route
+  --view route < request.txt
 ```
 
 ### Follow the task route
 
-Generated agent instructions ask for the route on the first call for a concrete
-task. `--view route` emits the [`workspai.agent-task-route.v1` contract](../contracts/workspace-intelligence/agent-task-route.v1.json).
+Generated agent instructions ask for the route before source discovery on the
+first call for a concrete task. This is guidance unless the host enforces it
+with lifecycle hooks or a controlled tool policy; see
+[Agent entry enforcement](./agent-entry-enforcement.md). `--view route` emits the [`workspai.agent-task-route.v1` contract](../contracts/workspace-intelligence/agent-task-route.v1.json).
 The default full view and `--view full` retain the `agent-task-context.v1`
 packet. Older CLIs that explicitly reject `--view` can retry once without it.
 
@@ -206,8 +235,9 @@ together so the caller can correct them in one retry.
 
 ```bash
 workspai agent context --project "<verified source root>" \
-  --task "<entire request in the user's language>" --view route \
-  --hints '{"query":"RequestFlow visibleServices","checks":["package-script/check:accessibility"],"browser":true}'
+  --task-stdin --view route \
+  --hints '{"query":"RequestFlow visibleServices","checks":["package-script/check:accessibility"],"browser":true}' \
+  < request.txt
 ```
 
 - `query` supplies up to 512 UTF-8 bytes of source terms, symbols or paths that

@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.85.0] - Unreleased
+
+### Added
+
+- Add opt-in native prompt-routing and pre-tool gates for Codex, Claude Code,
+  and Gemini CLI. Report hook configuration separately from host activation and
+  model compliance; those remain unobserved without host evidence.
+- Add bounded UTF-8 stdin transport for agent task context so multilingual
+  prompts do not need to be interpolated into shell arguments.
+- Add task acceptance goals with 1–16 explicit, language-independent
+  requirements. Resolve verification only through declared project checks;
+  criteria cannot provide arbitrary commands or arguments.
+- Record per-criterion check receipts with project/check ownership, execution
+  result, and scoped source fingerprints. Reuse evidence only while the
+  criterion, check declaration, and verified source inputs remain current.
+- Support one-criterion verification and re-evaluate the freshness of the
+  remaining receipts. Keep prose-only observations unverified until an
+  automated project check supplies evidence.
+
+### Security
+
+- Bound criteria input size and count, validate UTF-8 JSON and stable criterion
+  IDs, and constrain criteria files and referenced project paths to their
+  selected workspace and project scopes.
+- Fail closed in the covered native pre-tool gate when no current canonical
+  session route is available; preserve the host's unrelated hook configuration.
+
+### Fixed
+
+- Detect Python frameworks from declared dependencies instead of substring
+  matches across manifest text, avoiding false framework claims from comments.
+
 ## [0.84.0] - 2026-12-07
 
 ### Security

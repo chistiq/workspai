@@ -119,6 +119,10 @@
           "attributeName": "task"
         },
         {
+          "flags": "--task-stdin",
+          "attributeName": "taskStdin"
+        },
+        {
           "flags": "--hints <json>",
           "attributeName": "hints"
         },
@@ -161,6 +165,104 @@
         {
           "flags": "--strict",
           "attributeName": "strict"
+        }
+      ]
+    },
+    {
+      "path": [
+        "agent",
+        "enforcement"
+      ],
+      "command": "enforcement",
+      "parent": "agent",
+      "registrationKind": "commander",
+      "aliases": [],
+      "description": "Install, inspect, or remove supported native pre-tool entry gates",
+      "hidden": false,
+      "arguments": [],
+      "options": []
+    },
+    {
+      "path": [
+        "agent",
+        "enforcement",
+        "install"
+      ],
+      "command": "install",
+      "parent": "agent enforcement",
+      "registrationKind": "commander",
+      "aliases": [],
+      "description": "Install Workspai prompt routing and pre-tool gate hooks for a canonical adopted project",
+      "hidden": false,
+      "arguments": [],
+      "options": [
+        {
+          "flags": "--project <path>",
+          "attributeName": "project"
+        },
+        {
+          "flags": "--for-agent <host|all>",
+          "attributeName": "forAgent"
+        },
+        {
+          "flags": "--json",
+          "attributeName": "json"
+        }
+      ]
+    },
+    {
+      "path": [
+        "agent",
+        "enforcement",
+        "status"
+      ],
+      "command": "status",
+      "parent": "agent enforcement",
+      "registrationKind": "commander",
+      "aliases": [],
+      "description": "Inspect native hook configuration without claiming that the host loaded it",
+      "hidden": false,
+      "arguments": [],
+      "options": [
+        {
+          "flags": "--project <path>",
+          "attributeName": "project"
+        },
+        {
+          "flags": "--for-agent <host|all>",
+          "attributeName": "forAgent"
+        },
+        {
+          "flags": "--json",
+          "attributeName": "json"
+        }
+      ]
+    },
+    {
+      "path": [
+        "agent",
+        "enforcement",
+        "uninstall"
+      ],
+      "command": "uninstall",
+      "parent": "agent enforcement",
+      "registrationKind": "commander",
+      "aliases": [],
+      "description": "Remove only Workspai-owned native hook entries from the selected project",
+      "hidden": false,
+      "arguments": [],
+      "options": [
+        {
+          "flags": "--project <path>",
+          "attributeName": "project"
+        },
+        {
+          "flags": "--for-agent <host|all>",
+          "attributeName": "forAgent"
+        },
+        {
+          "flags": "--json",
+          "attributeName": "json"
         }
       ]
     },
@@ -339,6 +441,25 @@
         {
           "flags": "--json",
           "attributeName": "json"
+        }
+      ]
+    },
+    {
+      "path": [
+        "agent",
+        "gate"
+      ],
+      "command": "gate",
+      "parent": "agent",
+      "registrationKind": "commander",
+      "aliases": [],
+      "description": "Allow or deny a native pre-tool event using the current canonical task route",
+      "hidden": false,
+      "arguments": [],
+      "options": [
+        {
+          "flags": "--for-agent <host>",
+          "attributeName": "forAgent"
         }
       ]
     },
@@ -2600,6 +2721,14 @@
         {
           "flags": "--no-tests",
           "attributeName": "tests"
+        },
+        {
+          "flags": "--criteria <file>",
+          "attributeName": "criteria"
+        },
+        {
+          "flags": "--criterion <id>",
+          "attributeName": "criterion"
         },
         {
           "flags": "--no-run",

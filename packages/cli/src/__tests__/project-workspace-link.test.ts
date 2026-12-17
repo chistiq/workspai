@@ -1102,8 +1102,7 @@ describe('project workspace binding', () => {
     expect(context.agentRouting).toMatchObject({
       enforcement: 'required',
       mandatoryPreflight: {
-        command:
-          'workspai agent context --task "<user request>" --for-agent generic --project . --view route',
+        command: 'workspai agent context --task-stdin --for-agent generic --project . --view route',
         successCondition: 'ready-or-disclosed-partial',
       },
       workspaceLocator: {
@@ -1154,13 +1153,14 @@ describe('project workspace binding', () => {
     expect(agents).toContain('Workspace identity: `workspace` (logical name');
     expect(agents).toContain('workspai agent context --task');
     expect(agents).toContain('--project "<verified source root>" --view route');
-    expect(agents).toContain('Before source search or implementation/test reads');
+    expect(agents).toContain('never interpolate it into shell syntax.');
+    expect(agents).toContain('Before source discovery');
     expect(agents).not.toContain("JSON.parse(fs.readFileSync(file, 'utf8'))");
     expect(agents.toLowerCase()).toContain(
       'do not repeat bootstrap, membership lookup or graph retrieval'
     );
     expect(agents).toContain('--project "<verified source root>"');
-    expect(agents).toContain('Compare `scope` with the user target');
+    expect(agents).toContain('Check `status` and `scope`; follow `recovery` once.');
     expect(agents).not.toContain("Follow the receipt's `requiredReadOrder` exactly");
     expect(agents).toContain('`workspace:` paths belong to the canonical workspace');
     expect(agents.startsWith('<!-- WORKSPAI:PROJECT-GROUNDING:START -->')).toBe(true);
@@ -1198,7 +1198,7 @@ describe('project workspace binding', () => {
       schemaVersion: 'workspai.agent-entry.v1',
       protocol: {
         taskContextCommand:
-          'workspai agent context --task "<user request>" --for-agent generic --project . --view route',
+          'workspai agent context --task-stdin --for-agent generic --project . --view route',
       },
       workspace: {
         identityIsFilesystemPath: false,

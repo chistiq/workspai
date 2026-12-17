@@ -89,12 +89,33 @@ npx workspai create project agent.microsoft.dotnet <name> [--agent-name <name>] 
 npx workspai create project gateway.openrouter.typescript <name> [--skip-git] [--json]
 npx workspai create project gateway.openrouter.python <name> [--skip-git] [--json]
 npx workspai agent bootstrap [--project <path>] [--for-agent <host>] [--no-live-inputs] [--strict] [--json]
-npx workspai agent context --task <request> [--hints <json>] [--project <path>] [--path <relative-path>] [--workspace <canonical-root> | --workspace-default] [--for-agent <host>] [--view full|route] [--limit <1–12>] [--max-bytes <bytes>] [--strict]
+npx workspai agent context (--task <request> | --task-stdin) [--hints <json>] [--project <path>] [--path <relative-path>] [--workspace <canonical-root> | --workspace-default] [--for-agent <host>] [--view full|route] [--limit <1–12>] [--max-bytes <bytes>] [--strict]
+npx workspai agent enforcement (install|status|uninstall) [--project <canonical-project-root>] [--for-agent <host|all>] [--json]
+npx workspai agent gate --for-agent <codex|claude|gemini>  # Native pre-tool hook transport
 npx workspai agent framework list [--json]
 npx workspai agent framework plan --project <name> --runtime <python|dotnet|node> [--framework <id>] --name <agent> [--goal <goal-id>] [--workspace <path>] [--json]
 npx workspai agent framework attach --project <name> --runtime <python|dotnet|node> [--framework <id>] --name <agent> [-y] [--granted-by <identity>] [--workspace <path>] [--json]
 npx workspai agent framework apply --change <change-id> --project <name> --runtime <python|dotnet|node> [--framework <id>] [--workspace <path>] [--json]
 ```
+
+Pass exactly one task input. Use `--task <request>` only when the caller can
+preserve it as a single argument. For shell-hosted prompts, pass the original
+UTF-8 request through the tool's stdin channel with `--task-stdin`; do not
+interpolate prompt text into shell syntax. Stdin is bounded to 4 KiB and rejects
+invalid UTF-8. Host integrations should prefer `agent handoff`, which consumes
+the host's structured prompt event and returns the route as context.
+
+For `agent context` and `agent bootstrap`, `--for-agent` accepts `generic`,
+`codex`, `claude`, `gemini`, `qwen`, `kimi`, `grok`, `copilot`, `cursor`,
+`windsurf`, and `amazon-q`; `orca` aliases `grok`. This formats the generated
+entry for a host and does not prove that the host loaded or used it.
+
+For supported native hooks, opt in to a prompt route and a pre-tool session
+gate with `agent enforcement install`. The installer requires a canonical
+adopted project, preserves other host settings, and reports host activation as
+`not-observed`; inspect it with `agent enforcement status`. `agent gate` is a
+host transport command intended for the hook, not a user task command. See
+[Agent entry enforcement](./agent-entry-enforcement.md) for per-host limits.
 
 Recommended CI:
 
@@ -141,9 +162,10 @@ npx workspai workspace contract inspect [--json]
 npx workspai workspace contract verify [--strict] [--json]
 npx workspai workspace contract graph [--output <graph.json>] [--json]
 npx workspai workspace intelligence run [--workspace <path>] [--for-agent <agent>] [--strict] [--json]
-npx workspai workspace goal plan <release-readiness|dependency-security|test-coverage> [--scope <workspace|project:name|projects:a,b>] [--runtime <runtime>] [--target <0-100>] [--allow-breaking] [--allow-force] [--no-build] [--no-tests] [--json]
+npx workspai workspace goal plan <release-readiness|dependency-security|test-coverage|task> [--scope <workspace|project:name|projects:a,b>] [--runtime <runtime>] [--target <0-100>] [--allow-breaking] [--allow-force] [--no-build] [--no-tests] [--criteria <file>] [--json]
+npx workspai workspace goal plan task --scope <project:name|projects:a,b> --criteria <file> [--json]
 npx workspai workspace goal status <goal-id> [--json]
-npx workspai workspace goal verify <goal-id> [--no-run] [--reuse-intelligence] [--json]
+npx workspai workspace goal verify <goal-id> [--no-run] [--reuse-intelligence] [--criterion <id>] [--json]
 npx workspai workspace model [--workspace <path>] [--json] [--write] [--strict] [--cache] [--incremental] [--include-paths] [--include-evidence] [--scan-depth <count>]
 npx workspai workspace context --for-agent [generic|codex|claude|gemini|qwen|kimi|grok|copilot|cursor|windsurf|amazon-q] [--workspace <path>] [--scope project:<name>] [--json] [--write] [--agent-sync|--no-agent-sync] [--target <targets>] [--preset minimal|enterprise] [--project-grounding managed|local|off] [--include-evidence] [--scan-depth <count>] [--strict]
 npx workspai workspace agent-sync [--workspace <path>] [--write] [--refresh-context] [--strict] [--json] [--preset minimal|enterprise] [--target all|vscode|agents,copilot,cursor,claude,codex,gemini,qwen,kimi,grok,windsurf,amazon-q] [--project-grounding managed|local|off] [--experimental-hooks] [--hydrate-prompts]
@@ -227,21 +249,24 @@ baseline creation/reuse, JSON fields, artifact invariants, skip propagation, and
 CI handling.
 
 `workspace goal` turns a user outcome into a durable success contract. Plan a
-release-readiness, dependency-security, or test-coverage goal once; Studio or
-another agent can then work toward it and ask the CLI to verify current
-evidence. Goal definitions live under `.workspai/goals/`, while the latest
-portable verdict is written to
+release-readiness, dependency-security, test-coverage, or task-acceptance goal
+once; Studio or another agent can then work toward it and ask the CLI to verify
+current evidence. A task goal requires an explicit project scope and a criteria
+file whose checks are declared by those projects. Goal definitions live under
+`.workspai/goals/`, while the latest verdict is written to
 `.workspai/reports/verified-goal-last-run.json`. See
 [Verified engineering goals](./workspace-intelligence-runner.md#verified-engineering-goals)
-for the supported scopes, safety constraints, and verification boundary.
+for shared scopes and safety constraints, and
+[task acceptance](./workspace-intelligence-runner.md#verify-task-acceptance-one-criterion-at-a-time)
+for criteria files, receipts, and task-verification behavior.
 
 Top-level `goal <intent>` is the plain-language planning front door. It binds
 the intent to the current canonical Model and Graph, resolves project/workspace
 scope, runs capability/retrieval preflight, and atomically writes a Goal Pack,
 portable agent handoff, and active-goal index. Use `goal --status`, `--list`,
-`--activate`, or `--cancel` for discovery/lifecycle; deterministic goals may use
-`--prepare` and `--verify`. It does not silently mutate source or let an agent
-claim verification. Lifecycle operations are mutually exclusive, cannot be
+`--activate`, or `--cancel` for discovery/lifecycle; supported Goal Pack-backed
+goals may use `--prepare` and `--verify`. It does not silently mutate source or
+let an agent claim verification. Lifecycle operations are mutually exclusive, cannot be
 combined with an intent or planning-only flags, and `--no-run` is valid only
 with `--verify`. See [Goal Packs](./goal-packs.md).
 

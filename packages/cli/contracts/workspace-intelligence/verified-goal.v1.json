@@ -77,8 +77,8 @@
       ],
       "additionalProperties": false
     },
-    "kind": { "enum": ["release-readiness", "dependency-security", "test-coverage"] },
-    "summary": { "type": "string", "minLength": 1 },
+    "kind": { "enum": ["release-readiness", "dependency-security", "test-coverage", "task"] },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 500, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
     "constraints": {
       "type": "object",
       "required": ["allowBreakingChanges", "allowForce", "requireBuild", "requireTests"],
@@ -92,6 +92,20 @@
     },
     "criteria": {
       "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "requirements"],
+          "properties": {
+            "kind": { "const": "task" },
+            "requirements": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "items": { "$ref": "#/$defs/taskCriterion" }
+            }
+          },
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "required": ["kind", "readiness", "workspaceVerify"],
@@ -181,6 +195,36 @@
     }
   },
   "$defs": {
+    "taskCriterion": {
+      "type": "object",
+      "required": ["id", "expected", "verification"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+        "expected": { "type": "string", "minLength": 1, "maxLength": 500, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+        "verification": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["kind"],
+              "properties": { "kind": { "const": "observation" } },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["kind", "project", "name"],
+              "properties": {
+                "kind": { "const": "project-check" },
+                "project": { "type": "string", "minLength": 1, "maxLength": 160 },
+                "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+                "path": { "type": "string", "minLength": 1, "maxLength": 500, "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?(/|$))[^\\\\:\\u0000-\\u001f\\u007f]+$" }
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "measurement": {
       "type": "object",
       "required": ["measuredAt", "value", "target", "unit", "status", "evidencePaths", "message"],

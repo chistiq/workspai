@@ -155,13 +155,19 @@ as objective-grounded.
 
 The two goal surfaces have different jobs:
 
-| Surface                            | Job                                                                                                                           |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `workspai goal "<intent>"`         | Compile plain language, resolve scope, pin Model/Graph evidence, and prepare an agent handoff                                 |
-| `workspai workspace goal plan ...` | Create or resume one of the shipped deterministic success contracts: release readiness, dependency security, or test coverage |
+| Surface                            | Job                                                                                                               |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `workspai goal "<intent>"`         | Compile plain language, resolve scope, pin Model/Graph evidence, and prepare an agent handoff                     |
+| `workspai workspace goal plan ...` | Create deterministic goals for release readiness, dependency security, test coverage, or explicit task acceptance |
 
-When a plain-language intent maps exactly to one of those three measurable
-contracts, the Goal Pack includes the correct `workspace goal plan` command.
+When a plain-language intent maps exactly to one of the three measurable
+contracts supported by Goal Pack compilation—release readiness, dependency
+security, or test coverage—the Goal Pack includes the correct
+`workspace goal plan` command. Explicit task acceptance is also available as a
+verified-goal kind, but it is not inferred or compiled from plain-language
+intent: its criteria and project-check bindings must be supplied in a criteria
+file. Use `workspace goal plan task --scope project:<name> --criteria <file>`
+for that workflow; see [Verified engineering goals](./workspace-intelligence-runner.md#verify-task-acceptance-one-criterion-at-a-time).
 For example, a coverage intent without a percentage becomes
 `needs-confirmation`; Workspai does not invent a target. A coverage intent over
 a polyglot project also requires one named runtime. A multi-project coverage

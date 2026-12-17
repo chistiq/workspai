@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { parse as parseToml } from 'smol-toml';
 import { isPythonVirtualEnvironmentDirectory } from './workspace-scan-policy.js';
 
 import { detectFrontendFrameworkFromProject } from './frontend-framework-contract.js';
@@ -960,26 +961,88 @@ function detectNodeApplicationFromProject(projectPath: string): BackendFramework
 }
 
 function detectPythonBackendFromProject(projectPath: string): BackendFrameworkDetection {
-  const merged = [
-    readTextIfExists(path.join(projectPath, 'pyproject.toml')),
+  const pyproject = readTextIfExists(path.join(projectPath, 'pyproject.toml'));
+  const requirements = [
     readTextIfExists(path.join(projectPath, 'requirements.txt')),
     readTextIfExists(path.join(projectPath, 'requirements.in')),
-  ].join('\n');
+  ];
+  const declaredDependencies = new Set<string>();
+  const addRequirement = (value: unknown): void => {
+    if (typeof value !== 'string' || value.length > 4096) return;
+    const line = value.trim();
+    if (!line || line.startsWith('#') || line.startsWith('-')) {
+      const editable = /^-e\s+.*#egg=([A-Za-z0-9][A-Za-z0-9._-]*)/iu.exec(line);
+      if (editable?.[1]) declaredDependencies.add(normalizePythonDistributionName(editable[1]));
+      return;
+    }
+    const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]\r\n]*\])?(?=\s|[<>=!~@;]|$)/u.exec(line);
+    if (match?.[1]) declaredDependencies.add(normalizePythonDistributionName(match[1]));
+  };
+  const addRequirementList = (value: unknown): void => {
+    if (Array.isArray(value)) value.forEach(addRequirement);
+  };
+  const asTable = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
 
-  if (merged.includes('fastapi')) {
+  if (pyproject) {
+    try {
+      const document = asTable(parseToml(pyproject));
+      const project = asTable(document?.project);
+      addRequirementList(project?.dependencies);
+      const optionalDependencies = asTable(project?.['optional-dependencies']);
+      Object.values(optionalDependencies ?? {}).forEach(addRequirementList);
+
+      const dependencyGroups = asTable(document?.['dependency-groups']);
+      Object.values(dependencyGroups ?? {}).forEach(addRequirementList);
+
+      const tool = asTable(document?.tool);
+      const poetry = asTable(tool?.poetry);
+      const poetryDependencies = asTable(poetry?.dependencies);
+      Object.keys(poetryDependencies ?? {})
+        .filter((name) => name.toLowerCase() !== 'python')
+        .forEach(addRequirement);
+      const poetryGroups = asTable(poetry?.group);
+      for (const group of Object.values(poetryGroups ?? {})) {
+        const groupDependencies = asTable(asTable(group)?.dependencies);
+        Object.keys(groupDependencies ?? {}).forEach(addRequirement);
+      }
+
+      const pdm = asTable(tool?.pdm);
+      const pdmGroups = asTable(pdm?.['dev-dependencies']);
+      Object.values(pdmGroups ?? {}).forEach(addRequirementList);
+      addRequirementList(pdm?.['dev-dependencies']);
+
+      const uv = asTable(tool?.uv);
+      addRequirementList(uv?.['dev-dependencies']);
+    } catch {
+      // Invalid TOML cannot provide dependency evidence. Keep only the generic
+      // Python marker below rather than guessing from comments or prose.
+    }
+  }
+  for (const manifest of requirements) {
+    for (const line of manifest.split(/\r?\n/u)) addRequirement(line);
+  }
+
+  if (declaredDependencies.has('fastapi')) {
     return buildDetection('fastapi', 'high', 'manifest');
   }
-  if (merged.includes('django')) {
+  if (declaredDependencies.has('django')) {
     return buildDetection('django', 'high', 'manifest');
   }
-  if (merged.includes('flask')) {
+  if (declaredDependencies.has('flask')) {
     return buildDetection('flask', 'high', 'manifest');
   }
-  if (merged.trim()) {
+  if (pyproject.trim() || requirements.some((manifest) => manifest.trim())) {
     return buildDetection('python', 'medium', 'marker');
   }
 
   return buildDetection('unknown', 'low', 'unknown');
+}
+
+function normalizePythonDistributionName(name: string): string {
+  return name.toLowerCase().replace(/[-_.]+/gu, '-');
 }
 
 function detectGoBackendFromProject(projectPath: string): BackendFrameworkDetection {

@@ -1,6 +1,6 @@
 /** Presentation guidance shared by CLI-owned host renderers; authority stays with evidence. */
 export const PROJECT_TASK_CONTEXT_COMMAND =
-  'workspai agent context --task "<user request>" --for-agent generic --project . --view route';
+  'workspai agent context --task-stdin --for-agent generic --project . --view route';
 export const PROJECT_TASK_READ_ORDER = [
   `command:${PROJECT_TASK_CONTEXT_COMMAND}`,
   'continuation:actions',
@@ -12,26 +12,26 @@ export const AGENT_RESULT_GUIDANCE =
 
 /** Small always-loaded entry; detailed execution rules travel in the task packet. */
 export function buildAgentEntryGuidance(host = 'generic', options?: { compact: boolean }): string {
-  const command = `workspai agent context --task "<user request>" --for-agent ${host} --project "<verified source root>" --view route`;
+  const command = `workspai agent context --task-stdin --for-agent ${host} --project "<verified source root>" --view route`;
   const bootstrap = `workspai agent bootstrap --for-agent ${host} --strict --json --view agent`;
   if (options?.compact) {
-    return `Read the selected project's instructions before source discovery. Reuse its current host-delivered route or run once:
+    return `Read project instructions and entry metadata first. Reuse the current host route or run once, sending the full request unchanged on UTF-8 stdin. Do not read source, tests, or manifests before the route:
 
 \`${command}\`
 
-Keep the full request. Use \`--hints\` for source terms, named checks or browser intent. Include \`--path\` for a known test or source file. Check \`status\`, \`recovery\` and \`scope\`. Resolve \`execution.projectRoot.relativePath\` from \`--project\` for \`<verified-source-root>\`. Join the action's \`cwd\` to it and set the tool's working directory before running.
+Keep task text unchanged on stdin; never interpolate into shell syntax. Use \`--hints\` for known terms, checks or browser intent. Include \`--path\` for a known test or source file. Check \`status\`, \`recovery\` and \`scope\`. Resolve \`execution.projectRoot.relativePath\` from \`--project\`. Join action \`cwd\` to it; set the tool's working directory before running.
 
 Reuse candidates and checks in \`actions\`. Confirm the source belongs to the reported manifest. Check \`execution.preflight\` and \`workspacePython\` prerequisites. For previews, await readiness and use a supported host. Follow Graph recovery and resolve \`workspace:\` locators from its root. Report exit codes, verdicts and browser observations.
 
 Without a task: \`${bootstrap}\`.`;
   }
-  return `Before source search or implementation/test reads, read the selected project's instructions. Reuse a current route or run once:
+  return `Before source discovery, read only project instructions and entry metadata. Reuse the current host route or run once with the complete UTF-8 task on stdin. Do not read source, tests, or manifests before the route:
 
 \`${command}\`
 
-Keep the full request in its original language. Use \`--hints '<json>'\` for known \`query\`, \`checks\`, or \`browser\` intent. Include \`--path\` when known. Retry once without unsupported options. If the CLI is unavailable, use scoped native tools.
+Keep task text unchanged; never interpolate it into shell syntax. Pass it by stdin (\`--task-stdin\`) or one structured \`--task\` argument. Use \`--hints '<json>'\` for known \`query\`, \`checks\`, or \`browser\` intent. Include \`--path\` when known. Retry once without unsupported options. If the CLI is unavailable, use scoped native tools.
 
-Check \`status\`. Compare \`scope\` with the user target. Follow \`recovery\` once on refusal. Resolve \`execution.projectRoot.relativePath\` against \`--project\` for \`<verified-source-root>\`. Join each action's \`cwd\` to that root and set the tool working directory for every command.
+Check \`status\` and \`scope\`; follow \`recovery\` once. Resolve \`execution.projectRoot.relativePath\` from \`--project\`, then join each action's \`cwd\` to that root and set the tool's working directory before running.
 
 Reuse current \`actions\` and confirm manifest ownership. While evidence stays current, do not repeat bootstrap, membership lookup or Graph retrieval. Check \`execution.preflight\`. For \`workspacePython\`, resolve its executable in the same bound workspace, verify test dependencies, and keep the original args and cwd. For a relevant preview, await readiness and use a supported browser host. Use \`project lifecycle plan --strict\` when the owning check changes. Run setup with authorization.
 
@@ -65,7 +65,7 @@ export const AGENT_VERIFICATION_GUIDANCE =
 
 export const AGENT_CONTEXT_GUIDANCE = [
   'Prefer `agent context --view route` for a new task. Consume the suggested actions once from the verified project root. The following field guidance also applies when using the full context view for deeper evidence or CLI compatibility.',
-  'For project work, start with the exact project and task. Read the nearest repository instructions and reuse a current host-delivered route. Otherwise run `workspai agent context --task "..." --project "<verified source root>"` once before source search or implementation/test reads; minimal path and instruction discovery is allowed. Always pass --project with the verified source root; reading a file does not select its directory for the shell. Add --path only when the project-relative source or manifest is known. The packet attempts to provide scoped grounding, Graph and lifecycle evidence: read each component status and do not repeat evidence that is present and current. Compare packet scope with the user target before using it. For `project-selection-required` or `insufficient-budget`, follow one structured recovery action; this valid refusal exits successfully by default. Use `--strict` only when automation requires a nonzero exit for that refusal. Use standalone `agent bootstrap --view agent --json` only for entry inspection without a task. If CLI execution is unavailable, use scoped Workspai tools actually exposed by the host, or disclose unavailable context and continue authorized native work. Use the packet’s project-scoped skill, cited source and the closest manifest-backed checks; consult additional Skills only for specialized guidance. In mixed repositories, the root runtime does not describe every package.',
+  'Resolve the exact project. Before source discovery, read only its instructions and entry metadata, then reuse the current host route or run `workspai agent context --task-stdin --project <verified-root>` once with the complete request on UTF-8 stdin. Do not inspect source, tests, or manifests before a route; never interpolate task text into shell syntax. Pass `--project` explicitly. Add `--path` only when its relative source or manifest is known. Read packet statuses and reuse current scoped Graph/lifecycle evidence; compare scope with the requested target. For `project-selection-required` or `insufficient-budget`, follow one structured recovery action; this valid refusal exits successfully by default. Use `--strict` only when automation needs a nonzero refusal exit. Use standalone `agent bootstrap --view agent --json` only for entry inspection without a task. If CLI execution is unavailable, use scoped Workspai tools exposed by the host, or disclose missing context and continue authorized native work. Use the packet’s project skill, cited sources and closest manifest-backed checks; consult Skills for specialized guidance. In mixed repositories, the root runtime does not describe every package.',
   'A task context always targets one project. Keep source edits, project Doctor, lifecycle checks and Graph queries scoped to that project. Use workspace-wide Doctor, verify, Graph or intelligence refresh only when the user asks for cross-project/workspace work or the packet identifies a workspace-wide dependency; never widen scope just because a project operation failed.',
   'Read `scope.workspaceResolution` as the actual resolver result: resolution checks a marked parent, then validated local link, then registry. `managedDefault` identifies the central workspace without exposing its path. A blocked higher-priority route is not permission to fall through or adopt. Workspace names are identities, not paths; resolve `workspace:` locators only with the declared command.',
   'When Graph is needed, distinguish graph.userAction kinds: request-filesystem-read requires host read permission for the existing binding, then the same command; request-project-graph-access requires a workspace choice before --workspace-default or --workspace. Do not guess roots, bypass denial by switching workspace, or repeat requests after decline. CLI selection does not grant host permissions.',

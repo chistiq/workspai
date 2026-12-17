@@ -109,6 +109,7 @@ import {
 } from './utils/governance-report-metadata.js';
 import { hasNpmRuntimeExecutor } from './utils/runtime-executors.js';
 import {
+  AGENT_ENTRY_HOST_IDS,
   PROJECT_AGENT_ADAPTER_ENTRY_FILES,
   PROJECT_AGENT_ENTRY_RELATIVE_PATH,
   type AgentBootstrapReceipt,
@@ -9037,7 +9038,11 @@ agentCommand
   .command('bootstrap')
   .description('Issue a portable canonical-first grounding receipt for the current project')
   .option('--project <path>', 'Project path (defaults to the current or nearest parent project)')
-  .option('--for-agent <agent>', 'Agent host identifier', 'generic')
+  .option(
+    '--for-agent <agent>',
+    `Agent host identifier (${AGENT_ENTRY_HOST_IDS.join('|')}; orca aliases grok)`,
+    'generic'
+  )
   .option('--no-live-inputs', 'Skip live project input validation and return degraded evidence')
   .option('--strict', 'Return exit 2 unless the complete entry receipt is ready')
   .option('--json', 'Emit the versioned machine-readable receipt')
@@ -9065,7 +9070,11 @@ agentCommand
 agentCommand
   .command('context')
   .description('Prepare bounded, project-scoped Workspai context for one agent task')
-  .requiredOption('--task <request>', 'The user’s current task; used as a retrieval query')
+  .option('--task <request>', 'The user’s current task as one argument; used as a retrieval query')
+  .option(
+    '--task-stdin',
+    'Read the complete UTF-8 task from stdin (safe for shell-hosted prompts; mutually exclusive with --task)'
+  )
   .option(
     '--hints <json>',
     'Optional JSON with query (text), checks (exact declared names), and browser (boolean)'
@@ -9087,7 +9096,11 @@ agentCommand
     '--refresh-if-stale',
     'Authorize an incremental Model/Graph and project-reference update for stale inputs in the selected project'
   )
-  .option('--for-agent <agent>', 'Agent host identifier', 'generic')
+  .option(
+    '--for-agent <agent>',
+    `Agent host identifier (${AGENT_ENTRY_HOST_IDS.join('|')}; orca aliases grok)`,
+    'generic'
+  )
   .option('--view <view>', 'Context representation: full (default) or route')
   .option('--limit <count>', 'Maximum project-scoped Graph matches (1–12; full 8, route 4)')
   .option(
@@ -9097,7 +9110,8 @@ agentCommand
   .option('--strict', 'Exit nonzero when the bounded context packet cannot be produced')
   .action(
     async (options: {
-      task: string;
+      task?: string;
+      taskStdin?: boolean;
       hints?: string;
       project?: string;
       path?: string;
@@ -9111,8 +9125,22 @@ agentCommand
       strict?: boolean;
     }) => {
       try {
+        if ((options.task !== undefined) === (options.taskStdin === true)) {
+          throw new Error('Supply exactly one of --task <request> or --task-stdin.');
+        }
         if (options.view !== undefined && options.view !== 'full' && options.view !== 'route') {
           throw new Error('--view must be full or route.');
+        }
+        let task = options.task;
+        if (options.taskStdin) {
+          if (process.stdin.isTTY) {
+            throw new Error('--task-stdin requires piped UTF-8 task text on stdin.');
+          }
+          const { readAgentTaskFromStdin } = await import('./agent-task-input.js');
+          task = await readAgentTaskFromStdin(process.stdin);
+        }
+        if (task === undefined) {
+          throw new Error('A task request is required.');
         }
         const { buildAgentTaskContext } = await import('./agent-task-context.js');
         const { readAgentTaskHintsJson } = await import('./agent-task-hints.js');
@@ -9122,7 +9150,7 @@ agentCommand
           canonicalWorkspacePath: options.workspace,
           managedDefaultWorkspace: options.workspaceDefault,
           refreshIfStale: options.refreshIfStale,
-          task: options.task,
+          task,
           ...(options.hints === undefined ? {} : { hints: readAgentTaskHintsJson(options.hints) }),
           ...(options.path === undefined ? {} : { path: options.path }),
           forAgent: options.forAgent,
@@ -9183,6 +9211,105 @@ agentCommand
       )
     );
   });
+
+agentCommand
+  .command('gate')
+  .description('Allow or deny a native pre-tool event using the current canonical task route')
+  .option('--for-agent <host>', 'Native pre-tool gate format (codex, claude, gemini)')
+  .action(async (options: { forAgent?: string }) => {
+    const { AGENT_ENFORCEMENT_HOSTS, readAgentEnforcementInput, runAgentToolGate } =
+      await import('./agent-enforcement.js');
+    const host = AGENT_ENFORCEMENT_HOSTS.find((candidate) => candidate === options.forAgent);
+    if (!host) throw new Error('Unsupported or missing agent gate host.');
+    let payload: unknown;
+    try {
+      payload = await readAgentEnforcementInput(process.stdin);
+    } catch {
+      // Invalid or unavailable event data is denied by the host-shaped gate result.
+      payload = undefined;
+    }
+    const result = await runAgentToolGate({ host, payload });
+    console.log(JSON.stringify(result.response));
+  });
+
+const agentEnforcementCommand = agentCommand
+  .command('enforcement')
+  .description('Install, inspect, or remove supported native pre-tool entry gates');
+
+for (const operation of ['install', 'status', 'uninstall'] as const) {
+  agentEnforcementCommand
+    .command(operation)
+    .description(
+      operation === 'install'
+        ? 'Install Workspai prompt routing and pre-tool gate hooks for a canonical adopted project'
+        : operation === 'uninstall'
+          ? 'Remove only Workspai-owned native hook entries from the selected project'
+          : 'Inspect native hook configuration without claiming that the host loaded it'
+    )
+    .option('--project <path>', 'Canonical adopted project root (defaults to cwd)')
+    .option('--for-agent <host|all>', 'Host adapter or all supported adapters', 'all')
+    .option('--json', 'Emit machine-readable adapter status')
+    .action(async (options: { project?: string; forAgent?: string; json?: boolean }) => {
+      try {
+        const { AGENT_ENFORCEMENT_HOSTS, manageAgentEnforcementAdapters } =
+          await import('./agent-enforcement.js');
+        const selected =
+          options.forAgent === 'all'
+            ? AGENT_ENFORCEMENT_HOSTS
+            : AGENT_ENFORCEMENT_HOSTS.filter((host) => host === options.forAgent);
+        if (selected.length === 0) {
+          throw new Error(
+            `Unsupported host. Choose all or one of: ${AGENT_ENFORCEMENT_HOSTS.join(', ')}.`
+          );
+        }
+        const result = await manageAgentEnforcementAdapters({
+          operation,
+          projectPath: path.resolve(options.project ?? process.cwd()),
+          hosts: selected,
+        });
+        if (options.json) {
+          console.log(JSON.stringify(result, null, 2));
+          return;
+        }
+        const verb =
+          operation === 'install' ? 'Configured' : operation === 'uninstall' ? 'Removed' : 'Status';
+        console.log(chalk.bold(`◆ Agent enforcement · ${result.project} (${result.workspace})`));
+        for (const adapter of result.adapters) {
+          const ready = adapter.preflight === 'installed' && adapter.preToolGate === 'installed';
+          const color = ready ? chalk.green : chalk.yellow;
+          console.log(
+            color(
+              `   ${adapter.host}: ${verb.toLowerCase()} · preflight ${adapter.preflight} · pre-tool ${adapter.preToolGate}`
+            )
+          );
+          console.log(
+            chalk.gray(`     ${adapter.config} · host activation: ${adapter.hostActivation}`)
+          );
+        }
+        console.log(
+          chalk.gray(
+            '   The host must trust and load these hooks. This receipt does not prove model compliance or sandbox every tool path.'
+          )
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (options.json) {
+          console.log(
+            JSON.stringify({
+              schemaVersion: 'workspai.agent-enforcement-install.v1',
+              operation,
+              status: 'blocked',
+              message,
+            })
+          );
+          process.exitCode = 2;
+          return;
+        }
+        console.log(chalk.red(`Agent enforcement ${operation} failed: ${message}`));
+        process.exitCode = 2;
+      }
+    });
+}
 
 registerAgentFrameworkCommands(agentCommand);
 
@@ -10159,6 +10286,8 @@ program
   .option('--no-auto-rollback', 'Require a decision instead of automatic rollback on failure')
   .option('--no-build', 'Do not require build validation for a verified goal')
   .option('--no-tests', 'Do not require test validation for a verified goal')
+  .option('--criteria <file>', 'Read explicit acceptance criteria for a task goal')
+  .option('--criterion <id>', 'Run verification for one task criterion and recheck other receipts')
   .option('--no-run', 'Read current goal evidence without executing verification commands')
   .option(
     '--reuse-intelligence',
@@ -10257,6 +10386,8 @@ See the command reference for action-specific required inputs and output artifac
       autoRollback?: boolean;
       build?: boolean;
       tests?: boolean;
+      criteria?: string;
+      criterion?: string;
       run?: boolean;
       reuseIntelligence?: boolean;
     };
@@ -13621,6 +13752,12 @@ See the command reference for action-specific required inputs and output artifac
       const workspacePath = requireWorkspaceRootForAction('goal');
       const operation = (subaction || 'status').toLowerCase();
       const goalArgument = key?.trim();
+      if (actionOptions.criteria && operation !== 'plan') {
+        throw new Error('Use --criteria <file> with workspace goal plan task.');
+      }
+      if (actionOptions.criterion && operation !== 'verify') {
+        throw new Error('Use --criterion <id> with workspace goal verify.');
+      }
       const {
         planVerifiedGoal,
         readVerifiedGoal,
@@ -13634,6 +13771,7 @@ See the command reference for action-specific required inputs and output artifac
           state: string;
           progress: { message: string };
           blockingReasons: string[];
+          checks?: Array<{ id: string; expected: string; status: string; actual: string }>;
           nextActions: string[];
           artifactPath: string;
         };
@@ -13646,13 +13784,23 @@ See the command reference for action-specific required inputs and output artifac
         const goal = payload.goal;
         console.log(
           payload.status.state === 'verified'
-            ? chalk.green('✔ Verified goal satisfied')
+            ? chalk.green(
+                goal?.id.startsWith('goal-task-') && operation !== 'verify'
+                  ? '✔ Last recorded task verification was satisfied'
+                  : '✔ Verified goal satisfied'
+              )
             : chalk.cyan(payload.resumed ? '↻ Verified goal resumed' : '◆ Verified goal ready')
         );
         if (goal) console.log(chalk.bold(`   ${goal.summary}`));
         console.log(chalk.gray(`   Goal: ${payload.status.goalId}`));
         console.log(chalk.gray(`   Progress: ${payload.status.progress.message}`));
         console.log(chalk.gray(`   State: ${payload.status.state}`));
+        if (goal?.id.startsWith('goal-task-')) {
+          for (const criterion of payload.status.checks ?? []) {
+            console.log(`   [${criterion.status}] ${criterion.id} — ${criterion.expected}`);
+            console.log(chalk.gray(`     ${criterion.actual}`));
+          }
+        }
         if (payload.status.blockingReasons.length > 0) {
           console.log(chalk.gray(`   Remaining: ${payload.status.blockingReasons[0]}`));
         }
@@ -13663,13 +13811,18 @@ See the command reference for action-specific required inputs and output artifac
       };
 
       if (operation === 'plan') {
-        const allowedKinds = ['release-readiness', 'dependency-security', 'test-coverage'] as const;
+        const allowedKinds = [
+          'release-readiness',
+          'dependency-security',
+          'test-coverage',
+          'task',
+        ] as const;
         if (
           !goalArgument ||
           !allowedKinds.includes(goalArgument as (typeof allowedKinds)[number])
         ) {
           const message =
-            'Goal kind must be release-readiness, dependency-security, or test-coverage.';
+            'Goal kind must be release-readiness, dependency-security, test-coverage, or task.';
           if (actionOptions.json) {
             console.log(
               JSON.stringify(
@@ -13717,6 +13870,14 @@ See the command reference for action-specific required inputs and output artifac
         ) {
           throw new Error(`--runtime must be one of: ${coverageRuntimes.join(', ')}.`);
         }
+        if ((goalArgument === 'task') !== Boolean(actionOptions.criteria)) {
+          throw new Error('Use --criteria <file> with workspace goal plan task.');
+        }
+        const task = actionOptions.criteria
+          ? await (
+              await import('./goals/task-acceptance.js')
+            ).readTaskAcceptance(actionOptions.criteria, workspacePath)
+          : undefined;
         const result = await planVerifiedGoal({
           workspacePath,
           kind: goalArgument as (typeof allowedKinds)[number],
@@ -13730,6 +13891,7 @@ See the command reference for action-specific required inputs and output artifac
           allowForce: actionOptions.allowForce === true,
           requireBuild: actionOptions.build !== false,
           requireTests: actionOptions.tests !== false,
+          task,
         });
         printGoalStatus(result);
       } else if (operation === 'status') {
@@ -13748,9 +13910,10 @@ See the command reference for action-specific required inputs and output artifac
           goalId: goalArgument,
           run: actionOptions.run !== false,
           runIntelligence: actionOptions.reuseIntelligence !== true,
+          criterion: actionOptions.criterion,
         });
         printGoalStatus({ goal: goalResult.goal, status });
-        if (status.state !== 'verified') process.exit(2);
+        if (status.state !== 'verified') process.exitCode = 2;
       } else {
         const message = `Unknown workspace goal action: ${operation}`;
         if (actionOptions.json) {
@@ -13948,13 +14111,28 @@ export function printHelp() {
     'Build or refresh the complete canonical evidence chain'
   );
   line(
-    'npx workspai agent context --project <root> --task "<request>" --view route',
+    'npx workspai agent context --project <root> --task-stdin --view route',
     'Pass the source project root to discover files and scoped checks'
+  );
+  line(
+    'npx workspai agent enforcement install --project <root> --for-agent all',
+    'Opt in to native prompt routing and the pre-tool route gate'
   );
   line(
     'npx workspai agent bootstrap --for-agent <host> --strict --json',
     'Inspect project entry when there is no task yet'
   );
+  console.log(chalk.gray('\n  --for-agent host IDs:'));
+  console.log(chalk.gray(`    ${AGENT_ENTRY_HOST_IDS.slice(0, 7).join(', ')},`));
+  console.log(chalk.gray(`    ${AGENT_ENTRY_HOST_IDS.slice(7).join(', ')}; orca aliases grok.`));
+  console.log(chalk.gray('  Generated host instruction files are guidance, not executable hooks.'));
+  console.log(
+    chalk.gray('  Native prompt/pre-tool hooks are opt-in for Codex, Claude Code, and Gemini CLI.')
+  );
+  console.log(
+    chalk.gray('  Copilot handoff is route-only. Hook status does not prove host loading/trust')
+  );
+  console.log(chalk.gray('  or model compliance; host activation remains not-observed.\n'));
 
   printHelpSectionDivider('Golden Path · Understand → Impact → Act → Verify');
   console.log('');

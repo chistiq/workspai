@@ -509,8 +509,10 @@ describe('workspace agent sync', () => {
       expect(managed).not.toContain('--project .');
       expect(managed).toContain('`./.workspai/workspace.contract.json`');
       expect(managed).toContain('An `external/...` identity requires a verified local source path');
-      expect(managed).toContain('Read the project’s `AGENTS.md` and applicable host instructions.');
-      const command = `workspai agent context --task "<user request>" --for-agent ${host} --project "<verified source root>" --view route`;
+      expect(managed).toContain(
+        'Read only the project’s `AGENTS.md`, applicable host instructions, and generated entry metadata.'
+      );
+      const command = `workspai agent context --task-stdin --for-agent ${host} --project "<verified source root>" --view route`;
       expect(managed).toContain(command);
       expect(managed.indexOf(command)).toBeLessThan(managed.indexOf(AGENT_REPORTS_INDEX_PATH));
       expect(managed).toContain(

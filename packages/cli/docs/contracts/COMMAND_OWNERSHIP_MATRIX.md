@@ -79,6 +79,11 @@ These nested Commander commands are implemented and orchestrated by Workspai CLI
 - `product plan`
 - `agent bootstrap`
 - `agent context`
+- `agent enforcement`
+- `agent enforcement install`
+- `agent enforcement status`
+- `agent enforcement uninstall`
+- `agent gate`
 - `agent handoff`
 - `agent framework`
 - `agent framework list`

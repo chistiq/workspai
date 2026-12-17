@@ -62,6 +62,146 @@ afterEach(async () => {
 });
 
 describe('verified engineering goals', () => {
+  it('records each task criterion, deduplicates declared checks, and leaves observations unverified', async () => {
+    const workspacePath = await workspaceFixture();
+    await registerProject(workspacePath, { name: 'web', relativePath: 'web' });
+    const projectPath = path.join(workspacePath, 'web');
+    await fsExtra.ensureDir(path.join(projectPath, '.workspai'));
+    await fsExtra.writeFile(
+      path.join(projectPath, 'verify.cjs'),
+      "require('node:fs').appendFileSync('.workspai/executions', 'x');\n"
+    );
+    await fsExtra.writeJson(path.join(projectPath, 'workspai.checks.json'), {
+      schemaVersion: 'workspai.project-checks.v1',
+      checks: {
+        'check:mobile': { executable: 'node', args: ['verify.cjs'], inputs: ['verify.cjs'] },
+      },
+    });
+    const verification = { kind: 'project-check' as const, project: 'web', name: 'check:mobile' };
+    const planned = await planVerifiedGoal({
+      workspacePath,
+      kind: 'task',
+      scope: 'project:web',
+      task: {
+        summary: '\u0628\u0631\u0631\u0633\u06cc',
+        requirements: [
+          { id: 'empty-state', expected: 'The empty result is visible.', verification },
+          { id: 'fallback', expected: 'The fallback stays available.', verification },
+          {
+            id: 'screen-reader',
+            expected: 'Screen reader announces the new result.',
+            verification: { kind: 'observation' },
+          },
+          {
+            id: 'build',
+            expected: 'The site builds.',
+            verification: { ...verification, name: 'missing-build' },
+          },
+        ],
+      },
+    });
+    expect(planned.status.checks.map((check) => check.status)).toEqual(Array(4).fill('missing'));
+    const status = await verifyVerifiedGoal({ workspacePath, goalId: planned.goal.id });
+    expect(status.state).toBe('blocked');
+    expect(status.progress).toMatchObject({ value: 2, target: 4 });
+    expect(status.checks).toMatchObject([
+      {
+        id: 'empty-state',
+        status: 'passed',
+        receipt: { project: 'web', exitCode: 0, cwd: '.', manifest: 'workspai.checks.json' },
+      },
+      { id: 'fallback', status: 'passed', receipt: { exitCode: 0 } },
+      { id: 'screen-reader', status: 'missing' },
+      { id: 'build', status: 'missing', actual: expect.stringContaining('not-declared') },
+    ]);
+    expect(await fsExtra.readFile(path.join(projectPath, '.workspai', 'executions'), 'utf8')).toBe(
+      'x'
+    );
+    expect((await readVerifiedGoal(workspacePath, planned.goal.id)).status).toEqual(status);
+
+    const review = await verifyVerifiedGoal({ workspacePath, goalId: planned.goal.id, run: false });
+    expect(review.attempt).toBe(status.attempt);
+    expect(review.checks.slice(0, 2).map((check) => check.status)).toEqual(['passed', 'passed']);
+    await fsExtra.writeFile(
+      path.join(projectPath, 'new-source.cjs'),
+      '// edited after the check\n'
+    );
+    const expired = await verifyVerifiedGoal({
+      workspacePath,
+      goalId: planned.goal.id,
+      run: false,
+    });
+    expect(expired.checks[0]).toMatchObject({
+      status: 'missing',
+      actual: expect.stringContaining('no longer matches'),
+    });
+    expect((await readVerifiedGoal(workspacePath, planned.goal.id)).status).toEqual(status);
+    expect(await fsExtra.readFile(path.join(projectPath, '.workspai', 'executions'), 'utf8')).toBe(
+      'x'
+    );
+
+    const retry = await verifyVerifiedGoal({
+      workspacePath,
+      goalId: planned.goal.id,
+      criterion: 'fallback',
+    });
+    expect(retry.checks.map((check) => check.status)).toEqual([
+      'missing',
+      'passed',
+      'missing',
+      'missing',
+    ]);
+    expect(await fsExtra.readFile(path.join(projectPath, '.workspai', 'executions'), 'utf8')).toBe(
+      'xx'
+    );
+
+    await fsExtra.writeFile(
+      path.join(projectPath, 'verify.cjs'),
+      "require('node:fs').writeFileSync('verify.cjs', '// changed');\n"
+    );
+    const stale = await verifyVerifiedGoal({ workspacePath, goalId: planned.goal.id });
+    expect(stale.checks[0]).toMatchObject({
+      status: 'blocked',
+      actual: expect.stringContaining('source snapshot changed'),
+    });
+    expect(stale.checks[0].receipt?.sourceBefore).not.toBe(stale.checks[0].receipt?.sourceAfter);
+  });
+
+  it('rejects duplicate criteria, out-of-scope checks and executable input', async () => {
+    const workspacePath = await workspaceFixture();
+    await registerProject(workspacePath, { name: 'web', relativePath: 'web' });
+    const observation = {
+      id: 'behavior',
+      expected: 'The behavior matches the requirement.',
+      verification: { kind: 'observation' as const },
+    };
+    const plan = (
+      requirements: (typeof observation)[] | import('../goals/task-acceptance.js').TaskCriterion[]
+    ) =>
+      planVerifiedGoal({
+        workspacePath,
+        kind: 'task',
+        scope: 'project:web',
+        task: { summary: 'Check the outcome', requirements },
+      });
+    await expect(plan([observation, observation])).rejects.toThrow('Duplicate task criterion');
+    await expect(
+      plan([
+        {
+          ...observation,
+          verification: { kind: 'project-check', project: 'worker', name: 'test' },
+        },
+      ])
+    ).rejects.toThrow('outside the selected scope');
+    const executable = {
+      kind: 'project-check',
+      project: 'web',
+      name: 'test',
+      command: 'node anything.js',
+    } as const;
+    await expect(plan([{ ...observation, verification: executable }])).rejects.toThrow('command');
+  });
+
   it('preserves the marker-defined workspace identity in durable goal evidence', async () => {
     const workspacePath = await workspaceFixture();
     await fsExtra.writeJson(path.join(workspacePath, '.workspai-workspace'), {

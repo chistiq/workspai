@@ -5,9 +5,11 @@ import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { runAgentHandoff } from '../agent-handoff.js';
+import { manageAgentEnforcementAdapters, runAgentToolGate } from '../agent-enforcement.js';
 import { buildWorkspaceModel, writeWorkspaceModel } from '../workspace-model.js';
 import { readWorkspaceKnowledgeGraphSnapshot } from '../workspace-knowledge-graph-snapshot.js';
 import { syncProjectIntelligenceLens } from '../project-intelligence-lens.js';
+import { MAX_AGENT_TASK_BYTES } from '../agent-task-input.js';
 
 const fixtures: string[] = [];
 const task = 'When I go back to service selection, keep the brief. Verify in the browser.';
@@ -433,12 +435,139 @@ describe('agent host handoff', () => {
     ).resolves.toEqual({});
   });
 
-  it('treats malformed, oversized and invalid UTF-8 input as a no-op on the native wire', async () => {
+  it('keeps malformed hook envelopes a no-op when no valid event can be identified', async () => {
     const { root } = await workspaceFixture();
     for (const input of ['{', Buffer.from([0xc3, 0x28]), ' '.repeat(128 * 1024 + 1)]) {
       const { stdout, exitCode } = await invokeHandoff(root, ['--for-agent', 'codex'], input);
       expect(exitCode).toBe(0);
       expect(JSON.parse(stdout)).toEqual({});
     }
+  });
+
+  it('reports a recognized host preflight failure without echoing oversized task text', async () => {
+    const { workspace, web } = await workspaceFixture();
+    const oversizedTask = 'x'.repeat(MAX_AGENT_TASK_BYTES + 1);
+    const result = await runAgentHandoff({
+      host: 'codex',
+      payload: {
+        cwd: workspace,
+        prompt: oversizedTask,
+        hook_event_name: 'UserPromptSubmit',
+      },
+    });
+
+    expect(result).toMatchObject({
+      hookSpecificOutput: {
+        hookEventName: 'UserPromptSubmit',
+        additionalContext: expect.stringContaining(
+          'Workspai preflight was not prepared (invalid-input)'
+        ),
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(oversizedTask);
+    expect(JSON.stringify(result)).not.toContain(web);
+  });
+
+  it('gates native tools on the current session route and denies after a failed new request', async () => {
+    const { workspace, web, root } = await workspaceFixture();
+    const previousStateDirectory = process.env.WORKSPAI_AGENT_GATE_STATE_DIR;
+    process.env.WORKSPAI_AGENT_GATE_STATE_DIR = path.join(root, 'private-gate-state');
+    const sessionId = 'isolated-gate-session';
+    const event = {
+      cwd: web,
+      session_id: sessionId,
+      hook_event_name: 'PreToolUse',
+      tool_name: 'shell',
+    };
+
+    try {
+      const prepared = await runAgentHandoff({
+        host: 'codex',
+        payload: {
+          cwd: web,
+          prompt: task,
+          session_id: sessionId,
+          hook_event_name: 'UserPromptSubmit',
+        },
+      });
+      expect(JSON.stringify(prepared)).toContain('short-lived local route receipt was persisted');
+      await expect(runAgentToolGate({ host: 'codex', payload: event })).resolves.toMatchObject({
+        allowed: true,
+        response: {},
+      });
+      await expect(
+        runAgentToolGate({ host: 'codex', payload: { ...event, cwd: workspace } })
+      ).resolves.toMatchObject({ allowed: false });
+
+      await runAgentHandoff({
+        host: 'codex',
+        payload: {
+          cwd: web,
+          prompt: ' ',
+          session_id: sessionId,
+          hook_event_name: 'UserPromptSubmit',
+        },
+      });
+      await expect(runAgentToolGate({ host: 'codex', payload: event })).resolves.toMatchObject({
+        allowed: false,
+        reason: expect.stringContaining('No current Workspai route'),
+      });
+    } finally {
+      if (previousStateDirectory === undefined) {
+        delete process.env.WORKSPAI_AGENT_GATE_STATE_DIR;
+      } else {
+        process.env.WORKSPAI_AGENT_GATE_STATE_DIR = previousStateDirectory;
+      }
+    }
+  });
+
+  it('merges enforcement hooks idempotently and removes only Workspai-owned entries', async () => {
+    const { web } = await workspaceFixture();
+    const configPath = path.join(web, '.codex/hooks.json');
+    await fs.outputJson(configPath, {
+      theme: 'user-setting',
+      hooks: {
+        UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'user-prompt-hook' }] }],
+        PreToolUse: [{ hooks: [{ type: 'command', command: 'user-tool-hook' }] }],
+      },
+    });
+
+    const installed = await manageAgentEnforcementAdapters({
+      operation: 'install',
+      projectPath: web,
+      hosts: ['codex'],
+    });
+    expect(installed.adapters[0]).toMatchObject({
+      preflight: 'installed',
+      preToolGate: 'installed',
+      hostActivation: 'not-observed',
+    });
+    await manageAgentEnforcementAdapters({
+      operation: 'install',
+      projectPath: web,
+      hosts: ['codex'],
+    });
+    const configured = await fs.readJson(configPath);
+    expect(configured.theme).toBe('user-setting');
+    expect(JSON.stringify(configured)).toContain('user-prompt-hook');
+    expect(JSON.stringify(configured)).toContain('user-tool-hook');
+    expect(
+      JSON.stringify(configured).match(/workspai agent handoff --for-agent codex/g)
+    ).toHaveLength(1);
+    expect(JSON.stringify(configured).match(/workspai agent gate --for-agent codex/g)).toHaveLength(
+      1
+    );
+
+    await manageAgentEnforcementAdapters({
+      operation: 'uninstall',
+      projectPath: web,
+      hosts: ['codex'],
+    });
+    const removed = await fs.readJson(configPath);
+    expect(removed.theme).toBe('user-setting');
+    expect(JSON.stringify(removed)).toContain('user-prompt-hook');
+    expect(JSON.stringify(removed)).toContain('user-tool-hook');
+    expect(JSON.stringify(removed)).not.toContain('workspai agent handoff --for-agent codex');
+    expect(JSON.stringify(removed)).not.toContain('workspai agent gate --for-agent codex');
   });
 });
