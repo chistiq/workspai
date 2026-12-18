@@ -1,0 +1,366 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://workspai.dev/schemas/workspace-intelligence/agent-action-receipt.v1.json",
+  "title": "Workspai agent action receipt",
+  "description": "Process-generated evidence about one observed capability invocation. SHA-256 digests use RFC 8785 canonical JSON and are not digital signatures. The receipt does not attest to model compliance or task completion.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "receiptId",
+    "capabilityId",
+    "capabilityRevision",
+    "issuer",
+    "binding",
+    "scope",
+    "effect",
+    "invocation",
+    "authorization",
+    "verification",
+    "result",
+    "integrity"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "workspai.agent-action-receipt.v1"
+    },
+    "receiptId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "capabilityId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "capabilityRevision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "issuer": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "binding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "server",
+            "name"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "mcp"
+            },
+            "server": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "actionId",
+            "schemaRef"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "agent-task-route"
+            },
+            "actionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "schemaRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "executable",
+            "argv",
+            "cwdAnchor"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "cli"
+            },
+            "executable": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "argv": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "maxItems": 64
+            },
+            "cwdAnchor": {
+              "enum": [
+                "project-root",
+                "workspace-root",
+                "resource-root"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "host",
+            "name"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "host-tool"
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          }
+        }
+      ]
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "cli",
+            "workspace",
+            "project",
+            "resource",
+            "external"
+          ]
+        },
+        "reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      }
+    },
+    "effect": {
+      "enum": [
+        "read",
+        "workspace-metadata-write",
+        "source-write",
+        "execute-project-check",
+        "execute-command",
+        "external-read",
+        "external-write",
+        "verify-evidence"
+      ]
+    },
+    "invocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "startedAt",
+        "completedAt",
+        "exitCode"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "succeeded",
+            "failed"
+          ]
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "exitCode": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "not-applicable",
+                "not-observed",
+                "observed"
+              ]
+            },
+            "value": {
+              "type": "integer"
+            }
+          },
+          "oneOf": [
+            {
+              "properties": {
+                "status": {
+                  "const": "observed"
+                }
+              },
+              "required": [
+                "status",
+                "value"
+              ]
+            },
+            {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "not-applicable",
+                    "not-observed"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "not": {
+                "required": [
+                  "value"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "enforcementOwner"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "not-observed",
+            "granted",
+            "denied",
+            "requires-approval",
+            "not-applicable"
+          ]
+        },
+        "enforcementOwner": {
+          "enum": [
+            "agent-host",
+            "workspai-cli",
+            "external-service",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "taskCompletion"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "not-requested",
+            "pending",
+            "passed",
+            "failed",
+            "not-observed"
+          ]
+        },
+        "taskCompletion": {
+          "const": "not-claimed"
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "sha256",
+        "serialization"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "returned",
+            "error"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "serialization": {
+          "const": "rfc8785-json-utf8"
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "canonicalization",
+        "payloadHash"
+      ],
+      "properties": {
+        "algorithm": {
+          "const": "sha256"
+        },
+        "canonicalization": {
+          "const": "RFC8785"
+        },
+        "payloadHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    }
+  }
+}

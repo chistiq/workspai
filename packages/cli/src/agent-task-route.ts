@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import {
+  AGENT_TASK_ROUTE_CAPABILITIES,
+  AGENT_TASK_ROUTE_SCHEMA_VERSION,
+  type AgentTaskRouteStatus,
+} from './contracts/agent-capability-identifiers.js';
+export { AGENT_TASK_ROUTE_SCHEMA_VERSION } from './contracts/agent-capability-identifiers.js';
 import type { AgentTaskContext, AgentTaskContextSelectionRequired } from './agent-task-context.js';
 import type { WorkspaceProjectCandidate } from './agent-project-selection.js';
 import { inspectAgentExecutionPreflight } from './agent-execution-preflight.js';
@@ -22,7 +28,6 @@ import {
 import type { LifecycleFinding, ProjectLifecycleUnit } from './project-lifecycle-context.js';
 import type { ProjectCheckRequest } from './project-check-declarations.js';
 
-export const AGENT_TASK_ROUTE_SCHEMA_VERSION = 'workspai.agent-task-route.v1' as const;
 export const AGENT_TASK_ROUTE_CONTRACT =
   'contracts/workspace-intelligence/agent-task-route.v1.json';
 export const DEFAULT_AGENT_TASK_ROUTE_MAX_BYTES = 8192;
@@ -44,25 +49,16 @@ type Recovery = Pick<
   'kind' | 'requiredOption' | 'message'
 >;
 
-const capability = {
-  inspect: { id: 'source.inspect', scope: 'project', effect: 'read' },
-  search: { id: 'source.search', scope: 'project', effect: 'read' },
-  access: { id: 'graph.access', scope: 'project', effect: 'read' },
-  test: { id: 'lifecycle.test', scope: 'project', effect: 'execute-project-check' },
-  select: { id: 'lifecycle.select', scope: 'project', effect: 'read' },
-  review: { id: 'lifecycle.review', scope: 'project', effect: 'read' },
-} as const;
-
 type Action =
-  | (typeof capability.inspect & { files: Locator[] })
-  | (typeof capability.search & { cwd: '.' })
-  | (typeof capability.access & {
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.inspect & { files: Locator[] })
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.search & { cwd: '.' })
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.access & {
       when: 'graph-needed';
       approval: 'host-read' | 'canonical-workspace-selection';
       retry: 'same-command' | 'approved-workspace';
       options?: ['--workspace-default', '--workspace'] | ['--workspace'];
     })
-  | (typeof capability.test & {
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.test & {
       when: 'after-source-change';
       cwd: string;
       manifest: string;
@@ -81,13 +77,13 @@ type Action =
       validation?: ProjectTaskValidation;
       stack?: Stack;
     })
-  | (typeof capability.select & {
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.select & {
       when: 'source-path-known';
       cwd: '.';
       executable: 'workspai';
       args: string[];
     })
-  | (typeof capability.review & {
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.review & {
       when: 'after-source-change';
       reason: 'no-suggested-test' | 'requested-checks';
       manifest?: string;
@@ -99,7 +95,7 @@ type Action =
 type RouteBudget = { maxBytes: number; usedBytes: number; accounting: 'utf8-json-with-newline' };
 type Route = {
   schemaVersion: typeof AGENT_TASK_ROUTE_SCHEMA_VERSION;
-  status: 'ready' | 'partial';
+  status: Extract<AgentTaskRouteStatus, 'ready' | 'partial'>;
   scope: Evidence['scope'];
   selection: Evidence['selection'];
   cwdBase: 'canonical-project-root';
@@ -156,7 +152,7 @@ type Route = {
 
 type Refusal = {
   schemaVersion: typeof AGENT_TASK_ROUTE_SCHEMA_VERSION;
-  status: 'project-selection-required' | 'insufficient-budget';
+  status: Extract<AgentTaskRouteStatus, 'project-selection-required' | 'insufficient-budget'>;
   reason: string;
   recovery: Recovery[];
   candidates?: WorkspaceProjectCandidate[];
@@ -296,7 +292,7 @@ function discovery(
             relation: { id: hint.relationId, kind: hint.kind },
           });
           return {
-            action: { ...capability.inspect, files: ranked.slice(0, MAX_FILES) },
+            action: { ...AGENT_TASK_ROUTE_CAPABILITIES.inspect, files: ranked.slice(0, MAX_FILES) },
             directPaths,
           };
         }
@@ -304,8 +300,8 @@ function discovery(
     }
   }
   const action: Action = files.size
-    ? { ...capability.inspect, files: [...files.values()] }
-    : { ...capability.search, cwd: '.' };
+    ? { ...AGENT_TASK_ROUTE_CAPABILITIES.inspect, files: [...files.values()] }
+    : { ...AGENT_TASK_ROUTE_CAPABILITIES.search, cwd: '.' };
   return { action, directPaths };
 }
 
@@ -313,14 +309,14 @@ function graphAccess(graph: Evidence['graph']): Action | undefined {
   if (graph.status !== 'unavailable' || !graph.userAction) return undefined;
   if (graph.userAction.kind === 'request-filesystem-read') {
     return {
-      ...capability.access,
+      ...AGENT_TASK_ROUTE_CAPABILITIES.access,
       when: 'graph-needed',
       approval: 'host-read',
       retry: 'same-command',
     };
   }
   return {
-    ...capability.access,
+    ...AGENT_TASK_ROUTE_CAPABILITIES.access,
     when: 'graph-needed',
     approval: 'canonical-workspace-selection',
     retry: 'approved-workspace',
@@ -336,7 +332,7 @@ function selectLifecycle(
   browserRequested?: boolean
 ): Action {
   return {
-    ...capability.select,
+    ...AGENT_TASK_ROUTE_CAPABILITIES.select,
     when: 'source-path-known',
     cwd: '.',
     executable: 'workspai',
@@ -434,7 +430,7 @@ function verification(input: {
   }
   if (validation?.requestedChecks) {
     return {
-      ...capability.review,
+      ...AGENT_TASK_ROUTE_CAPABILITIES.review,
       when: 'after-source-change',
       reason: 'requested-checks',
       ...(unit && projectFile(input.root, unit.manifest) ? { manifest: unit.manifest } : {}),
@@ -455,7 +451,7 @@ function verification(input: {
     const { command, cwd, preflight, confidence } = stage;
     const argvSequence = stage.argvSequence ?? literalCheckArgv(command);
     return {
-      ...capability.test,
+      ...AGENT_TASK_ROUTE_CAPABILITIES.test,
       when: 'after-source-change',
       cwd,
       manifest: stage.ownerManifest ?? unit.manifest,
@@ -485,7 +481,7 @@ function verification(input: {
       (lifecycle.status === 'ready' && lifecycle.units.length === 1))
   ) {
     return {
-      ...capability.review,
+      ...AGENT_TASK_ROUTE_CAPABILITIES.review,
       when: 'after-source-change',
       reason: 'no-suggested-test',
       ...(lifecycle.finding ? { finding: lifecycle.finding } : {}),

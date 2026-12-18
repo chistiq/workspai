@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import readline from 'node:readline';
 
@@ -39,6 +40,16 @@ import {
   listProofCarryingChanges,
   validateProofCarryingChangeCapsule,
 } from './proof-carrying-change.js';
+import {
+  buildAgentActionReceipt,
+  buildAgentCapabilityCatalog,
+  findMcpCapability,
+  workspaceMcpTools,
+  type AgentCapabilityEffect,
+  type AgentCapabilityOwner,
+  type AgentCapabilityScope,
+} from './contracts/agent-capability-contract.js';
+import { validateMcpCapabilityInput } from './contracts/agent-capability-validation.js';
 
 const AGENT_REPORTS_INDEX_PATH = WORKSPACE_INTELLIGENCE_ARTIFACTS.agentIndex;
 const ARTIFACT_SCHEMA_CONTRACT_BY_PATH = new Map<string, string>(
@@ -78,238 +89,9 @@ type JsonRpcRequest = {
   params?: Record<string, unknown>;
 };
 
-type McpTool = {
-  name: string;
-  title: string;
-  description: string;
-  inputSchema: {
-    type: 'object';
-    properties: Record<string, unknown>;
-    required?: string[];
-    additionalProperties: false;
-  };
-  outputSchema: Record<string, unknown>;
-  annotations: {
-    readOnlyHint: true;
-    destructiveHint: false;
-    idempotentHint: true;
-    openWorldHint: false;
-  };
-};
+type McpTool = ReturnType<typeof workspaceMcpTools>[number];
 
-const TOOL_OUTPUT_SCHEMA = {
-  type: 'object',
-  properties: {
-    data: true,
-    error: {
-      type: 'object',
-      properties: {
-        code: { type: 'string' },
-        message: { type: 'string' },
-      },
-      required: ['code', 'message'],
-      additionalProperties: false,
-    },
-  },
-  oneOf: [{ required: ['data'] }, { required: ['error'] }],
-  additionalProperties: false,
-} as const;
-
-const READ_TOOL_ANNOTATIONS = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false,
-} as const;
-
-const READ_TOOLS: McpTool[] = (
-  [
-    {
-      name: 'getWorkspaceModel',
-      description: 'Read workspace-model.json',
-      inputSchema: { type: 'object', properties: {} },
-    },
-    {
-      name: 'getWorkspaceKnowledgeGraph',
-      description: 'Read the current proof-backed workspace knowledge graph artifact',
-      inputSchema: { type: 'object', properties: {} },
-    },
-    {
-      name: 'getWorkspaceEvaluation',
-      description:
-        'Read the live or finalized provenance-aware model usage and verified-outcome report',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          live: {
-            type: 'boolean',
-            description: 'Read the live report instead of the finalized last-run report',
-          },
-        },
-      },
-    },
-    {
-      name: 'queryWorkspaceEntities',
-      description: 'List workspace knowledge entities, optionally filtered by kind',
-      inputSchema: {
-        type: 'object',
-        properties: { kind: { type: 'string', description: 'Optional entity kind' } },
-      },
-    },
-    {
-      name: 'searchWorkspaceGraph',
-      description: 'Return bounded, proof-carrying workspace context matching a text query',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', description: 'Text, path, symbol, service, or concept to find' },
-          kind: { type: 'string', description: 'Optional entity kind filter' },
-          projectId: { type: 'string', description: 'Optional canonical project id filter' },
-          limit: { type: 'integer', minimum: 1, maximum: 100, default: 12 },
-        },
-        required: ['query'],
-      },
-    },
-    {
-      name: 'prepareProjectTaskContext',
-      description:
-        'Prepare bounded, read-only grounding, project Graph evidence and nearest manifest-backed checks for one task; missing Workspai evidence does not block native project work',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          task: { type: 'string', minLength: 1, maxLength: 4096 },
-          projectId: {
-            type: 'string',
-            minLength: 1,
-            description: 'Exact registered project id from the canonical workspace model',
-          },
-          path: {
-            type: 'string',
-            description:
-              'Optional project-relative source or manifest path for lifecycle selection',
-          },
-          limit: { type: 'integer', minimum: 1, maximum: 12, default: 8 },
-          maxBytes: { type: 'integer', minimum: 8192, maximum: 131072, default: 32768 },
-        },
-        required: ['task', 'projectId'],
-      },
-    },
-    {
-      name: 'getWorkspaceGraphEvidence',
-      description: 'Resolve portable evidence for a knowledge graph entity or relation',
-      inputSchema: {
-        type: 'object',
-        properties: { query: { type: 'string' } },
-        required: ['query'],
-      },
-    },
-    {
-      name: 'findWorkspaceGraphPath',
-      description: 'Find a shortest proof-carrying path between two workspace entities',
-      inputSchema: {
-        type: 'object',
-        properties: { from: { type: 'string' }, to: { type: 'string' } },
-        required: ['from', 'to'],
-      },
-    },
-    {
-      name: 'getEvidenceIndex',
-      description: 'Read agent reports INDEX.json',
-      inputSchema: { type: 'object', properties: {} },
-    },
-    {
-      name: 'getBlockers',
-      description: 'Aggregate blocking reasons from verify, explain, and contract-verify reports',
-      inputSchema: { type: 'object', properties: {} },
-    },
-    {
-      name: 'getSafeCommands',
-      description: 'Read safe commands from workspace-context-agent.json',
-      inputSchema: { type: 'object', properties: {} },
-    },
-    {
-      name: 'getProjectContext',
-      description: 'Read scoped project context from workspace-context-agent.json',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          project: {
-            type: 'string',
-            description: 'Optional project name; defaults to active scope',
-          },
-        },
-      },
-    },
-    {
-      name: 'getArtifact',
-      description: 'Read one workspace-relative artifact path',
-      inputSchema: {
-        type: 'object',
-        properties: { relativePath: { type: 'string' } },
-        required: ['relativePath'],
-      },
-    },
-    {
-      name: 'listOperationalSkills',
-      description: 'Read workspace-skills-index.json',
-      inputSchema: { type: 'object', properties: {} },
-    },
-    {
-      name: 'getWorkspaceExplain',
-      description: 'Build or read workspace explain report',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          target: {
-            type: 'string',
-            description:
-              'release-blocked | project:<name> | blocker:<id> | trace:<diffRef> | <project>',
-          },
-        },
-      },
-    },
-    {
-      name: 'listProofCarryingChanges',
-      description:
-        'List proof-carrying changes with lifecycle, assurance, blockers, and integrity state',
-      inputSchema: { type: 'object', properties: {} },
-    },
-    {
-      name: 'getProofCarryingChange',
-      description:
-        'Read the ledger-derived state and architecture-aware assurance capsule for one change',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          changeId: { type: 'string', description: 'Canonical proof-carrying change id' },
-        },
-        required: ['changeId'],
-      },
-    },
-    {
-      name: 'validateProofCarryingChange',
-      description:
-        'Replay and validate one proof-carrying capsule and all hash-bound evidence references',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          changeId: { type: 'string', description: 'Canonical proof-carrying change id' },
-        },
-        required: ['changeId'],
-      },
-    },
-  ] as Array<{
-    name: string;
-    description: string;
-    inputSchema: Omit<McpTool['inputSchema'], 'additionalProperties'>;
-  }>
-).map((tool) => ({
-  ...tool,
-  title: tool.name.replace(/([a-z])([A-Z])/g, '$1 $2'),
-  inputSchema: { ...tool.inputSchema, additionalProperties: false as const },
-  outputSchema: TOOL_OUTPUT_SCHEMA,
-  annotations: READ_TOOL_ANNOTATIONS,
-}));
+const READ_TOOLS: McpTool[] = workspaceMcpTools();
 
 function isSafeRelativePath(relativePath: string): boolean {
   const normalized = relativePath.trim().replace(/\\/g, '/');
@@ -413,19 +195,33 @@ async function invokeTool(
   name: string,
   args: Record<string, unknown>
 ): Promise<unknown> {
-  switch (name) {
-    case 'getWorkspaceModel':
+  const capability = findMcpCapability(name);
+  if (!capability) throw new Error(`Unknown tool: ${name}`);
+  switch (capability.id) {
+    case 'agent.capabilities.search':
+      return buildAgentCapabilityCatalog({
+        ...(typeof args.query === 'string' ? { query: args.query } : {}),
+        ...(typeof args.scope === 'string' ? { scope: args.scope as AgentCapabilityScope } : {}),
+        ...(typeof args.effect === 'string'
+          ? { effect: args.effect as AgentCapabilityEffect }
+          : {}),
+        ...(typeof args.owner === 'string' ? { owner: args.owner as AgentCapabilityOwner } : {}),
+        ...(typeof args.offset === 'number' ? { offset: args.offset } : {}),
+        ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+        includeSchemas: args.includeSchemas === true,
+      });
+    case 'workspace.model.read':
       return readJsonArtifact(workspacePath, WORKSPACE_MODEL_REPORT_PATH);
-    case 'getWorkspaceKnowledgeGraph':
+    case 'workspace.graph.read':
       return readJsonArtifact(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph);
-    case 'getWorkspaceEvaluation':
+    case 'workspace.evaluation.read':
       return readJsonArtifact(
         workspacePath,
         args.live === true
           ? WORKSPACE_INTELLIGENCE_ARTIFACTS.evaluationLive
           : WORKSPACE_INTELLIGENCE_ARTIFACTS.evaluationLastRun
       );
-    case 'queryWorkspaceEntities': {
+    case 'workspace.graph.entities': {
       const graph = (await readJsonArtifact(
         workspacePath,
         WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph
@@ -438,7 +234,7 @@ async function invokeTool(
         entities: queryKnowledgeEntities(graph, kind || undefined),
       };
     }
-    case 'searchWorkspaceGraph': {
+    case 'workspace.graph.search': {
       const graph = (await readJsonArtifact(
         workspacePath,
         WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph
@@ -455,7 +251,7 @@ async function invokeTool(
         projection: 'agent',
       });
     }
-    case 'prepareProjectTaskContext': {
+    case 'project.task-context.prepare': {
       const model = (await readJsonArtifact(
         workspacePath,
         WORKSPACE_INTELLIGENCE_ARTIFACTS.model
@@ -479,7 +275,7 @@ async function invokeTool(
         maxBytes: typeof args.maxBytes === 'number' ? args.maxBytes : undefined,
       });
     }
-    case 'getWorkspaceGraphEvidence': {
+    case 'workspace.graph.evidence': {
       const graph = (await readJsonArtifact(
         workspacePath,
         WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph
@@ -487,7 +283,7 @@ async function invokeTool(
       if (!graph) return null;
       return queryKnowledgeEvidence(graph, String(args.query ?? ''));
     }
-    case 'findWorkspaceGraphPath': {
+    case 'workspace.graph.path': {
       const graph = (await readJsonArtifact(
         workspacePath,
         WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph
@@ -495,18 +291,18 @@ async function invokeTool(
       if (!graph) return null;
       return queryKnowledgePath(graph, String(args.from ?? ''), String(args.to ?? ''));
     }
-    case 'getEvidenceIndex':
+    case 'workspace.evidence-index.read':
       return readJsonArtifact(workspacePath, AGENT_REPORTS_INDEX_PATH);
-    case 'getBlockers':
+    case 'workspace.blockers.read':
       return collectBlockers(workspacePath);
-    case 'getSafeCommands': {
+    case 'workspace.safe-commands.read': {
       const context = (await readJsonArtifact(
         workspacePath,
         WORKSPACE_CONTEXT_AGENT_REPORT_PATH
       )) as { safeCommands?: unknown[] } | null;
       return { safeCommands: context?.safeCommands ?? [] };
     }
-    case 'getProjectContext': {
+    case 'project.context.read': {
       const context = (await readJsonArtifact(
         workspacePath,
         WORKSPACE_CONTEXT_AGENT_REPORT_PATH
@@ -538,13 +334,13 @@ async function invokeTool(
         safeCommands: context.safeCommands ?? [],
       };
     }
-    case 'getArtifact': {
+    case 'workspace.artifact.read': {
       const relativePath = String(args.relativePath ?? '').trim();
       return readJsonArtifact(workspacePath, relativePath);
     }
-    case 'listOperationalSkills':
+    case 'workspace.skills-index.read':
       return readJsonArtifact(workspacePath, WORKSPACE_SKILLS_INDEX_PATH);
-    case 'getWorkspaceExplain': {
+    case 'workspace.explain.read': {
       const targetRaw = String(args.target ?? 'release-blocked').trim();
       const target = parseWorkspaceExplainTarget(targetRaw);
       if (!target) {
@@ -556,21 +352,21 @@ async function invokeTool(
       }
       return buildWorkspaceExplain({ workspacePath, target });
     }
-    case 'listProofCarryingChanges':
+    case 'workspace.changes.list':
       return listProofCarryingChanges({ workspacePath });
-    case 'getProofCarryingChange':
+    case 'workspace.change.read':
       return inspectProofCarryingChange({
         workspacePath,
         changeId: String(args.changeId ?? '').trim(),
         operation: 'status',
       });
-    case 'validateProofCarryingChange':
+    case 'workspace.change.validate':
       return validateProofCarryingChangeCapsule({
         workspacePath,
         changeId: String(args.changeId ?? '').trim(),
       });
     default:
-      throw new Error(`Unknown tool: ${name}`);
+      throw new Error(`Capability has no MCP dispatcher: ${capability.id}`);
   }
 }
 
@@ -621,50 +417,94 @@ function writeError(id: number | string | null | undefined, message: string, cod
   );
 }
 
-function toolResult(data: unknown): Record<string, unknown> {
+function toolResult(
+  data: unknown,
+  receipt: ReturnType<typeof buildAgentActionReceipt>
+): Record<string, unknown> {
   const structuredContent = { data };
   return {
-    content: [{ type: 'text', text: JSON.stringify(structuredContent, null, 2) }],
+    content: [{ type: 'text', text: JSON.stringify({ data, receipt }, null, 2) }],
     structuredContent,
+    _meta: { 'workspai.dev/action-receipt': receipt },
     isError: false,
   };
 }
 
-function toolError(code: string, message: string): Record<string, unknown> {
+function toolError(
+  code: string,
+  message: string,
+  receipt: ReturnType<typeof buildAgentActionReceipt>
+): Record<string, unknown> {
   const structuredContent = { error: { code, message } };
   return {
-    content: [{ type: 'text', text: message }],
+    content: [
+      { type: 'text', text: message },
+      { type: 'text', text: JSON.stringify({ receipt }, null, 2) },
+    ],
     structuredContent,
+    _meta: { 'workspai.dev/action-receipt': receipt },
     isError: true,
   };
 }
 
+function invocationScope(tool: McpTool, args: Record<string, unknown>): AgentCapabilityScope {
+  const capability = findMcpCapability(tool.name);
+  if (!capability) return 'cli';
+  if (
+    tool.name === 'prepareProjectTaskContext' ||
+    (tool.name === 'searchWorkspaceGraph' && typeof args.projectId === 'string') ||
+    (tool.name === 'getProjectContext' && typeof args.project === 'string')
+  ) {
+    return 'project';
+  }
+  return capability.scopes.includes('workspace') ? 'workspace' : (capability.scopes[0] ?? 'cli');
+}
+
+function invocationReceipt(
+  tool: McpTool,
+  args: Record<string, unknown>,
+  workspacePath: string,
+  startedAt: string,
+  status: 'succeeded' | 'failed',
+  result: unknown
+): ReturnType<typeof buildAgentActionReceipt> {
+  const capability = findMcpCapability(tool.name);
+  if (!capability) throw new Error(`Unknown capability for MCP tool: ${tool.name}`);
+  const binding = capability.bindings.find(
+    (candidate) =>
+      candidate.protocol === 'mcp' &&
+      candidate.server === 'workspai-workspace-mcp' &&
+      candidate.name === tool.name
+  );
+  if (!binding || capability.effects.length !== 1) {
+    throw new Error(`Capability invocation binding or effect is ambiguous: ${capability.id}`);
+  }
+  const [effect] = capability.effects;
+  if (!effect || !capability.scopes.includes(invocationScope(tool, args))) {
+    throw new Error(`Capability descriptor does not declare this invocation: ${capability.id}`);
+  }
+  const scope = invocationScope(tool, args);
+  const projectReference =
+    scope === 'project' ? String(args.projectId ?? args.project ?? 'active-project') : 'workspace';
+  const scopeReference = createHash('sha256')
+    .update(`${path.resolve(workspacePath)}\0${scope}\0${projectReference}`, 'utf8')
+    .digest('hex');
+  return buildAgentActionReceipt({
+    capabilityId: capability.id,
+    capabilityRevision: capability.revision,
+    binding,
+    scope: { kind: scope, reference: `sha256:${scopeReference}` },
+    effect,
+    startedAt,
+    completedAt: new Date().toISOString(),
+    status,
+    result,
+    enforcementOwner: 'agent-host',
+  });
+}
+
 function validateToolArguments(tool: McpTool, args: Record<string, unknown>): string | null {
-  for (const required of tool.inputSchema.required ?? []) {
-    if (!(required in args)) return `Missing required argument: ${required}`;
-  }
-  for (const [key, value] of Object.entries(args)) {
-    const property = tool.inputSchema.properties[key] as Record<string, unknown> | undefined;
-    if (!property) return `Unknown argument for ${tool.name}: ${key}`;
-    if (property.type === 'string' && typeof value !== 'string') {
-      return `Argument ${key} must be a string`;
-    }
-    if (property.type === 'boolean' && typeof value !== 'boolean') {
-      return `Argument ${key} must be a boolean`;
-    }
-    if (property.type === 'integer' && (!Number.isInteger(value) || typeof value !== 'number')) {
-      return `Argument ${key} must be an integer`;
-    }
-    if (typeof value === 'number') {
-      if (typeof property.minimum === 'number' && value < property.minimum) {
-        return `Argument ${key} must be at least ${property.minimum}`;
-      }
-      if (typeof property.maximum === 'number' && value > property.maximum) {
-        return `Argument ${key} must be at most ${property.maximum}`;
-      }
-    }
-  }
-  return null;
+  return validateMcpCapabilityInput(tool.name, args);
 }
 
 export async function runWorkspaceMcpServe(input: { workspacePath: string }): Promise<void> {
@@ -694,7 +534,7 @@ export async function runWorkspaceMcpServe(input: { workspacePath: string }): Pr
             supportedVersions: [MCP_MODERN_PROTOCOL_VERSION],
             capabilities: { tools: { listChanged: false } },
             instructions:
-              'Use bounded Workspai graph search before requesting complete workspace artifacts.',
+              'Use searchAgentCapabilities to discover versioned tool contracts, then use bounded Workspai graph search before requesting complete workspace artifacts. Tool-call receipts report only observed server execution; they do not prove model compliance or task completion.',
           },
           true
         );
@@ -729,6 +569,7 @@ export async function runWorkspaceMcpServe(input: { workspacePath: string }): Pr
               inputSchema: tool.inputSchema,
               outputSchema: tool.outputSchema,
               annotations: tool.annotations,
+              _meta: tool._meta,
             })),
           },
           modern
@@ -755,26 +596,60 @@ export async function runWorkspaceMcpServe(input: { workspacePath: string }): Pr
           params?.arguments && typeof params.arguments === 'object'
             ? (params.arguments as Record<string, unknown>)
             : {};
+        const startedAt = new Date().toISOString();
         const validationError = validateToolArguments(tool, toolArgs);
         if (validationError) {
-          writeResponse(id, toolError('invalid_arguments', validationError), modern);
+          const error = { code: 'invalid_arguments', message: validationError };
+          writeResponse(
+            id,
+            toolError(
+              error.code,
+              error.message,
+              invocationReceipt(tool, toolArgs, workspacePath, startedAt, 'failed', { error })
+            ),
+            modern
+          );
           continue;
         }
         try {
           const content = await invokeTool(workspacePath, toolName, toolArgs);
-          writeResponse(
-            id,
-            content == null
-              ? toolError('artifact_not_found', `${toolName} returned no current workspace data`)
-              : toolResult(content),
-            modern
-          );
+          if (content == null) {
+            const error = {
+              code: 'artifact_not_found',
+              message: `${toolName} returned no current workspace data`,
+            };
+            writeResponse(
+              id,
+              toolError(
+                error.code,
+                error.message,
+                invocationReceipt(tool, toolArgs, workspacePath, startedAt, 'failed', { error })
+              ),
+              modern
+            );
+          } else {
+            writeResponse(
+              id,
+              toolResult(
+                content,
+                invocationReceipt(tool, toolArgs, workspacePath, startedAt, 'succeeded', {
+                  data: content,
+                })
+              ),
+              modern
+            );
+          }
         } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const failure = { code: 'tool_execution_failed', message };
           writeResponse(
             id,
             toolError(
-              'tool_execution_failed',
-              error instanceof Error ? error.message : String(error)
+              failure.code,
+              failure.message,
+              invocationReceipt(tool, toolArgs, workspacePath, startedAt, 'failed', {
+                error: failure,
+              })
             ),
             modern
           );
@@ -796,5 +671,7 @@ export async function invokeMcpToolForTest(
   name: string,
   args: Record<string, unknown> = {}
 ): Promise<unknown> {
+  const validationError = validateMcpCapabilityInput(name, args);
+  if (validationError) throw new Error(validationError);
   return invokeTool(path.resolve(workspacePath), name, args);
 }

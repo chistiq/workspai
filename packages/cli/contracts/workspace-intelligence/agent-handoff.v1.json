@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://workspai.dev/schemas/workspace-intelligence/agent-handoff.v1.json",
   "title": "Workspai Agent Handoff",
-  "description": "Machine-local generic host response. A prepared receipt identifies the generated route. It carries no assertion that the host delivered it or executed a tool.",
+  "description": "Machine-local generic host response. A prepared receipt identifies the generated route; route capabilities are versioned and separately hashed. It carries no assertion that the host delivered it or executed a tool.",
   "type": "object",
   "required": ["schemaVersion", "status"],
   "properties": {
@@ -17,6 +17,22 @@
           "type": "object",
           "$ref": "agent-task-route.v1.json",
           "properties": { "status": { "enum": ["ready", "partial"] } }
+        },
+        "capabilityCatalog": {
+          "type": "object",
+          "required": ["schemaVersion", "contractPath"],
+          "properties": {
+            "schemaVersion": { "const": "workspai.agent-capability-catalog.v1" },
+            "contractPath": { "const": "contracts/workspace-intelligence/agent-capability-catalog.v1.json" }
+          },
+          "additionalProperties": false
+        },
+        "capabilities": {
+          "$ref": "agent-capability-packet.v1.json#/properties/capabilities"
+        },
+        "capabilityHash": {
+          "description": "SHA-256 of RFC 8785 canonical UTF-8 capability descriptor array; an integrity hash, not a signature.",
+          "$ref": "#/$defs/digest"
         },
         "projectRoot": {
           "description": "Absolute machine-local execution root. Do not copy into portable evidence.",

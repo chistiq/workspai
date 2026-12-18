@@ -106,6 +106,21 @@
       "contractPath": "contracts/workspace-intelligence/agent-task-route.v1.json",
       "publication": "json-schema"
     },
+    "agentCapabilityCatalog": {
+      "schemaVersion": "workspai.agent-capability-catalog.v1",
+      "contractPath": "contracts/workspace-intelligence/agent-capability-catalog.v1.json",
+      "publication": "json-schema"
+    },
+    "agentCapabilityPacket": {
+      "schemaVersion": "workspai.agent-capability-packet.v1",
+      "contractPath": "contracts/workspace-intelligence/agent-capability-packet.v1.json",
+      "publication": "json-schema"
+    },
+    "agentActionReceipt": {
+      "schemaVersion": "workspai.agent-action-receipt.v1",
+      "contractPath": "contracts/workspace-intelligence/agent-action-receipt.v1.json",
+      "publication": "json-schema"
+    },
     "agentHandoff": {
       "schemaVersion": "workspai.agent-handoff.v1",
       "contractPath": "contracts/workspace-intelligence/agent-handoff.v1.json",

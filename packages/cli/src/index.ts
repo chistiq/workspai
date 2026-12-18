@@ -9101,11 +9101,11 @@ agentCommand
     `Agent host identifier (${AGENT_ENTRY_HOST_IDS.join('|')}; orca aliases grok)`,
     'generic'
   )
-  .option('--view <view>', 'Context representation: full (default) or route')
+  .option('--view <view>', 'Context representation: full (default), route, or capabilities packet')
   .option('--limit <count>', 'Maximum project-scoped Graph matches (1–12; full 8, route 4)')
   .option(
     '--max-bytes <bytes>',
-    'UTF-8 JSON budget: full 8192–131072 (default 32768), route 1024–131072 (default 8192)'
+    'UTF-8 JSON budget: full 8192–131072 (default 32768), route 1024–131072 (default 8192), capabilities packet 1024–131072 (default 24576; route sub-budget capped at 8192)'
   )
   .option('--strict', 'Exit nonzero when the bounded context packet cannot be produced')
   .action(
@@ -9128,8 +9128,13 @@ agentCommand
         if ((options.task !== undefined) === (options.taskStdin === true)) {
           throw new Error('Supply exactly one of --task <request> or --task-stdin.');
         }
-        if (options.view !== undefined && options.view !== 'full' && options.view !== 'route') {
-          throw new Error('--view must be full or route.');
+        if (
+          options.view !== undefined &&
+          options.view !== 'full' &&
+          options.view !== 'route' &&
+          options.view !== 'capabilities'
+        ) {
+          throw new Error('--view must be full, route, or capabilities.');
         }
         let task = options.task;
         if (options.taskStdin) {
@@ -9144,7 +9149,7 @@ agentCommand
         }
         const { buildAgentTaskContext } = await import('./agent-task-context.js');
         const { readAgentTaskHintsJson } = await import('./agent-task-hints.js');
-        const output = await buildAgentTaskContext({
+        const taskContextInput = {
           projectPath: options.project ?? process.cwd(),
           projectSelected: options.project !== undefined,
           canonicalWorkspacePath: options.workspace,
@@ -9154,10 +9159,35 @@ agentCommand
           ...(options.hints === undefined ? {} : { hints: readAgentTaskHintsJson(options.hints) }),
           ...(options.path === undefined ? {} : { path: options.path }),
           forAgent: options.forAgent,
-          view: options.view,
           limit: options.limit === undefined ? undefined : Number(options.limit),
           maxBytes: options.maxBytes,
-        });
+        };
+        let output: { status: string };
+        if (options.view === 'capabilities') {
+          const packetMaxBytes =
+            options.maxBytes === undefined ? 24 * 1024 : Number(options.maxBytes);
+          if (
+            !Number.isSafeInteger(packetMaxBytes) ||
+            packetMaxBytes < 1024 ||
+            packetMaxBytes > 131_072
+          ) {
+            throw new Error('--max-bytes for capabilities must be an integer from 1024 to 131072.');
+          }
+          const routeMaxBytes = Math.max(1024, Math.min(8192, packetMaxBytes - 4096));
+          const route = await buildAgentTaskContext({
+            ...taskContextInput,
+            view: 'route',
+            maxBytes: routeMaxBytes,
+          });
+          const { buildAgentCapabilityPacket } =
+            await import('./contracts/agent-capability-contract.js');
+          output = buildAgentCapabilityPacket(route, packetMaxBytes);
+        } else {
+          output = await buildAgentTaskContext({
+            ...taskContextInput,
+            view: options.view ?? 'full',
+          });
+        }
         console.log(JSON.stringify(output));
         // Selection/budget refusal is a valid, actionable response. Keep the default
         // transport successful so agent hosts deliver its JSON recovery hints.

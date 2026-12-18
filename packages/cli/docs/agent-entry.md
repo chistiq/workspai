@@ -49,6 +49,55 @@ Reuse a current host-delivered route. Join each action's `cwd` to the canonical
 project root and set the execution tool's working directory. A project entry
 uses the `workspace:` contract locator for cross-project work.
 
+For adapters that need one task-scoped packet containing both route actions and
+their versioned capability descriptors, request `--view capabilities`:
+
+```bash
+cat request.txt | workspai agent context --project "<verified project root>" \
+  --task-stdin --view capabilities --strict
+```
+
+This composes the existing `agent-task-route.v1` result without changing that
+public contract. The packet binds each route action to its owner, scope, effect,
+approval policy, adapter binding, descriptor revision and observation state.
+The CLI emits host availability, permission, execution and model compliance as
+`not-observed`. The packet schema permits an adapter to enrich these fields
+only with an observer ID, timestamp and evidence references. Those references
+are adapter claims, not signatures; a packet hash does not authenticate them.
+The packet has its own bounded UTF-8 budget and RFC 8785 SHA-256 integrity hash.
+
+## Shared capability contract
+
+The CLI and MCP server use the same registry. `agent context --view
+capabilities` returns only descriptors relevant to that task route; MCP clients
+can call `searchAgentCapabilities` to discover and page through the CLI
+catalog. It does not enumerate tools installed by an editor or connector.
+`includeSchemas: true` opts into the input and output schemas so default
+discovery stays small. MCP outputs use a stable result envelope; each data
+payload keeps its own artifact contract. Every MCP `tools/list` descriptor and
+runtime argument validator is projected from the registry.
+
+Capability IDs are stable names; increment `revision` when a descriptor's
+invocation contract changes. Bindings support Workspai MCP tools, route actions,
+CLI operations and host-native tools. A host or connector can contribute a
+descriptor using the same schema; the CLI only reports integrations it actually
+implements. In particular, a `host-tool` binding describes an adapter contract,
+not an assertion that the tool is installed, authenticated or available.
+
+MCP tool calls return an `agent-action-receipt.v1` with the invoked capability
+revision, binding, requested scope, observed invocation outcome, result digest
+and verification state. It contains no prompt or source payload. RFC 8785
+canonicalization makes the SHA-256 digests reproducible, but a digest is not a
+signature or proof that the model complied or completed the task. Native host
+tool calls and command exit codes remain `not-observed` until the host reports
+them through its own adapter; receipts do not infer them from model text.
+
+Schemas are published in
+[`contracts/workspace-intelligence/`](../contracts/workspace-intelligence/)
+and mirrored into the VS Code contract source during shared-contract sync.
+See the [capability contract guide](./agent-capability-contract.md) for field
+semantics, versioning and adapter contribution rules.
+
 ## Discoverable entry versus observed use
 
 Managed project entry uses one compact shared policy in `AGENTS.md`. Detailed
@@ -91,6 +140,9 @@ A host adapter can call `workspai agent handoff` before sending a project task
 to the model. The command accepts one JSON event on stdin and returns one JSON
 response. It calls the same bounded project task route used by `agent context`.
 The input is limited to 128 KiB and the embedded route to 8 KiB.
+Prepared handoffs include the route's versioned capability descriptors and a
+separate capability hash; the existing route and route hash stay unchanged.
+The hash detects descriptor-payload changes but is not a signature.
 
 Use the host's session directory or pass an explicitly selected absolute root
 with `--project`. The CLI validates the canonical Workspai binding. From a
@@ -146,11 +198,11 @@ Use `workspai agent enforcement status --project "<canonical project root>"`
 to inspect configured entries; host activation and trust cannot be inferred by
 the CLI. Use `uninstall` to remove only Workspai-owned entries.
 
-| Host        | Prompt route event      | Pre-tool event | Gate response |
-| ----------- | ----------------------- | -------------- | ------------- |
-| Codex       | `UserPromptSubmit`      | `PreToolUse`   | Native `hookSpecificOutput.permissionDecision` |
-| Claude Code | `UserPromptSubmit`      | `PreToolUse`   | Native `hookSpecificOutput.permissionDecision` |
-| Gemini CLI  | `BeforeAgent`           | `BeforeTool`   | `decision: allow / deny` |
+| Host        | Prompt route event      | Pre-tool event           | Gate response                                                                                            |
+| ----------- | ----------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Codex       | `UserPromptSubmit`      | `PreToolUse`             | Native `hookSpecificOutput.permissionDecision`                                                           |
+| Claude Code | `UserPromptSubmit`      | `PreToolUse`             | Native `hookSpecificOutput.permissionDecision`                                                           |
+| Gemini CLI  | `BeforeAgent`           | `BeforeTool`             | `decision: allow / deny`                                                                                 |
 | Copilot CLI | `userPromptTransformed` | Not installed by the CLI | Route injection only; invoke the handoff from a Copilot CLI hook that consumes transformed-prompt output |
 
 Each gated host receives its own documented payload and output shape. Copilot

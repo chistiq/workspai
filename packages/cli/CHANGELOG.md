@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.86.0] - 2026-12-18
+
+### Added
+
+- Add a versioned, model-neutral capability catalog for CLI MCP tools, scoped
+  task-route actions, and adapter-contributed host capabilities.
+- Add `agent context --view capabilities` to join a canonical task route with
+  only its relevant descriptors, preserving the existing task-route contract
+  and hash.
+- Add read-only MCP capability discovery with query, owner, scope, and effect
+  filters, bounded pagination, and opt-in input/output schemas.
+- Add MCP invocation receipts with capability revision, declared scope and
+  effect, observed server outcome, result digest, and explicit verification
+  boundaries.
+
+### Changed
+
+- Include route-specific capability descriptors and a separate capability
+  hash in prepared agent handoffs without changing the existing route hash.
+- Generate and synchronize the capability schemas with the shared CLI and
+  extension contract sources.
+
+### Security
+
+- Validate MCP inputs against each published capability schema and keep
+  host-owned availability, authorization, model compliance, and task completion
+  unobserved unless an adapter supplies attributable evidence.
+- Keep prompts, secrets, source payloads, and unrestricted argument values out
+  of invocation receipts; treat hashes as integrity identifiers, not signatures.
+
+### Fixed
+
+- Make conditional host and capability observation schemas compile under AJV
+  strict mode by declaring provenance fields in each conditional schema.
+- Preserve artifact-path boundary errors for traversal and absolute paths while
+  rejecting an empty required path through the MCP input contract.
+
 ## [0.85.0] - 2026-12-18
 
 ### Added

@@ -284,7 +284,10 @@ describe('workspace mcp blockers aggregation', () => {
         relativePath: '.workspai/missing.json',
       })
     ).resolves.toBeNull();
-    for (const unsafe of ['', '../secret.json', '/tmp/secret.json', '.workspai/../secret.json']) {
+    await expect(
+      invokeMcpToolForTest(workspacePath, 'getArtifact', { relativePath: '' })
+    ).rejects.toThrow(/relativePath/);
+    for (const unsafe of ['../secret.json', '/tmp/secret.json', '.workspai/../secret.json']) {
       await expect(
         invokeMcpToolForTest(workspacePath, 'getArtifact', { relativePath: unsafe })
       ).rejects.toThrow(/Unsafe artifact path/);

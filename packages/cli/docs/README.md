@@ -89,6 +89,7 @@ Looking for a specific feature, integration, or contract? Open the complete inde
 | [goal-packs.md](./goal-packs.md)                                                               | Plain-language intent compilation, scope/evidence binding, agent handoff, and mutation boundary                                |
 | [proof-carrying-change.md](./proof-carrying-change.md)                                         | Generation-pinned Decisions ledger, predicted-vs-actual Graph delta, receipts, verification, and capsule validation            |
 | [agent-entry.md](./agent-entry.md)                                                             | Host-native discovery, canonical evidence preflight, receipt status, privacy, and consumer integration                         |
+| [agent-capability-contract.md](./agent-capability-contract.md)                                 | Versioned model-neutral tool catalog, task packet, adapter bindings, and observed invocation receipts                          |
 | [agent-framework-adapters.md](./agent-framework-adapters.md)                                   | Framework-neutral kit/attach contract, admitted Microsoft pins, implemented OpenAI adapters pending admission, and conformance |
 | [model-gateways.md](./model-gateways.md)                                                       | AI Gateway category, OpenRouter Client SDK baselines, routing/privacy policy, and lifecycle                                    |
 | [workspace-knowledge-graph.md](./workspace-knowledge-graph.md)                                 | Graph quickstart, proof model, AI/MCP consumption, performance, and honest token-efficiency measurement                        |
@@ -114,6 +115,8 @@ Looking for a specific feature, integration, or contract? Open the complete inde
 - Scaffold a frontend app: [commands-reference.md](./commands-reference.md) (`create project nextjs <name>`)
 - Canonical intelligence gate: `workspace intelligence run --for-agent generic --strict --json`
 - Project task entry: `agent context --project . --task-stdin --for-agent generic --view route`
+- Task capability packet: `agent context --project . --task-stdin --view capabilities`
+- Capability discovery: MCP `searchAgentCapabilities` with filters and pagination
 - Standalone entry audit without a task: `agent bootstrap --for-agent <host> --json`
 - Governed agent runtime: `agent framework attach --project <name> --runtime <python|dotnet|node> --name <agent>`
 - Broader CI release gate: [commands-reference.md](./commands-reference.md) (`pipeline`, `readiness`)

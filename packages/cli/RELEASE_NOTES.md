@@ -5,6 +5,113 @@
 > `rapidkit` commands and `.rapidkit` paths. Use the [CLI README](./README.md) and
 > [Command Reference](./docs/commands-reference.md) for current usage.
 
+## v0.86.0 (December 18, 2026)
+
+Released December 18, 2026. **Publication status: Published December 18, 2026.**
+
+Workspai CLI 0.86.0 adds a shared, versioned capability contract for coding
+agents and host adapters. It lets a host discover the CLI's declared tools,
+receive only the capability descriptors relevant to a task, and retain
+receipts for MCP calls that the Workspai server actually observes. The contract
+separates declared support from host availability, permission, model behavior,
+and verified task completion.
+
+### Capability catalog and task packets
+
+- Publish `agent-capability-catalog.v1`, `agent-capability-packet.v1`, and
+  `agent-action-receipt.v1` alongside the existing task-route and handoff
+  contracts.
+- Use `workspai agent context --view capabilities` to resolve the canonical
+  project/workspace and task route first, then attach only the descriptors for
+  route actions. The existing `agent-task-route.v1` wire shape and route hash
+  remain unchanged.
+- Keep capability IDs stable and use descriptor revisions to identify changes
+  to invocation, scope, effect, approval, or verification behavior. Packet
+  construction fails closed if a route action is missing from, or conflicts
+  with, the published catalog.
+- Include relevant descriptors in prepared `agent handoff` responses and
+  publish a separate capability hash so consumers can detect descriptor
+  payload changes without changing route-receipt correlation.
+- Keep task text in its original language and project retrieval scoped to the
+  selected canonical project; the contract does not impose a language- or
+  framework-specific task schema.
+
+### MCP capability discovery and receipts
+
+- Add the read-only MCP tool `searchAgentCapabilities` for filtered discovery
+  of the CLI catalog. Consumers can filter by query, owner, scope, or effect,
+  use bounded pagination, and request input/output schemas only when needed.
+- Derive MCP tool descriptions and input validation from the same registry so
+  discovery and dispatch share the published descriptor contract.
+- Return an `agent-action-receipt.v1` for MCP calls observed by the CLI server.
+  Receipts identify the capability revision and binding, scoped invocation,
+  server outcome, result digest, and verification state while preserving the
+  existing `{data}` / `{error}` structured-content payloads.
+- Mirror the versioned schemas through the shared-contract generation and
+  synchronization path for the CLI and extension contract sources.
+
+### Trust boundaries and known limitations
+
+- A capability declaration does not prove that an editor, connector, model, or
+  local runtime is installed, authenticated, enabled, or available. In
+  particular, the CLI catalog does not enumerate editor-installed tools such
+  as Figma integrations; the host that exposes such a tool must contribute its
+  own observed descriptor.
+- CLI-generated host availability, permission, invocation outside the MCP
+  server, model compliance, and task completion remain `not-observed` unless a
+  host adapter reports attributable evidence. A SHA-256 digest is not a
+  signature, and a tool receipt does not prove that the model used the tool or
+  completed the request.
+- The shared contract improves interoperability and evidence; it cannot force
+  an arbitrary model or uncontrolled editor to call a tool. Enforcement of
+  native tools belongs to a controlled host or runtime.
+- A polyglot reference workspace may still report its primary runtime or
+  framework as `unknown` while retaining candidate-runtime evidence. The task
+  route remains available with explicit uncertainty; runtime-root selection
+  can be refined separately.
+- Capability schemas are mirrored into the extension contract source; this
+  release does not claim that the VS Code extension runtime has integrated the
+  new catalog or discovery flow.
+
+### Fixes
+
+- Make host-level and per-capability provenance conditions compile under AJV
+  strict mode so agent handoff can validate capability packets.
+- Reject empty required artifact paths through MCP schema validation while
+  preserving workspace path-boundary errors for traversal and absolute paths.
+
+### Verification status
+
+After isolated adoption, task-specific capability routing was exercised on
+the Graphify, Codex, and Agent Framework reference repositories. In the
+Graphify workspace, MCP catalog discovery, schema inclusion, successful and
+invalid invocation receipts, and legacy structured-content compatibility were
+inspected. Task packets were bounded and integrity-hashed. The Agent Framework
+polyglot root retained an explicit `unknown` primary runtime and candidate
+runtimes. Follow-up verification passed the CLI build and typecheck, plus all
+25 focused tests in `agent-handoff` and `workspace-mcp-serve`.
+
+The full CLI test suite, lint, package-size checks, and CI release gates were
+not run as part of this release-document preparation. No pass is claimed for
+those gates; run the repository's required quality and release checks against
+the final release commit before publishing.
+
+### Install
+
+Install this version with:
+
+```bash
+npm install -g workspai@0.86.0
+workspai --version
+```
+
+The optional short command is `wspai@0.86.0`. See the
+[capability contract guide](./docs/agent-capability-contract.md),
+[agent-entry guide](./docs/agent-entry.md), and
+[command reference](./docs/commands-reference.md) for schemas, host boundaries,
+and usage. The complete versioned notes will be available at
+[RELEASE_NOTES_v0.86.0.md](https://github.com/chistiq/workspai/blob/v0.86.0/packages/cli/releases/RELEASE_NOTES_v0.86.0.md).
+
 ## v0.85.0 (December 18, 2026)
 
 **Publication status: Published December 18, 2026.**

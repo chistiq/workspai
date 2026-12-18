@@ -1,0 +1,573 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://workspai.dev/schemas/workspace-intelligence/agent-capability-packet.v1.json",
+  "title": "Workspai agent capability packet",
+  "description": "Task-scoped route plus relevant capability bindings and explicit host observation state. SHA-256 integrity uses RFC 8785 canonical JSON and is not a digital signature.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "status",
+    "route",
+    "catalog",
+    "host",
+    "capabilities",
+    "budget",
+    "integrity"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "workspai.agent-capability-packet.v1"
+    },
+    "status": {
+      "enum": [
+        "ready",
+        "partial",
+        "project-selection-required",
+        "insufficient-budget"
+      ]
+    },
+    "route": {
+      "$ref": "https://workspai.dev/schemas/workspace-intelligence/agent-task-route.v1.json"
+    },
+    "catalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "contractPath"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "workspai.agent-capability-catalog.v1"
+        },
+        "contractPath": {
+          "const": "contracts/workspace-intelligence/agent-capability-catalog.v1.json"
+        }
+      }
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "availability",
+        "permission",
+        "execution",
+        "modelCompliance"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "availability": {
+                    "enum": [
+                      "available",
+                      "unavailable"
+                    ]
+                  }
+                },
+                "required": [
+                  "availability"
+                ]
+              },
+              {
+                "properties": {
+                  "permission": {
+                    "enum": [
+                      "granted",
+                      "denied",
+                      "requires-approval"
+                    ]
+                  }
+                },
+                "required": [
+                  "permission"
+                ]
+              },
+              {
+                "properties": {
+                  "execution": {
+                    "enum": [
+                      "not-invoked",
+                      "running",
+                      "succeeded",
+                      "failed"
+                    ]
+                  }
+                },
+                "required": [
+                  "execution"
+                ]
+              },
+              {
+                "properties": {
+                  "modelCompliance": {
+                    "enum": [
+                      "compliant",
+                      "non-compliant",
+                      "partial"
+                    ]
+                  }
+                },
+                "required": [
+                  "modelCompliance"
+                ]
+              },
+              {
+                "properties": {
+                  "observedBy": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "observedBy"
+                ]
+              },
+              {
+                "properties": {
+                  "observedAt": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "observedAt"
+                ]
+              },
+              {
+                "properties": {
+                  "evidenceRefs": {
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "evidenceRefs"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "observedBy",
+              "observedAt",
+              "evidenceRefs"
+            ],
+            "properties": {
+              "observedBy": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "observedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "evidenceRefs": {
+                "type": "array",
+                "minItems": 1
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "availability": {
+          "enum": [
+            "available",
+            "unavailable",
+            "not-observed"
+          ]
+        },
+        "permission": {
+          "enum": [
+            "granted",
+            "denied",
+            "requires-approval",
+            "not-applicable",
+            "not-observed"
+          ]
+        },
+        "execution": {
+          "enum": [
+            "not-invoked",
+            "running",
+            "succeeded",
+            "failed",
+            "not-observed"
+          ]
+        },
+        "modelCompliance": {
+          "enum": [
+            "compliant",
+            "non-compliant",
+            "partial",
+            "not-observed"
+          ]
+        },
+        "evidenceRefs": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "observedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "revision",
+          "owner",
+          "scope",
+          "effect",
+          "support",
+          "approval",
+          "binding",
+          "observation"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "owner": {
+            "enum": [
+              "workspai-cli",
+              "project-runtime",
+              "agent-host",
+              "external-service"
+            ]
+          },
+          "scope": {
+            "enum": [
+              "cli",
+              "workspace",
+              "project",
+              "resource",
+              "external"
+            ]
+          },
+          "effect": {
+            "enum": [
+              "read",
+              "workspace-metadata-write",
+              "source-write",
+              "execute-project-check",
+              "execute-command",
+              "external-read",
+              "external-write",
+              "verify-evidence"
+            ]
+          },
+          "support": {
+            "enum": [
+              "supported",
+              "host-dependent",
+              "runtime-detected"
+            ]
+          },
+          "approval": {
+            "enum": [
+              "host-policy",
+              "policy-dependent",
+              "governed-cli-approval"
+            ]
+          },
+          "binding": {
+            "$ref": "https://workspai.dev/schemas/workspace-intelligence/agent-capability-catalog.v1.json#/$defs/binding"
+          },
+          "observation": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "cliSupport",
+              "projectAvailability",
+              "hostAvailability",
+              "permission",
+              "invocation",
+              "verification"
+            ],
+            "allOf": [
+              {
+                "if": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "cliSupport": {
+                          "enum": [
+                            "supported",
+                            "unsupported"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "cliSupport"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "projectAvailability": {
+                          "enum": [
+                            "available",
+                            "unavailable"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "projectAvailability"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "hostAvailability": {
+                          "enum": [
+                            "available",
+                            "unavailable"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "hostAvailability"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "permission": {
+                          "enum": [
+                            "granted",
+                            "denied",
+                            "requires-approval"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "permission"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "invocation": {
+                          "enum": [
+                            "not-invoked",
+                            "running",
+                            "succeeded",
+                            "failed"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "invocation"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "verification": {
+                          "enum": [
+                            "pending",
+                            "passed",
+                            "failed"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "verification"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "observedBy": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "observedBy"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "observedAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "observedAt"
+                      ]
+                    },
+                    {
+                      "properties": {
+                        "evidenceRefs": {
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "evidenceRefs"
+                      ]
+                    }
+                  ]
+                },
+                "then": {
+                  "required": [
+                    "observedBy",
+                    "observedAt",
+                    "evidenceRefs"
+                  ],
+                  "properties": {
+                    "observedBy": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 160
+                    },
+                    "observedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "evidenceRefs": {
+                      "type": "array",
+                      "minItems": 1
+                    }
+                  }
+                }
+              }
+            ],
+            "properties": {
+              "cliSupport": {
+                "enum": [
+                  "supported",
+                  "unsupported",
+                  "not-observed"
+                ]
+              },
+              "projectAvailability": {
+                "enum": [
+                  "available",
+                  "unavailable",
+                  "not-applicable",
+                  "not-observed"
+                ]
+              },
+              "hostAvailability": {
+                "enum": [
+                  "available",
+                  "unavailable",
+                  "not-applicable",
+                  "not-observed"
+                ]
+              },
+              "permission": {
+                "enum": [
+                  "granted",
+                  "denied",
+                  "requires-approval",
+                  "not-applicable",
+                  "not-observed"
+                ]
+              },
+              "invocation": {
+                "enum": [
+                  "not-invoked",
+                  "running",
+                  "succeeded",
+                  "failed",
+                  "not-observed"
+                ]
+              },
+              "verification": {
+                "enum": [
+                  "not-requested",
+                  "pending",
+                  "passed",
+                  "failed",
+                  "not-observed"
+                ]
+              },
+              "evidenceRefs": {
+                "type": "array",
+                "maxItems": 32,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "observedBy": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "observedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "maxBytes",
+        "usedBytes",
+        "accounting"
+      ],
+      "properties": {
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 131072
+        },
+        "usedBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "accounting": {
+          "const": "utf8-json-with-newline"
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "canonicalization",
+        "payloadHash"
+      ],
+      "properties": {
+        "algorithm": {
+          "const": "sha256"
+        },
+        "canonicalization": {
+          "const": "RFC8785"
+        },
+        "payloadHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    }
+  }
+}

@@ -38,6 +38,11 @@ import {
   buildAgentFrameworkConformanceReportSchema,
   buildAgentFrameworkOwnershipReceiptSchema,
 } from '../src/contracts/agent-framework-contract.js';
+import {
+  buildAgentActionReceiptSchema,
+  buildAgentCapabilityCatalogSchema,
+  buildAgentCapabilityPacketSchema,
+} from '../src/contracts/agent-capability-contract.js';
 
 const contractsDir = path.resolve(process.cwd(), 'contracts');
 
@@ -86,6 +91,15 @@ writeJson('workspace-intelligence-chain.v1.json', buildWorkspaceIntelligenceChai
 writeJson('studio-card-repair-capabilities.v1.json', buildStudioCardRepairCapabilitiesContract());
 writeJson('workspace-repair-capabilities.v1.json', buildWorkspaceRepairCapabilitiesContract());
 writeJson('agent-framework-capabilities.v1.json', buildAgentFrameworkCapabilitiesContract());
+writeJson(
+  'workspace-intelligence/agent-capability-catalog.v1.json',
+  buildAgentCapabilityCatalogSchema()
+);
+writeJson(
+  'workspace-intelligence/agent-capability-packet.v1.json',
+  buildAgentCapabilityPacketSchema()
+);
+writeJson('workspace-intelligence/agent-action-receipt.v1.json', buildAgentActionReceiptSchema());
 writeJson(
   'workspace-intelligence/agent-framework-adapter-manifest.v1.json',
   buildAgentFrameworkAdapterManifestSchema()
