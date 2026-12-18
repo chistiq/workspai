@@ -14,7 +14,7 @@
 
 # Workspai CLI v0.85.0
 
-Released December 17, 2026. **Publication status: Published December 17, 2026.**
+Released December 18, 2026. **Publication status: Published December 18, 2026.**
 
 Workspai CLI 0.85.0 strengthens agent entry and task verification. Native hooks
 can prepare a canonical project route before a supported host's tools run, and

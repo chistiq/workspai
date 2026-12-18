@@ -5,9 +5,9 @@
 > `rapidkit` commands and `.rapidkit` paths. Use the [CLI README](./README.md) and
 > [Command Reference](./docs/commands-reference.md) for current usage.
 
-## v0.85.0 (December 17, 2026)
+## v0.85.0 (December 18, 2026)
 
-**Publication status: Published December 17, 2026.**
+**Publication status: Published December 18, 2026.**
 
 Workspai CLI 0.85.0 strengthens project-scoped agent entry and adds verifiable
 task acceptance to workspace goals. Supported native hooks can prepare a task
