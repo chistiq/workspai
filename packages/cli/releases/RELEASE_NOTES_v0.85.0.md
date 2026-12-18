@@ -14,7 +14,7 @@
 
 # Workspai CLI v0.85.0
 
-Prepared December 17, 2026. **Publication status: pending.**
+Released December 17, 2026. **Publication status: Published December 17, 2026.**
 
 Workspai CLI 0.85.0 strengthens agent entry and task verification. Native hooks
 can prepare a canonical project route before a supported host's tools run, and
@@ -166,12 +166,12 @@ On December 17, 2026, the focused task-acceptance and verified-goal tests passed
 contract suite passed (67 tests), and the bounded stdin suite passed (3 tests).
 The CLI build, typecheck, lint, local contract checks, and documentation
 validation also passed. The full CLI suite, repository-wide format check,
-bundle-size qualification, and cross-platform CI have not been run for this
-release preparation; those remain release qualification gates.
+bundle-size qualification, and cross-platform CI were not run as part of this
+release preparation; no pass is claimed for them.
 
 ## Install
 
-This version is not published yet. After publication, install with:
+Install the published version with:
 
 ```bash
 npm install -g workspai@0.85.0

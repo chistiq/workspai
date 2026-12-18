@@ -5,9 +5,9 @@
 > `rapidkit` commands and `.rapidkit` paths. Use the [CLI README](./README.md) and
 > [Command Reference](./docs/commands-reference.md) for current usage.
 
-## Planned Release: v0.85.0 (publication pending)
+## v0.85.0 (December 17, 2026)
 
-Prepared December 17, 2026. **Publication status: pending.**
+**Publication status: Published December 17, 2026.**
 
 Workspai CLI 0.85.0 strengthens project-scoped agent entry and adds verifiable
 task acceptance to workspace goals. Supported native hooks can prepare a task
@@ -42,8 +42,9 @@ unverified unless the host can report them.
   manifest text, so comments and explanatory prose cannot misclassify a
   polyglot project.
 
-See the [task acceptance guide](./docs/workspace-intelligence-runner.md#verify-task-acceptance-one-criterion-at-a-time)
-and [versioned v0.85.0 notes](https://github.com/chistiq/workspai/blob/main/packages/cli/releases/RELEASE_NOTES_v0.85.0.md)
+Install `workspai@0.85.0` or the optional alias `wspai@0.85.0`. See the
+[task acceptance guide](./docs/workspace-intelligence-runner.md#verify-task-acceptance-one-criterion-at-a-time)
+and [full v0.85.0 release notes](https://github.com/chistiq/workspai/blob/v0.85.0/packages/cli/releases/RELEASE_NOTES_v0.85.0.md)
 for the contract, security boundaries, and verification behavior.
 
 ## v0.84.0 (December 7, 2026)
