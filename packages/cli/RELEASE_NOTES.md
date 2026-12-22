@@ -5,6 +5,25 @@
 > `rapidkit` commands and `.rapidkit` paths. Use the [CLI README](./README.md) and
 > [Command Reference](./docs/commands-reference.md) for current usage.
 
+## Planned Release: v0.86.1 (publication pending)
+
+Prepared December 22, 2026. **Publication status: pending.**
+
+Workspai CLI 0.86.1 aligns agent task-context documentation with the JSON
+contract and preserves the normal help output for project command discovery.
+It also publishes a complete option surface for task context, including
+capability packets, bounded output, host selection, and scoped refresh.
+
+- `agent context` is documented as emitting one JSON packet, including
+  structured input errors, with packet shape selected by `--view`.
+- The runtime contract and command reference list the supported task, hints,
+  project, workspace, host, refresh, limit, byte-budget, and strict options.
+- `project commands --help` and `-h` continue to show command usage.
+- Regression coverage is added for the JSON output contract and help routing.
+
+After publication, install with `npm install -g workspai@0.86.1`. Read the
+[complete v0.86.1 release notes](https://github.com/chistiq/workspai/blob/main/packages/cli/releases/RELEASE_NOTES_v0.86.1.md).
+
 ## v0.86.0 (December 18, 2026)
 
 Released December 18, 2026. **Publication status: Published December 18, 2026.**

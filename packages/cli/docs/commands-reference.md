@@ -89,7 +89,7 @@ npx workspai create project agent.microsoft.dotnet <name> [--agent-name <name>] 
 npx workspai create project gateway.openrouter.typescript <name> [--skip-git] [--json]
 npx workspai create project gateway.openrouter.python <name> [--skip-git] [--json]
 npx workspai agent bootstrap [--project <path>] [--for-agent <host>] [--no-live-inputs] [--strict] [--json]
-npx workspai agent context (--task <request> | --task-stdin) [--hints <json>] [--project <path>] [--path <relative-path>] [--workspace <canonical-root> | --workspace-default] [--for-agent <host>] [--view full|route|capabilities] [--limit <1–12>] [--max-bytes <bytes>] [--strict]
+npx workspai agent context (--task <request> | --task-stdin) [--hints <json>] [--project <path>] [--path <relative-path>] [--workspace <canonical-root> | --workspace-default] [--refresh-if-stale] [--for-agent <host>] [--view full|route|capabilities] [--limit <1–12>] [--max-bytes <bytes>] [--strict]
 npx workspai agent enforcement (install|status|uninstall) [--project <canonical-project-root>] [--for-agent <host|all>] [--json]
 npx workspai agent gate --for-agent <codex|claude|gemini>  # Native pre-tool hook transport
 npx workspai agent framework list [--json]
@@ -102,8 +102,10 @@ Pass exactly one task input. Use `--task <request>` only when the caller can
 preserve it as a single argument. For shell-hosted prompts, pass the original
 UTF-8 request through the tool's stdin channel with `--task-stdin`; do not
 interpolate prompt text into shell syntax. Stdin is bounded to 4 KiB and rejects
-invalid UTF-8. Host integrations should prefer `agent handoff`, which consumes
-the host's structured prompt event and returns the route as context.
+invalid UTF-8. Normal `agent context` invocations always emit one JSON object on
+stdout, including structured input errors; `--view` selects the packet shape.
+Host integrations should prefer `agent handoff`, which consumes the host's
+structured prompt event and returns the route as context.
 
 Use `--view capabilities` when a host needs the route plus versioned
 capability bindings and observation fields. The CLI leaves host state as

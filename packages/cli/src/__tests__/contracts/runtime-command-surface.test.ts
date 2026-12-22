@@ -278,6 +278,18 @@ describe('shared runtime command surface contract (npm)', () => {
     }
   });
 
+  it('documents agent context as JSON because the command always emits a JSON packet', () => {
+    const contract = readContract();
+    const agentContext = contract.commandDocumentation.find(
+      (entry) => entry.invocation === 'agent context'
+    );
+
+    expect(agentContext?.output?.defaultFormat).toBe('json');
+    expect(agentContext?.output?.modes).toEqual([
+      expect.objectContaining({ format: 'json', mediaType: 'application/json' }),
+    ]);
+  });
+
   it('matches npm runtime support matrix exactly', () => {
     const contract = readContract();
 

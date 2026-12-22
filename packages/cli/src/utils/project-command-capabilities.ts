@@ -386,6 +386,9 @@ export function getProjectCommandCapability(
 }
 
 export function isProjectCapabilityRequest(args: readonly string[]): boolean {
+  // Let Commander render the registered command's usage instead of treating
+  // its help request as an invocation of the capability report.
+  if (args.some((arg) => arg === '--help' || arg === '-h')) return false;
   if (args[0] === 'project' && args[1] === 'commands') return true;
   if (args[0] === 'commands' && args.includes('--scope')) {
     const idx = args.indexOf('--scope');

@@ -164,7 +164,7 @@ const COMMAND_SUMMARIES: Readonly<Record<string, string>> = {
   'agent bootstrap':
     'Validate host discovery, workspace membership, evidence freshness, live inputs, and active Goal bindings before broad source discovery; --view agent --json returns a budgeted consumer view without weakening claim limits.',
   'agent context':
-    'Prepare one byte-bounded packet from a task passed as one argument or strict UTF-8 stdin. The default is read-only. Use --view route for scoped next actions. When stale inputs are isolated to the selected project, --refresh-if-stale permits publishing the canonical workspace Model, Graph, and their project references.',
+    'Prepare one byte-bounded packet from a task passed as one argument or strict UTF-8 stdin. The default is read-only; --view route returns scoped next actions and --view capabilities adds descriptors for the selected task route. When stale inputs are isolated to the selected project, --refresh-if-stale permits publishing the canonical workspace Model, Graph, and their project references.',
   'agent gate':
     'Evaluate a Codex, Claude Code or Gemini CLI pre-tool event against the current short-lived session route and return its native response.',
   'agent enforcement':
@@ -504,11 +504,11 @@ const COMMAND_DOCUMENTATION_OVERRIDES: Readonly<
   'agent context': {
     canonicalArgv: ['agent', 'context', '--task-stdin'],
     output: {
-      defaultFormat: 'human-or-json',
+      defaultFormat: 'json',
       modes: [
         {
           selector:
-            '(--task <request> | --task-stdin) [--project <path>] [--path <relative-path>] [--workspace <path> | --workspace-default] [--refresh-if-stale] [--view full|route]',
+            '(--task <request> | --task-stdin) [--hints <json>] [--project <path>] [--path <relative-path>] [--workspace <canonical-root> | --workspace-default] [--refresh-if-stale] [--for-agent <host>] [--view full|route|capabilities] [--limit <1–12>] [--max-bytes <bytes>] [--strict]',
           format: 'json',
           mediaType: 'application/json',
         },

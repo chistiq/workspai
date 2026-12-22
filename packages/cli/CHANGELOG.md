@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.86.1] - Unreleased
+
+### Changed
+
+- Document `agent context` as a JSON-only command and publish its complete task,
+  project, host, view, limit, and refresh option surface in the runtime contract.
+- Keep `project commands --help` and `-h` routed to the registered command help
+  instead of the capability-report handler.
+
+### Fixed
+
+- Align the CLI runtime contract and command reference with the JSON packet
+  emitted by `agent context`.
+
 ## [0.86.0] - 2026-12-18
 
 ### Added
