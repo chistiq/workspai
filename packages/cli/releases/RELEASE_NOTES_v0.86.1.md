@@ -13,7 +13,7 @@
 
 # Workspai CLI v0.86.1
 
-Prepared December 22, 2026. **Publication status: pending.**
+Released December 23, 2026. **Publication status: Published December 23, 2026.**
 
 Workspai CLI 0.86.1 aligns the `agent context` runtime contract and command
 reference with the JSON packets emitted by the CLI. It also ensures project
@@ -48,7 +48,7 @@ against the final release commit before publishing.
 
 ## Install
 
-After publication, install the release and confirm the version:
+Install the published release and confirm the version:
 
 ```bash
 npm install -g workspai@0.86.1
