@@ -54,6 +54,11 @@ printf '%s\n' '{
 | `estimated`         | A documented estimate; never presented as provider billing     |
 | `unavailable`       | The provider exposed no usable count                           |
 
+For each `model-call`, record the provider and model that actually handled
+that call, including a fallback model when one was selected. This event is
+usage evidence for a completed call; it does not certify tool-calling support,
+context capacity, image support, or current account quota before the call.
+
 Tool events record progress and repeated work without storing command output:
 
 ```json

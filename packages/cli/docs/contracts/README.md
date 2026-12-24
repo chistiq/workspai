@@ -140,7 +140,7 @@ nested gate exit code are identical even when the artifact was produced
 successfully and the gate blocked progression.
 
 CLI commands: see [commands-reference.md](../commands-reference.md) and the
-[CLI README](../../README.md#one-intelligence-chain).
+[CLI README](../../README.md#how-workspace-intelligence-works).
 
 ## Core CLI JSON payloads
 

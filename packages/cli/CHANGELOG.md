@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.86.2] - Unreleased
+
+### Fixed
+
+- Stabilize capability packet `budget.usedBytes` at the final UTF-8 serialized
+  size, including the newline, before integrity sealing. Reject packet budgets
+  based on the exact final size rather than the one-pass estimate.
+
+### Documentation
+
+- Define the exact byte-accounting guarantee for `agent-capability-packet.v1`
+  without changing its schema version or wire shape.
+- Document that live model features, provider quota, and editor tool aggregation
+  are host observations, not CLI-owned capability declarations.
+
 ## [0.86.1] - 2026-12-23
 
 ### Changed

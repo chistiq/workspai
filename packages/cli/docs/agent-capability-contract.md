@@ -47,6 +47,18 @@ observer ID, timestamp and non-empty evidence references. These fields record
 who made the claim and where its evidence lives; the packet hash does not
 authenticate the adapter or evidence.
 
+Model capability negotiation remains host-owned. The CLI cannot observe which
+model is selected in an editor session, whether that provider currently allows
+tool calls or structured output, image input, the effective context budget,
+account quota, or whether the host switched models. `host.modelCompliance` is
+only an evidence-backed observation of model behavior for the current route;
+it is not a model feature profile or a provider availability guarantee. The
+host must inspect the selected provider/model before work that depends on a
+capability, report `not-observed` when it cannot verify the fact, and record
+the model actually used after any fallback. `model-usage-event.v1` can record
+the actual provider and model for a measured call, but it does not provide a
+live capability or quota preflight.
+
 Bindings are protocol-neutral at the contract level and currently admit:
 
 - `mcp`: server identity and tool name.
@@ -61,6 +73,13 @@ the CLI has connected or authenticated that provider. A connector such as
 Figma must be described only by the host that actually installs and exposes
 its integration. `searchAgentCapabilities` reports the CLI registry; it does
 not claim to enumerate tools installed in an editor.
+
+A host that presents one live tool catalog should merge current CLI
+descriptors with its own native and MCP tools, then validate each binding
+against tools actually available in that session. The shared schema provides
+the common descriptor and evidence format; the CLI does not own editor tool
+registration, connector authentication, live permissions, or dispatch for
+tools that run outside the CLI.
 
 ## Discovery and task routing
 
@@ -79,6 +98,10 @@ route action IDs to their published descriptors, verifies each action's scope
 and effect against that descriptor, and emits a bounded packet. If a route
 action has no descriptor or conflicts with the published scope/effect, packet
 creation fails closed instead of silently omitting the mismatch.
+The packet's `budget.usedBytes` is the exact UTF-8 byte length of its serialized
+JSON plus the final newline. The CLI stabilizes this self-referential count
+before sealing the integrity hash and rejects the packet if the final size
+exceeds `budget.maxBytes`.
 `agent handoff` responses also include the same route-specific
 descriptors and a hash over that descriptor array, without changing the route
 hash used by existing enforcement receipts.

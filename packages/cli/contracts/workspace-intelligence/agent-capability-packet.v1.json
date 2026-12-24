@@ -203,7 +203,8 @@
             "non-compliant",
             "partial",
             "not-observed"
-          ]
+          ],
+          "description": "Evidence-backed host observation of model behavior for the current route; it is not a provider/model feature profile or a quota/availability guarantee."
         },
         "evidenceRefs": {
           "type": "array",
@@ -541,7 +542,8 @@
         },
         "usedBytes": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "description": "Exact UTF-8 byte length of the serialized capability packet, including its final newline."
         },
         "accounting": {
           "const": "utf8-json-with-newline"

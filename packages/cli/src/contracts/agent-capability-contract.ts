@@ -1077,16 +1077,32 @@ export function buildAgentCapabilityPacket(
   };
   const serializedBytes = (value: object): number =>
     Buffer.byteLength(`${JSON.stringify(value)}\n`, 'utf8');
-  packet.budget.usedBytes = serializedBytes(packet);
-  if (packet.budget.usedBytes > maxBytes) {
+  // `usedBytes` is part of the serialized packet, so setting it can change the
+  // number of decimal digits and therefore the size being reported. Iterate to
+  // a fixed point before hashing; the SHA-256 placeholder and final digest have
+  // the same fixed-width representation.
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const measuredBytes = serializedBytes(packet);
+    if (packet.budget.usedBytes === measuredBytes) break;
+    packet.budget.usedBytes = measuredBytes;
+  }
+  const exactSerializedBytes = serializedBytes(packet);
+  if (packet.budget.usedBytes !== exactSerializedBytes) {
+    throw new Error('Agent capability packet byte accounting did not stabilize.');
+  }
+  if (exactSerializedBytes > maxBytes) {
     throw new Error(
-      `Agent capability packet exceeds its ${maxBytes}-byte UTF-8 budget (${packet.budget.usedBytes} bytes).`
+      `Agent capability packet exceeds its ${maxBytes}-byte UTF-8 budget (${exactSerializedBytes} bytes).`
     );
   }
   const { integrity: _integrity, ...unsigned } = packet;
   packet.integrity.payloadHash = createHash('sha256')
     .update(canonicalJson(unsigned), 'utf8')
     .digest('hex');
+  const finalSerializedBytes = serializedBytes(packet);
+  if (packet.budget.usedBytes !== finalSerializedBytes || finalSerializedBytes > maxBytes) {
+    throw new Error('Agent capability packet changed size after integrity sealing.');
+  }
   return packet;
 }
 
@@ -1599,6 +1615,8 @@ export function buildAgentCapabilityPacketSchema() {
           execution: { enum: ['not-invoked', 'running', 'succeeded', 'failed', 'not-observed'] },
           modelCompliance: {
             enum: ['compliant', 'non-compliant', 'partial', 'not-observed'],
+            description:
+              'Evidence-backed host observation of model behavior for the current route; it is not a provider/model feature profile or a quota/availability guarantee.',
           },
           evidenceRefs: {
             type: 'array',
@@ -1746,7 +1764,12 @@ export function buildAgentCapabilityPacketSchema() {
         required: ['maxBytes', 'usedBytes', 'accounting'],
         properties: {
           maxBytes: { type: 'integer', minimum: 1024, maximum: 131072 },
-          usedBytes: { type: 'integer', minimum: 1 },
+          usedBytes: {
+            type: 'integer',
+            minimum: 1,
+            description:
+              'Exact UTF-8 byte length of the serialized capability packet, including its final newline.',
+          },
           accounting: { const: 'utf8-json-with-newline' },
         },
       },

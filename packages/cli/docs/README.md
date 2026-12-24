@@ -111,7 +111,7 @@ Looking for a specific feature, integration, or contract? Open the complete inde
 **Common tasks**
 
 - Create a workspace or project: [creating-workspaces-and-projects.md](./creating-workspaces-and-projects.md)
-- Adopt an existing repo: [workspace-operations.md#import-and-adoption](./workspace-operations.md#import-and-adoption)
+- Adopt an existing repo: [workspace-operations.md#adopt-behavior](./workspace-operations.md#adopt-behavior)
 - Scaffold a frontend app: [commands-reference.md](./commands-reference.md) (`create project nextjs <name>`)
 - Canonical intelligence gate: `workspace intelligence run --for-agent generic --strict --json`
 - Project task entry: `agent context --project . --task-stdin --for-agent generic --view route`
