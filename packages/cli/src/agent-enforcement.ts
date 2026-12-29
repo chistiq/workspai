@@ -10,6 +10,7 @@ import {
   type ResolvedProjectWorkspace,
 } from './project-workspace-link.js';
 import { normalizeRegistryPath } from './utils/registry-path.js';
+import { scopedProjectPath } from './utils/scoped-project-path.js';
 
 export const AGENT_ENFORCEMENT_HOSTS = ['codex', 'claude', 'gemini'] as const;
 export type AgentEnforcementHost = (typeof AGENT_ENFORCEMENT_HOSTS)[number];
@@ -337,7 +338,7 @@ export async function activateAgentEnforcementRoute(input: {
   const workspaceRoot = fs.realpathSync(input.workspaceRoot);
   const workingDirectory = fs.realpathSync(input.workingDirectory);
   if (
-    !pathContains(projectRoot, workingDirectory) ||
+    !isProjectWorkingDirectory(projectRoot, workingDirectory) ||
     !canonicalProjectWorkspaceBinding(projectRoot, workspaceRoot)
   ) {
     return false;
@@ -400,12 +401,10 @@ function samePath(left: string, right: string): boolean {
   return normalizeRegistryPath(left) === normalizeRegistryPath(right);
 }
 
-function pathContains(root: string, target: string): boolean {
-  const relative = path.relative(root, target);
-  return (
-    relative === '' ||
-    (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-  );
+function isProjectWorkingDirectory(root: string, target: string): boolean {
+  const relative = path.relative(root, target).split(path.sep).join('/') || '.';
+  const scoped = scopedProjectPath(root, relative);
+  return !!scoped && fs.statSync(scoped).isDirectory();
 }
 
 function canonicalProjectWorkspaceBinding(projectRoot: string, workspaceRoot: string): boolean {
@@ -451,8 +450,12 @@ function currentCanonicalBinding(record: GateRecord): boolean {
     const workspaceRoot = fs.realpathSync(record.workspaceRoot);
     const workingDirectory = fs.realpathSync(record.workingDirectory);
     return (
-      pathContains(projectRoot, workingDirectory) &&
-      samePath(workingDirectory, record.workingDirectory) &&
+      // Records contain physical paths. Resolving both sides again would
+      // accept a directory replaced with a symlink after the handoff.
+      !path.relative(record.projectRoot, projectRoot) &&
+      !path.relative(record.workspaceRoot, workspaceRoot) &&
+      !path.relative(record.workingDirectory, workingDirectory) &&
+      isProjectWorkingDirectory(projectRoot, workingDirectory) &&
       canonicalProjectWorkspaceBinding(projectRoot, workspaceRoot)
     );
   } catch {

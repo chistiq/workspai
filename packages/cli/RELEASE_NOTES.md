@@ -5,31 +5,35 @@
 > `rapidkit` commands and `.rapidkit` paths. Use the [CLI README](./README.md) and
 > [Command Reference](./docs/commands-reference.md) for current usage.
 
-## Planned Release: v0.86.2 (publication pending)
+## v0.86.3 (December 29, 2026)
 
-**Publication status: pending.**
+Released December 29, 2026. **Publication status: Published December 29, 2026.**
 
-Workspai CLI 0.86.2 fixes exact byte accounting for task-scoped agent
-capability packets. The self-referential `usedBytes` field now stabilizes
-against the final serialized JSON plus newline before integrity sealing, and
-the CLI enforces the caller's limit against that exact wire size.
+Workspai CLI 0.86.3 keeps agent requests tied to their selected project
+from task discovery through the next tool call. MCP resolves linked members
+through the local workspace contract. The task route and pre-tool gate
+recheck physical project boundaries.
 
-- Keep `workspai.agent-capability-packet.v1` wire shape unchanged.
-- Stabilize `budget.usedBytes` at decimal digit boundaries and report the exact
-  UTF-8 byte length, including the final newline.
-- Reject a packet that exceeds its byte budget after stabilization or changes
-  size after integrity sealing.
-- Clarify that provider/model feature negotiation and live tool aggregation
-  belong to the host, while the CLI contract supplies task-scoped descriptors
-  and evidence boundaries.
-- Document the precise byte-accounting guarantee for extension and host
-  consumers.
+- Small capability packets use the actual serialized size. A bounded refusal
+  explains how to retry and preserves the original stdin transport.
+- Python bytecode cache writes no longer invalidate Graph evidence.
+- Doctor recognizes adopted Python namespace packages and reports when a
+  dependency-free Node or Python project needs no package installation.
 
-The contract change is descriptive; the schema remains v1. The published
-extension can remove its compatibility handling for the 0.86.1 undercount once
-it adopts CLI 0.86.2.
+Install with `npm install -g workspai@0.86.3`. Read the
+[complete v0.86.3 release notes](https://github.com/chistiq/workspai/blob/v0.86.3/packages/cli/releases/RELEASE_NOTES_v0.86.3.md).
 
-[Full release notes](https://github.com/chistiq/workspai/blob/main/packages/cli/releases/RELEASE_NOTES_v0.86.2.md)
+## v0.86.2 (December 24, 2026)
+
+Released December 24, 2026. **Publication status: Published December 24, 2026.**
+
+Workspai CLI 0.86.2 fixes byte accounting for task-scoped agent capability
+packets. The CLI stabilizes `budget.usedBytes` against the serialized UTF-8
+JSON and final newline before sealing the integrity hash. The v1 wire shape
+is unchanged. Live model features, provider quotas and editor tools remain
+host observations.
+
+[Complete v0.86.2 release notes](https://github.com/chistiq/workspai/blob/v0.86.2/packages/cli/releases/RELEASE_NOTES_v0.86.2.md)
 
 ## v0.86.1 (December 23, 2026)
 

@@ -9147,8 +9147,12 @@ agentCommand
         if (task === undefined) {
           throw new Error('A task request is required.');
         }
-        const { buildAgentTaskContext } = await import('./agent-task-context.js');
+        const { agentTaskContextByteBudget, buildAgentTaskContext } =
+          await import('./agent-task-context.js');
         const { readAgentTaskHintsJson } = await import('./agent-task-hints.js');
+        if (options.limit !== undefined && !/^\d+$/u.test(options.limit)) {
+          throw new Error('--limit must be an integer between 1 and 12.');
+        }
         const taskContextInput = {
           projectPath: options.project ?? process.cwd(),
           projectSelected: options.project !== undefined,
@@ -9156,6 +9160,7 @@ agentCommand
           managedDefaultWorkspace: options.workspaceDefault,
           refreshIfStale: options.refreshIfStale,
           task,
+          taskStdin: options.taskStdin,
           ...(options.hints === undefined ? {} : { hints: readAgentTaskHintsJson(options.hints) }),
           ...(options.path === undefined ? {} : { path: options.path }),
           forAgent: options.forAgent,
@@ -9164,24 +9169,14 @@ agentCommand
         };
         let output: { status: string };
         if (options.view === 'capabilities') {
-          const packetMaxBytes =
-            options.maxBytes === undefined ? 24 * 1024 : Number(options.maxBytes);
-          if (
-            !Number.isSafeInteger(packetMaxBytes) ||
-            packetMaxBytes < 1024 ||
-            packetMaxBytes > 131_072
-          ) {
-            throw new Error('--max-bytes for capabilities must be an integer from 1024 to 131072.');
-          }
-          const routeMaxBytes = Math.max(1024, Math.min(8192, packetMaxBytes - 4096));
+          const packetMaxBytes = agentTaskContextByteBudget(options.maxBytes, 'capabilities');
+          const { buildTaskCapabilityPacket } = await import('./agent-task-capabilities.js');
           const route = await buildAgentTaskContext({
             ...taskContextInput,
             view: 'route',
-            maxBytes: routeMaxBytes,
+            maxBytes: undefined, // Independent route ceiling. Measure the complete packet below.
           });
-          const { buildAgentCapabilityPacket } =
-            await import('./contracts/agent-capability-contract.js');
-          output = buildAgentCapabilityPacket(route, packetMaxBytes);
+          output = buildTaskCapabilityPacket(route, packetMaxBytes);
         } else {
           output = await buildAgentTaskContext({
             ...taskContextInput,

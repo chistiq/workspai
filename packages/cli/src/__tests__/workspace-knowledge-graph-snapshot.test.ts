@@ -312,6 +312,25 @@ describe('workspace knowledge graph snapshot', () => {
     expect(validation.findings.every((finding) => finding.scope.kind === 'project')).toBe(true);
   });
 
+  it.each(['filesystem', 'git'] as const)(
+    'ignores Python bytecode caches but detects new test sources in a %s inventory',
+    async (inventory) => {
+      const { root } = await fixture({ git: inventory === 'git' });
+      const cache = 'tests/__pycache__/test_parser.cpython-313.pyc';
+      await fsExtra.outputFile(path.join(root, cache), Buffer.from([0, 1, 2]));
+      if (inventory === 'git') await git(root, ['add', '--force', cache]);
+      await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toMatchObject({
+        status: 'hit',
+      });
+
+      await fsExtra.outputFile(path.join(root, 'tests/test_parser.py'), 'def test_parse(): pass\n');
+      await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toMatchObject({
+        status: 'miss',
+        reason: 'live-input-mismatch',
+      });
+    }
+  );
+
   it('does not invalidate Git-backed graph evidence when managed outputs change', async () => {
     const { root } = await fixture({ git: true });
     const managedReport = path.join(root, '.workspai', 'reports', 'generated.json');

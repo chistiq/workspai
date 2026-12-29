@@ -17,7 +17,18 @@ import { buildWorkspaceExplain } from './workspace-explain.js';
 import { WORKSPACE_CONTEXT_AGENT_REPORT_PATH } from './workspace-context.js';
 import { WORKSPACE_MODEL_REPORT_PATH } from './workspace-model.js';
 import { WORKSPACE_VERIFY_REPORT_PATH } from './workspace-verify.js';
-import { WORKSPACE_CONTRACT_VERIFY_REPORT_PATH } from './utils/workspace-contract.js';
+import {
+  WORKSPACE_CONTRACT_PATH,
+  WORKSPACE_CONTRACT_VERIFY_REPORT_PATH,
+  type WorkspaceContract,
+} from './utils/workspace-contract.js';
+import { normalizeRegistryPath } from './utils/registry-path.js';
+import { isInsideProject } from './utils/scoped-project-path.js';
+import {
+  isLeakedWorkspaceRelativePath,
+  isPortableExternalProjectIdentity,
+  resolveWorkspaceProjectFilesystemPath,
+} from './utils/workspace-project-paths.js';
 import { firstExistingWorkspaceArtifactPath } from './utils/artifact-path-compat.js';
 import {
   WORKSPACE_INTELLIGENCE_ARTIFACT_SCHEMA_CONTRACTS,
@@ -131,6 +142,60 @@ async function readJsonArtifact(
     assertWorkspaceKnowledgeGraphSourceBinding(payload as WorkspaceKnowledgeGraph, model);
   }
   return payload;
+}
+
+/** Resolve a model identity in this MCP server's workspace, never relative to the host cwd. */
+async function taskProjectBinding(workspacePath: string, projectId: string) {
+  const model = (await readJsonArtifact(
+    workspacePath,
+    WORKSPACE_INTELLIGENCE_ARTIFACTS.model
+  )) as WorkspaceModel | null;
+  const matches = model?.projects.filter(({ name }) => name === projectId) ?? [];
+  if (matches.length !== 1) {
+    throw new Error(
+      'Expected one canonical workspace project matching the exact id. Read the workspace model and retry with its project name.'
+    );
+  }
+  const [project] = matches;
+  const mismatch = new Error(
+    'The workspace model and local project registration do not identify the same source. Verify the workspace contract and refresh the model before retrying.'
+  );
+  if (!project.path.trim() || isLeakedWorkspaceRelativePath(project.path)) throw mismatch;
+  const external = isPortableExternalProjectIdentity(project.path);
+  const contract = (await readJsonArtifact(
+    workspacePath,
+    WORKSPACE_CONTRACT_PATH
+  )) as WorkspaceContract | null;
+  const members =
+    contract?.projects.filter(
+      ({ slug, relativePath }) => slug === projectId || relativePath === project.path
+    ) ?? [];
+  const [member] = members;
+  if (
+    members.length > 1 ||
+    (member && (member.slug !== projectId || member.relativePath !== project.path)) ||
+    (external && (!member?.externalPath || !path.isAbsolute(member.externalPath)))
+  ) {
+    throw mismatch;
+  }
+
+  // An external/... identity is portable metadata. A same-named local folder
+  // or an old absolutePath from another machine must never become its source.
+  const projectPath = resolveWorkspaceProjectFilesystemPath(workspacePath, project.path);
+  const root = normalizeRegistryPath(projectPath);
+  if (
+    (!external && !isInsideProject(normalizeRegistryPath(workspacePath), root)) ||
+    (member?.externalPath && normalizeRegistryPath(member.externalPath) !== root) ||
+    (project.absolutePath && normalizeRegistryPath(project.absolutePath) !== root) ||
+    !(await fsExtra.stat(root).catch(() => undefined))?.isDirectory()
+  ) {
+    throw mismatch;
+  }
+  return {
+    projectPath: root,
+    canonicalWorkspacePath: path.resolve(workspacePath),
+    ...(external ? { expectedWorkspacePath: workspacePath } : {}),
+  };
 }
 
 async function collectBlockers(workspacePath: string): Promise<{
@@ -252,28 +317,20 @@ async function invokeTool(
       });
     }
     case 'project.task-context.prepare': {
-      const model = (await readJsonArtifact(
-        workspacePath,
-        WORKSPACE_INTELLIGENCE_ARTIFACTS.model
-      )) as WorkspaceModel | null;
       const projectId = String(args.projectId ?? '').trim();
-      const project = model?.projects.find((candidate) => candidate.name === projectId);
-      if (!project) {
-        throw new Error(
-          `No canonical workspace project matches the exact id "${projectId}". Read the workspace model and retry with its project name.`
-        );
-      }
-      const projectPath = path.isAbsolute(project.path)
-        ? project.path
-        : path.resolve(workspacePath, project.path);
+      const binding = await taskProjectBinding(workspacePath, projectId);
       const { buildAgentTaskContext } = await import('./agent-task-context.js');
-      return buildAgentTaskContext({
-        projectPath,
+      const context = await buildAgentTaskContext({
+        ...binding,
         task: String(args.task ?? ''),
         ...(typeof args.path === 'string' ? { path: args.path } : {}),
         limit: typeof args.limit === 'number' ? args.limit : 8,
         maxBytes: typeof args.maxBytes === 'number' ? args.maxBytes : undefined,
       });
+      if ('scope' in context && context.scope.project !== projectId) {
+        throw new Error('The task scope changed. Verify the project id and workspace membership.');
+      }
+      return context;
     }
     case 'workspace.graph.evidence': {
       const graph = (await readJsonArtifact(

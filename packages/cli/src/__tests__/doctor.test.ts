@@ -65,7 +65,17 @@ describe('Doctor Command', () => {
         const payload = log.mock.calls
           .map((call) => call[0])
           .find((value) => typeof value === 'string' && value.trim().startsWith('{')) as string;
-        expect(JSON.parse(payload).project.depsInstalled).toBe(expected);
+        const { project } = JSON.parse(payload);
+        expect(project.depsInstalled).toBe(expected);
+        if (expected) {
+          expect(project.probes).toContainEqual(
+            expect.objectContaining({
+              id: 'runtime-dependency-materialization',
+              applicability: 'not-applicable',
+              reason: expect.stringContaining('package.json'),
+            })
+          );
+        }
       } finally {
         process.chdir(originalCwd);
         log.mockRestore();
@@ -73,6 +83,87 @@ describe('Doctor Command', () => {
       }
     }
   );
+  it.each([
+    { scenario: 'plain manifest', extra: '', expected: true },
+    { scenario: 'empty dependencies', extra: 'dependencies = []', expected: true },
+    { scenario: 'required package', extra: 'dependencies = ["requests"]', expected: false },
+    { scenario: 'dynamic metadata', extra: 'dynamic = ["dependencies"]', expected: false },
+    {
+      scenario: 'optional extras',
+      extra: '[project.optional-dependencies]\ntest = ["pytest"]',
+      expected: false,
+    },
+    {
+      scenario: 'dependency groups',
+      extra: '[dependency-groups]\ndev = ["ruff"]',
+      expected: false,
+    },
+    {
+      scenario: 'workspace owner',
+      extra: '[tool.uv.workspace]\nmembers = ["packages/*"]',
+      expected: false,
+    },
+    { scenario: 'malformed TOML', extra: 'dependencies = [', expected: false },
+    { scenario: 'malformed dependencies', extra: 'dependencies = {}', expected: false },
+    { scenario: 'external requirements', extra: '', file: 'requirements-dev.txt', expected: false },
+    { scenario: 'unverified interpreter', extra: '', broken: true, expected: false },
+    { scenario: 'kit layout', extra: '', kit: true, expected: false },
+  ])('checks Python dependency and layout ownership for $scenario', async (input) => {
+    const root = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'doctor-python-layout-'));
+    const originalCwd = process.cwd();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      await fsExtra.outputJson(path.join(root, '.workspai/project.json'), {
+        name: 'native-tool',
+        runtime: 'python',
+        ...(input.kit
+          ? { kit_name: 'fastapi.standard', module_support: true }
+          : { adoption: { managed_by: 'workspai', mode: 'linked' }, module_support: false }),
+      });
+      await fsExtra.outputFile(
+        path.join(root, 'pyproject.toml'),
+        '[project]\nname = "native-tool"\nversion = "1.0.0"\n' + input.extra
+      );
+      if (input.file) await fsExtra.outputFile(path.join(root, input.file), 'pytest\n');
+      await fsExtra.outputFile(path.join(root, 'src/tools/example.py'), 'value = 1\n');
+      await fsExtra.outputFile(path.join(root, 'modules/local/example.py'), 'value = 2\n');
+      await fsExtra.outputFile(path.join(root, '.venv/bin/python'), '');
+      mockedExeca.mockImplementation(async (_command: string, args?: string[]) => ({
+        stdout: args?.[0] === '--version' ? 'Python 3.13.5' : '',
+        stderr: '',
+        exitCode: args?.[0] === '--version' && !input.broken ? 0 : 1,
+      }));
+      process.chdir(root);
+      const { runDoctor } = await import('../doctor.js');
+      await runDoctor({ project: true, json: true, fresh: true });
+      const raw = log.mock.calls
+        .map((call) => call[0])
+        .find((value) => typeof value === 'string' && value.trim().startsWith('{')) as string;
+      const { project } = JSON.parse(raw);
+      expect(project.depsInstalled).toBe(input.expected);
+      if (input.kit) {
+        expect(project.missingModules).toEqual(['src/__init__.py', 'modules/local/__init__.py']);
+      } else {
+        expect(project.issues).not.toContainEqual(expect.stringContaining('Missing module init'));
+      }
+      if (input.expected) {
+        expect(project.issues).not.toContain('Dependencies not installed');
+        expect(project.probes).toContainEqual(
+          expect.objectContaining({
+            id: 'runtime-dependency-materialization',
+            status: 'pass',
+            applicability: 'not-applicable',
+            reason: expect.stringContaining('pyproject.toml'),
+          })
+        );
+      }
+    } finally {
+      process.chdir(originalCwd);
+      log.mockRestore();
+      await fsExtra.remove(root);
+    }
+  });
+
   it('rejects conflicting programmatic scopes before collecting evidence', async () => {
     const { runDoctor } = await import('../doctor.js');
     await expect(runDoctor({ workspace: true, project: true })).rejects.toThrow(

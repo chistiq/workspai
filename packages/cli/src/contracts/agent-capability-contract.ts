@@ -939,7 +939,7 @@ function isRfc3339DateTime(value: unknown): value is string {
     month >= 1 &&
     month <= 12 &&
     day >= 1 &&
-    day <= monthDays[month - 1]! &&
+    day <= (monthDays[month - 1] ?? 0) &&
     hour <= 23 &&
     minute <= 59 &&
     second <= 59 &&
@@ -1040,6 +1040,19 @@ function mergeHostObservation(supplied?: Partial<AgentHostObservation>): AgentHo
   return observation;
 }
 
+/** A valid route may need more room once its capability bindings are attached. */
+export class AgentCapabilityPacketBudgetError extends Error {
+  constructor(
+    maxBytes: number,
+    readonly measuredBytes: number,
+    readonly requiredBytes: number
+  ) {
+    super(
+      `Agent capability packet exceeds its ${maxBytes}-byte UTF-8 budget (${measuredBytes} bytes).`
+    );
+  }
+}
+
 export function buildAgentCapabilityPacket(
   route: AgentTaskRouteLike,
   maxBytesOrOptions:
@@ -1091,9 +1104,15 @@ export function buildAgentCapabilityPacket(
     throw new Error('Agent capability packet byte accounting did not stabilize.');
   }
   if (exactSerializedBytes > maxBytes) {
-    throw new Error(
-      `Agent capability packet exceeds its ${maxBytes}-byte UTF-8 budget (${exactSerializedBytes} bytes).`
-    );
+    // Both numeric fields can gain a digit when the caller retries at the
+    // reported size. Measure the retry with both fields set to that size.
+    let requiredBytes = exactSerializedBytes;
+    do {
+      packet.budget.maxBytes = requiredBytes;
+      packet.budget.usedBytes = requiredBytes;
+      requiredBytes = serializedBytes(packet);
+    } while (requiredBytes > packet.budget.maxBytes);
+    throw new AgentCapabilityPacketBudgetError(maxBytes, exactSerializedBytes, requiredBytes);
   }
   const { integrity: _integrity, ...unsigned } = packet;
   packet.integrity.payloadHash = createHash('sha256')

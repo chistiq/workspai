@@ -7,7 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.86.2] - Unreleased
+## [0.86.3] - 2026-12-29
+
+[Release notes](./releases/RELEASE_NOTES_v0.86.3.md) · [Changes since 0.86.2](https://github.com/chistiq/workspai/compare/v0.86.2...v0.86.3)
+
+### Fixed
+
+- Resolve linked projects in MCP through the local workspace registration.
+  Reject stale, duplicate or conflicting project identities.
+- Check physical project boundaries when preparing task context and before
+  reusing a handoff. Require a new handoff when a working directory is redirected.
+- Fit capability packets to their actual serialized size. Preserve selection
+  and retry guidance at small byte limits and keep stdin requests off retry argv.
+- Ignore Python `__pycache__` directories in Graph inputs while retaining changes
+  to source and test files.
+- Recognize independent Python layouts and dependency-free manifests in Doctor.
+  Distinguish an unnecessary install from an observed one in Node and Python.
+
+### Documentation
+
+- Clarify task input validation, adapter support, Graph refresh and the
+  responsibilities of hosts that enforce project-scoped tool use.
+
+## [0.86.2] - 2026-12-24
 
 ### Fixed
 

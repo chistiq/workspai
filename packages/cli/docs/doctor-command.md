@@ -208,6 +208,21 @@ project commands work. Workspace roots, agent owners and malformed dependency
 groups retain conservative ownership checks; an empty shell manifest cannot
 prove that a nested runtime has no dependencies.
 
+For an adopted Python project without a kit module layout, Doctor allows
+namespace packages and single-file modules under `src/` and `modules/`.
+It still checks installed modules against their registry. A generic Python
+project with a working project interpreter and only a static `[project]`
+table can satisfy dependency readiness with no third-party packages.
+This requires a name, version and absent or empty dependencies. Additional
+dependency files, dynamic metadata, extras, tool settings, build tables and
+dependency groups keep the normal environment checks. Test results and
+release readiness still require their own evidence.
+
+For both dependency-free cases, the compatibility field `depsInstalled` is
+true and the `runtime-dependency-materialization` probe reports
+`applicability: not-applicable`. Consumers should check that probe before
+claiming a local installation was observed.
+
 The default terminal view is summary-first and uses portable boundaries such
 as `$WORKSPACE`, `$PROJECT`, and `external/<project>`. `--verbose` expands all
 probes and lifecycle capabilities. JSON continues to retain canonical absolute

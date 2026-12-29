@@ -4,6 +4,7 @@ import { execa } from 'execa';
 import fsExtra from 'fs-extra';
 import type { Dirent } from 'fs';
 import path from 'path';
+import { parse as parseToml } from 'smol-toml';
 import { logger } from './logger.js';
 import { emitActivityBlock } from './activity/activity-runtime.js';
 import { prompt } from './cli-ui/prompts.js';
@@ -735,7 +736,7 @@ const DOCTOR_PROJECT_SCAN_SCHEMA = 'doctor-project-scan-v2';
 // Bump whenever project diagnosis or executable-remediation semantics change.
 // This keeps unchanged source trees from reusing evidence produced by an older
 // Doctor policy after a CLI upgrade.
-const DOCTOR_PROJECT_SCAN_POLICY_VERSION = 'doctor-project-scan-policy-v7';
+const DOCTOR_PROJECT_SCAN_POLICY_VERSION = 'doctor-project-scan-policy-v8';
 const DOCTOR_WORKSPACE_CACHE_SCHEMA =
   WORKSPACE_SUPPLEMENTAL_ARTIFACT_CONTRACTS.doctorWorkspaceCache.schemaVersion;
 const DOCTOR_CONTRACT_METADATA: DoctorContractMetadata = Object.freeze({
@@ -1458,6 +1459,7 @@ async function detectPythonInterpreterVersion(interpreter?: string): Promise<str
     try {
       const args = executable === 'py' ? ['-3', '--version'] : ['--version'];
       const result = await execa(executable, args, { timeout: 3000, reject: false });
+      if (result.exitCode !== 0) continue;
       const match = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.match(
         /Python\s+(\d+\.\d+(?:\.\d+)?)/i
       );
@@ -3080,6 +3082,59 @@ function parsePipPackageList(output: string): Array<{ name?: string }> | null {
     return Array.isArray(parsed) ? (parsed as Array<{ name?: string }>) : null;
   } catch {
     return null;
+  }
+}
+
+function recordDependencyFreeManifest(health: ProjectHealth, manifest: string): void {
+  // Keep the compatibility boolean while distinguishing "no install required"
+  // from an observed installation in machine-readable evidence.
+  health.depsInstalled = true;
+  pushProjectProbe(health, {
+    id: 'runtime-dependency-materialization',
+    label: 'Runtime dependency materialization',
+    status: 'pass',
+    severity: 'info',
+    scope: 'project-scoped',
+    applicability: 'not-applicable',
+    reason: `The selected ${manifest} declares no packages requiring a local installation.`,
+    issueClass: 'dependency',
+    operationalImpact: 'none',
+  });
+}
+
+/** A plain PEP 621 project can run on a working interpreter without pip. */
+function declaresNoPythonDependencies(manifest: string, rootEntries: string[]): boolean {
+  if (
+    !rootEntries.includes('pyproject.toml') ||
+    Buffer.byteLength(manifest, 'utf8') > 512 * 1024 ||
+    rootEntries.some((name) =>
+      /(?:^|[-_.])(?:requirements|constraints|pipfile|pylock|setup\.py|setup\.cfg|environment\.ya?ml)(?:$|[-_.])|\.lock$/iu.test(
+        name
+      )
+    )
+  )
+    return false;
+  try {
+    const document = parseToml(manifest);
+    // Unknown build tools, groups and workspace owners may declare dependencies
+    // outside [project]. Only accept unambiguous standalone manifests.
+    if (Object.keys(document).some((key) => key !== 'project')) return false;
+    const project = document.project;
+    if (!project || typeof project !== 'object' || Array.isArray(project) || !('name' in project)) {
+      return false;
+    }
+    return (
+      typeof project.name === 'string' &&
+      !!project.name.trim() &&
+      typeof project.version === 'string' &&
+      !!project.version.trim() &&
+      project.dynamic === undefined &&
+      project['optional-dependencies'] === undefined &&
+      (project.dependencies === undefined ||
+        (Array.isArray(project.dependencies) && project.dependencies.length === 0))
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -4717,12 +4772,14 @@ async function checkProjectUnnormalized(
           dependencyManifest[key] === undefined ||
           (Array.isArray(dependencyManifest[key]) && dependencyManifest[key].length === 0)
       );
-    health.depsInstalled = Boolean(
+    if (
       noDependencyGroups &&
       noBundles &&
       dependencyManifest.workspaces === undefined &&
       !(await fsExtra.pathExists(path.join(dependencyRoot, 'pnpm-workspace.yaml')))
-    );
+    ) {
+      recordDependencyFreeManifest(health, 'package.json');
+    }
     if (!health.depsInstalled && (await fsExtra.pathExists(nodeModulesPath))) {
       try {
         const modules = await fsExtra.readdir(nodeModulesPath);
@@ -4886,9 +4943,25 @@ async function checkProjectUnnormalized(
     health.coreInstalled = Boolean(environment.coreVersion);
     health.coreVersion = environment.coreVersion;
 
+    const independentLayout =
+      isWorkspaiManagedLinkedProjectMetadata(projectJsonData) &&
+      projectJsonData?.module_support !== true &&
+      !health.stats?.modules;
+    const noDeclaredPackages =
+      independentLayout &&
+      health.framework === 'Python' &&
+      pythonEnvironmentManager === 'venv' &&
+      !!environment.interpreter &&
+      declaresNoPythonDependencies(pyprojectText, rootEntries);
     const requiresPython = pyprojectText.match(/^\s*requires-python\s*=\s*["']([^"']+)["']/m)?.[1];
+    const detectedPythonVersion =
+      requiresPython || noDeclaredPackages
+        ? await detectPythonInterpreterVersion(environment.interpreter)
+        : undefined;
+    if (noDeclaredPackages && detectedPythonVersion) {
+      recordDependencyFreeManifest(health, 'pyproject.toml');
+    }
     if (requiresPython) {
-      const detectedPythonVersion = await detectPythonInterpreterVersion(environment.interpreter);
       const compatibility = detectedPythonVersion
         ? evaluatePythonVersionConstraint(detectedPythonVersion, requiresPython)
         : {
@@ -4961,40 +5034,44 @@ async function checkProjectUnnormalized(
     const envPath = path.join(projectPath, '.env');
     health.hasEnvFile = await fsExtra.pathExists(envPath);
 
-    // Check for critical modules (src/__init__.py or modules/)
-    const srcPath = path.join(projectPath, 'src');
-    const modulesPath = path.join(projectPath, 'modules');
+    // Adopted namespace packages and single-file modules have no kit layout
+    // obligation. The module registry audit above still checks installed modules.
+    if (!independentLayout) {
+      const srcPath = path.join(projectPath, 'src');
+      const modulesPath = path.join(projectPath, 'modules');
 
-    health.modulesHealthy = true;
-    health.missingModules = [];
+      health.modulesHealthy = true;
+      health.missingModules = [];
 
-    if (await fsExtra.pathExists(srcPath)) {
-      const srcInit = path.join(srcPath, '__init__.py');
-      const hasPackageRoot = await fsExtra.pathExists(srcInit);
-      const hasNestedPackage = hasPackageRoot ? false : await srcContainsPackage(srcPath);
-      if (!hasPackageRoot && !hasNestedPackage) {
-        health.modulesHealthy = false;
-        health.missingModules.push('src/__init__.py');
-      }
-    }
-
-    if (await fsExtra.pathExists(modulesPath)) {
-      try {
-        const modules = await listDirectories(modulesPath);
-        for (const module of modules) {
-          const moduleInit = path.join(modulesPath, module, '__init__.py');
-          if (!(await fsExtra.pathExists(moduleInit))) {
-            health.modulesHealthy = false;
-            health.missingModules.push(`modules/${module}/__init__.py`);
-          }
+      if (await fsExtra.pathExists(srcPath)) {
+        const srcInit = path.join(srcPath, '__init__.py');
+        const hasPackageRoot = await fsExtra.pathExists(srcInit);
+        const hasNestedPackage = hasPackageRoot ? false : await srcContainsPackage(srcPath);
+        if (!hasPackageRoot && !hasNestedPackage) {
+          health.modulesHealthy = false;
+          health.missingModules.push('src/__init__.py');
         }
-      } catch {
-        // Ignore directory read errors
       }
-    }
 
-    if (!health.modulesHealthy && health.missingModules.length > 0) {
-      health.issues.push(`Missing module init files: ${health.missingModules.join(', ')}`);
+      if (await fsExtra.pathExists(modulesPath)) {
+        try {
+          const modules = await listDirectories(modulesPath);
+          for (const module of modules) {
+            if (module === '__pycache__') continue;
+            const moduleInit = path.join(modulesPath, module, '__init__.py');
+            if (!(await fsExtra.pathExists(moduleInit))) {
+              health.modulesHealthy = false;
+              health.missingModules.push(`modules/${module}/__init__.py`);
+            }
+          }
+        } catch {
+          // Ignore directory read errors
+        }
+      }
+
+      if (!health.modulesHealthy && health.missingModules.length > 0) {
+        health.issues.push(`Missing module init files: ${health.missingModules.join(', ')}`);
+      }
     }
 
     // Common checks for both Node.js and Python

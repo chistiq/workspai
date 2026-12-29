@@ -10,6 +10,7 @@ import { execa } from 'execa';
 import fsExtra from 'fs-extra';
 
 import { agentTaskContextByteBudget, buildAgentTaskContext } from '../agent-task-context.js';
+import { invokeMcpToolForTest } from '../workspace-mcp-serve.js';
 import * as projectAgentEntry from '../project-agent-entry.js';
 import * as graphSnapshot from '../workspace-knowledge-graph-snapshot.js';
 import * as graphView from '../workspace-graph-search-view.js';
@@ -168,6 +169,63 @@ async function readCanonicalGraphArtifacts(workspacePath: string) {
 }
 
 describe('agent task context', () => {
+  it('resolves a linked MCP member from its workspace registration and rejects stale identities', async () => {
+    const { workspacePath, sourcePath } = await managedProject();
+    const before = await readCanonicalGraphArtifacts(workspacePath);
+    const args = { projectId: 'api', task: 'Inspect retryDelay', path: 'src/index.ts' };
+    const invoke = () => invokeMcpToolForTest(workspacePath, 'prepareProjectTaskContext', args);
+    const context = await invoke();
+    expect(context).toMatchObject({
+      status: 'ready',
+      scope: {
+        project: 'api',
+        projectPath: 'external/api',
+        binding: 'canonical-project-member',
+        workspaceResolution: { source: 'explicit' },
+      },
+      graph: { status: 'results', scope: { project: 'api' } },
+      lifecycle: { selection: { path: args.path } },
+    });
+    expect(JSON.stringify(context)).not.toContain(sourcePath);
+    expect(await readCanonicalGraphArtifacts(workspacePath)).toEqual(before);
+
+    // A placeholder at the portable identity is never a fallback for a lost registration.
+    const contractPath = path.join(
+      workspacePath,
+      WORKSPACE_SUPPLEMENTAL_ARTIFACTS.workspaceContract
+    );
+    const contract = await fsExtra.readJson(contractPath);
+    await fsExtra.outputFile(path.join(workspacePath, 'external/api/src/index.ts'), 'export {};');
+    await fsExtra.writeJson(contractPath, { ...contract, projects: contract.projects.slice(1) });
+    await expect(invoke()).rejects.toThrow(/registration/i);
+    await fsExtra.writeJson(contractPath, {
+      ...contract,
+      projects: [
+        ...contract.projects,
+        { ...contract.projects[0], externalPath: contract.projects[1].externalPath },
+      ],
+    });
+    await expect(invoke()).rejects.toThrow(/registration/i);
+  });
+
+  it('keeps task refusals inside the full budget and preserves stdin during recovery', async () => {
+    const { sourcePath } = await managedProject();
+    const task = 'Private task ' + '\\'.repeat(3900);
+    for (const taskStdin of [true, false]) {
+      const refusal = await buildAgentTaskContext({
+        projectPath: sourcePath,
+        task,
+        taskStdin,
+        maxBytes: 8192,
+      });
+      if (refusal.status !== 'insufficient-budget') throw new Error('Expected budget refusal');
+      expect(refusal.recovery[0].command?.args).toContain('--task-stdin');
+      const wire = JSON.stringify(refusal) + '\n';
+      expect(wire).not.toContain('Private task');
+      expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(8192);
+    }
+  });
+
   it('keeps a foreign Goal warning visible without exposing its repair route as a task continuation', async () => {
     const { sourcePath } = await managedProject();
     const receipt = await projectAgentEntry.buildAgentBootstrapReceipt({ startPath: sourcePath });
@@ -2468,6 +2526,8 @@ describe('agent task context', () => {
     });
     expect(result.status).toBe('insufficient-budget');
     if (result.status !== 'insufficient-budget') throw new Error('Expected budget refusal');
+    expect(result.nextActions[0]).toContain('--limit 1');
+    expect(result.nextActions[0]).not.toContain('--max-bytes 140000');
     expect(result.recovery[0].command?.args).toEqual([
       'agent',
       'context',

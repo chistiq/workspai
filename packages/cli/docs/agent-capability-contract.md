@@ -92,6 +92,13 @@ unconstrained where the underlying artifact has its own contract. The default
 result is intentionally small. Consumers should follow `nextOffset` when they
 need the complete filtered catalog rather than raising the page limit.
 
+For `prepareProjectTaskContext`, pass the exact `projectId` from the server's
+workspace model. An adopted member such as `external/api` has a logical
+identity. The server resolves it through the local workspace registration.
+Missing or conflicting external registrations require a membership check.
+Do not create a directory named after the identity or substitute a sibling
+project. The optional `path` is relative to the selected source root.
+
 For a task, `workspai agent context --view capabilities` performs canonical
 project/workspace resolution and the existing task route first. It then joins
 route action IDs to their published descriptors, verifies each action's scope
@@ -100,8 +107,13 @@ action has no descriptor or conflicts with the published scope/effect, packet
 creation fails closed instead of silently omitting the mismatch.
 The packet's `budget.usedBytes` is the exact UTF-8 byte length of its serialized
 JSON plus the final newline. The CLI stabilizes this self-referential count
-before sealing the integrity hash and rejects the packet if the final size
-exceeds `budget.maxBytes`.
+before sealing the integrity hash. The default packet limit is 24 KiB.
+The embedded route has an independent 8 KiB ceiling. The CLI measures the
+complete packet with its actual bindings. When it cannot fit, the CLI returns
+a bounded `insufficient-budget` packet with no actions or bindings. Read
+`route.recovery` to choose the retry view and pass `route.budget.requiredBytes`
+as its byte limit. A selection refusal retains its reason even at 1024 bytes.
+
 `agent handoff` responses also include the same route-specific
 descriptors and a hash over that descriptor array, without changing the route
 hash used by existing enforcement receipts.

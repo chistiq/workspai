@@ -521,6 +521,41 @@ describe('agent host handoff', () => {
     }
   });
 
+  it.each(['.git', '.workspai/project.json', 'redirect'])(
+    'denies a previously prepared directory after a new boundary or redirect (%s)',
+    async (marker) => {
+      const { web, root } = await workspaceFixture();
+      const cwd = path.join(web, 'src', 'nested');
+      await fs.ensureDir(cwd);
+      const previous = process.env.WORKSPAI_AGENT_GATE_STATE_DIR;
+      process.env.WORKSPAI_AGENT_GATE_STATE_DIR = path.join(root, 'gate-state');
+      const session = { cwd, session_id: 'changed-boundary' };
+      const check = () =>
+        runAgentToolGate({
+          host: 'codex',
+          payload: { ...session, hook_event_name: 'PreToolUse', tool_name: 'Read' },
+        });
+      try {
+        await runAgentHandoff({
+          host: 'codex',
+          payload: { ...session, hook_event_name: 'UserPromptSubmit', prompt: task },
+        });
+        await expect(check()).resolves.toMatchObject({ allowed: true });
+        if (marker === 'redirect') {
+          const other = path.join(web, 'redirected');
+          await fs.rename(cwd, other);
+          await fs.symlink(other, cwd, process.platform === 'win32' ? 'junction' : 'dir');
+        } else {
+          await fs.outputFile(path.join(cwd, marker), '{}');
+        }
+        await expect(check()).resolves.toMatchObject({ allowed: false });
+      } finally {
+        if (previous === undefined) delete process.env.WORKSPAI_AGENT_GATE_STATE_DIR;
+        else process.env.WORKSPAI_AGENT_GATE_STATE_DIR = previous;
+      }
+    }
+  );
+
   it('merges enforcement hooks idempotently and removes only Workspai-owned entries', async () => {
     const { web } = await workspaceFixture();
     const configPath = path.join(web, '.codex/hooks.json');

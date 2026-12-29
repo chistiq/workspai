@@ -9,6 +9,10 @@ to the same canonical project, workspace and working directory before it
 allows a tool call. A new prompt invalidates the previous route before preparing
 the next one. When project selection, workspace membership, route preparation,
 or local state persistence fails, the gate denies the tool call.
+The gate rechecks the physical working directory on each event. A new
+nested Git or Workspai project boundary or a redirect of the recorded
+directory requires another handoff from the intended project. The host
+remains responsible for checking the tool's arguments and target paths.
 
 Enable it explicitly from an adopted project:
 
@@ -32,6 +36,11 @@ pre-tool hook could therefore block tools without first delivering the route.
 A session started at a multi-project workspace root is governed by the
 workspace entry/context flow; this project hook does not claim to gate that
 separate session scope.
+
+Host configuration files can also contain project settings. Installing or
+removing hooks can therefore change Graph inputs. If a task needs the Graph
+and reports stale inputs, follow the route's refresh instructions with the
+appropriate permission. Hook installation does not refresh the workspace.
 
 Session state is local and short-lived. It contains a hash of the host session
 identifier, canonical project/workspace paths, route hash and timestamps; it

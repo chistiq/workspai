@@ -65,6 +65,13 @@ The CLI emits host availability, permission, execution and model compliance as
 only with an observer ID, timestamp and evidence references. Those references
 are adapter claims, not signatures; a packet hash does not authenticate them.
 The packet has its own bounded UTF-8 budget and RFC 8785 SHA-256 integrity hash.
+Check the outer `status` first. For `insufficient-budget`, follow
+`route.recovery` and use `route.budget.requiredBytes` as `--max-bytes` for the
+indicated view. A retry in the `capabilities` view includes descriptor overhead.
+A retry in the `route` view means the route itself exceeded the independent
+8 KiB limit for embedded routes. Keep the same scope, request and hints.
+For `project-selection-required`, confirm the requested project or source
+path. Smaller packets may omit some candidate names.
 
 ## Shared capability contract
 
@@ -158,10 +165,11 @@ workspace override or shell arguments.
 
 ### Programmatic adapters
 
-`--for-agent` accepts `generic`, `codex`, `claude`, `gemini`, `qwen`, `kimi`,
-`grok`, `copilot`, `cursor`, `windsurf`, and `amazon-q`; `orca` is an alias for
-`grok`. This selects the output adapter. It does not show that the host is
-installed, active, or has loaded the generated entry files.
+`agent handoff --for-agent` selects an event format. It accepts `generic`,
+`codex`, `claude`, `gemini` and `copilot`. Other hosts can supply a generic
+event or invoke `agent context` directly. The latter also supports `qwen`,
+`kimi`, `grok`, `cursor`, `windsurf` and `amazon-q`, with `orca` as an alias
+for `grok`. Choosing a format provides no evidence of host activation.
 
 The default `--for-agent generic` accepts `cwd`, `task`, and optional
 `sessionId`, `requestId`, `path` and `hints`. The `hints` object has the same
@@ -458,7 +466,9 @@ An empty `.git` directory or invalid worktree pointer is not root evidence.
 The command does not scan or adopt child projects to guess intent. Explicitly
 selected directories remain supported for arbitrary languages and structures.
 A missing `--path` target or a nested Git/Workspai project boundary also returns
-selection recovery instead of substituting parent evidence. Ordinary monorepo
+selection recovery. This check covers the supplied path and its physical
+destination in all views, including a symlink into a nested repository.
+An oversized refusal can omit the echoed path. Ordinary monorepo
 package manifests remain eligible for closest-unit selection. For a new file,
 omit `--path` until an existing source or manifest can be selected.
 
@@ -539,6 +549,10 @@ canonical Model, Graph and their project references as one transaction. A
 fresh snapshot is used directly. Missing, inaccessible or wider stale evidence
 keeps the existing recovery path. The default task route is read-only.
 
+The filesystem and Git inventories both exclude Python `__pycache__`
+directories. Running a test that writes only these caches preserves Graph
+freshness. Adding or editing a test source still changes the project inputs.
+
 If `graph.userAction.kind` is `request-project-graph-access`, first decide
 whether Graph evidence is necessary for this task. If it is, ask the user once
 for permission to read this project's Graph from its canonical workspace. Do
@@ -588,6 +602,9 @@ API rather than joining it into shell code. `request-project-directory` means
 the original `--project` directory, or the original invocation cwd when omitted.
 Retries preserve task, host, project and known source selection. Canonical
 parent and nested-project retries rebase paths relative to that directory.
+When the retry uses `--task-stdin`, send the original task on stdin again.
+This keeps stdin requests off the process command line and avoids expanding
+large escaped task strings inside a refusal.
 No machine-local absolute path is persisted in the packet.
 Actions needing an unknown project or source identify `requiredOption` instead
 of inventing an executable placeholder. Resolve that input from the existing

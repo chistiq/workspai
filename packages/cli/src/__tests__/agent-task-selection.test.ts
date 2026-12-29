@@ -32,6 +32,107 @@ async function fixture() {
 }
 
 describe('agent task project selection', () => {
+  it('rejects invalid input before resolving a workspace or degrading to native discovery', async () => {
+    const { root, source } = await fixture();
+    for (const projectPath of [root, source]) {
+      await expect(
+        buildAgentTaskContext({ projectPath, task: 'Inspect', forAgent: 'unknown-host' })
+      ).rejects.toThrow(/unsupported agent host/i);
+    }
+    await expect(buildAgentTaskContext({ projectPath: '', task: 'Inspect' })).rejects.toThrow(
+      /--project/
+    );
+    await expect(
+      buildAgentTaskContext({ projectPath: source, task: 'Inspect', forAgent: ' ' })
+    ).rejects.toThrow(/--for-agent/);
+  });
+
+  it('keeps a stdin request off the recovery command line for a nested project', async () => {
+    const { root, source } = await fixture();
+    await mkdir(path.join(source, '.git'));
+    const task = 'Private request with `inline code` and $(literal)';
+    const { stdout } = await execa(
+      process.execPath,
+      [
+        cliPath,
+        'agent',
+        'context',
+        '--task-stdin',
+        '--project',
+        root,
+        '--path',
+        'projects/app/src/parser.py',
+      ],
+      { cwd: root, input: task }
+    );
+    const refusal = JSON.parse(stdout);
+    expect(refusal.selection.reason).toBe('nested-project-boundary');
+    expect(stdout).not.toContain('Private request');
+    const args = refusal.recovery[0].command.args;
+    expect(args).toContain('--task-stdin');
+    const replay = await execa(process.execPath, [cliPath, ...args], { cwd: root, input: task });
+    expect(JSON.parse(replay.stdout)).toMatchObject({
+      scope: { project: 'app' },
+      task: { text: task },
+    });
+  });
+
+  it('bounds path echoes and validates source paths even before project selection', async () => {
+    const { root, source } = await fixture();
+    for (const invalid of [
+      'C:outside',
+      'C:\\outside',
+      '\\\\server\\share',
+      '/private/file',
+      'src/line\nbreak',
+    ]) {
+      await expect(
+        buildAgentTaskContext({
+          projectPath: root,
+          projectSelected: false,
+          task: 'Inspect',
+          path: invalid,
+        })
+      ).rejects.toThrow(/project-relative path/i);
+    }
+    const result = await buildAgentTaskContext({
+      projectPath: source,
+      task: 'Inspect',
+      path: 'src/' + '"'.repeat(3900),
+      maxBytes: 8192,
+    });
+    expect(result).toMatchObject({
+      status: 'project-selection-required',
+      selection: { reason: 'path-not-found' },
+    });
+    expect(result).not.toHaveProperty('selection.path');
+    expect(Buffer.byteLength(JSON.stringify(result) + '\n')).toBeLessThanOrEqual(8192);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'withholds both views for an alias below a nested repository boundary',
+    async () => {
+      const { root, source } = await fixture();
+      await mkdir(path.join(source, '.git'));
+      await fsExtra.symlink(path.join(source, 'src'), path.join(root, 'alias'), 'dir');
+      const plan = vi.spyOn(lifecycle, 'buildProjectLifecycleContext');
+      for (const view of ['full', 'route'] as const) {
+        const response = await buildAgentTaskContext({
+          projectPath: root,
+          task: 'Read the parser',
+          path: 'alias/parser.py',
+          view,
+        });
+        expect(response).toMatchObject({
+          status: 'project-selection-required',
+          recovery: [expect.objectContaining({ requiredOption: '--project' })],
+        });
+        expect(response).not.toHaveProperty('scope');
+      }
+      expect(plan).not.toHaveBeenCalled();
+    }
+  );
+
   it('distinguishes a workspace engine manifest from its registered project on both entry paths', async () => {
     const { root, source } = await fixture();
     await fsExtra.outputFile(path.join(root, '.workspai-workspace'), 'lab\n');

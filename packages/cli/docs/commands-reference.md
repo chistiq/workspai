@@ -90,6 +90,7 @@ npx workspai create project gateway.openrouter.typescript <name> [--skip-git] [-
 npx workspai create project gateway.openrouter.python <name> [--skip-git] [--json]
 npx workspai agent bootstrap [--project <path>] [--for-agent <host>] [--no-live-inputs] [--strict] [--json]
 npx workspai agent context (--task <request> | --task-stdin) [--hints <json>] [--project <path>] [--path <relative-path>] [--workspace <canonical-root> | --workspace-default] [--refresh-if-stale] [--for-agent <host>] [--view full|route|capabilities] [--limit <1–12>] [--max-bytes <bytes>] [--strict]
+npx workspai agent handoff [--for-agent <generic|codex|claude|gemini|copilot>] [--project <absolute-project-root>]  # Read a host event from stdin
 npx workspai agent enforcement (install|status|uninstall) [--project <canonical-project-root>] [--for-agent <host|all>] [--json]
 npx workspai agent gate --for-agent <codex|claude|gemini>  # Native pre-tool hook transport
 npx workspai agent framework list [--json]
@@ -106,6 +107,8 @@ invalid UTF-8. Normal `agent context` invocations always emit one JSON object on
 stdout, including structured input errors; `--view` selects the packet shape.
 Host integrations should prefer `agent handoff`, which consumes the host's
 structured prompt event and returns the route as context.
+Use `generic` for adapters that send their own JSON event with `cwd` and `task`.
+When a recovery command uses `--task-stdin`, supply the original UTF-8 input again.
 
 Use `--view capabilities` when a host needs the route plus versioned
 capability bindings and observation fields. The CLI leaves host state as

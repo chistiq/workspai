@@ -176,6 +176,8 @@ export function buildRouteRefusal(input: {
   maxBytes: number;
   requiredBytes?: number;
   candidates?: readonly WorkspaceProjectCandidate[];
+  /** Space left inside a smaller enclosing response for optional selection hints. */
+  availableBytes?: number;
 }): Refusal {
   const refusal: Refusal = {
     schemaVersion: AGENT_TASK_ROUTE_SCHEMA_VERSION,
@@ -195,7 +197,8 @@ export function buildRouteRefusal(input: {
     },
   };
   settleBudget(refusal);
-  while (refusal.budget.usedBytes > input.maxBytes && refusal.candidates?.length) {
+  const available = Math.min(input.maxBytes, input.availableBytes ?? input.maxBytes);
+  while (refusal.budget.usedBytes > available && refusal.candidates?.length) {
     refusal.candidates.pop();
     if (!refusal.candidates.length) delete refusal.candidates;
     settleBudget(refusal);

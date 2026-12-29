@@ -14,7 +14,7 @@
 
 # Workspai CLI v0.86.2
 
-Prepared December 24, 2026. **Publication status: pending.**
+Released December 24, 2026. **Publication status: Published December 24, 2026.**
 
 Workspai CLI 0.86.2 fixes byte accounting for `agent context --view
 capabilities`. The packet's `budget.usedBytes` is now the exact UTF-8 byte
@@ -46,14 +46,8 @@ evidence; it does not claim to negotiate provider features itself.
 
 Focused regression tests cover a decimal digit-boundary undercount, a packet
 that exceeds its limit only after stabilization, and multibyte UTF-8 values.
-Release verification also covers CLI build, typecheck, lint, formatting,
-contract generation and synchronization, full CLI tests, documentation guards,
-package-size checks, and package dry-run. Publication status will be updated
-after the release gates pass and the npm packages are published.
 
 ## Install
-
-After publication, install this version with:
 
 ```bash
 npm install -g workspai@0.86.2

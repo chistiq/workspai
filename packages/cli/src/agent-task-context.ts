@@ -34,6 +34,7 @@ import { parseAgentTaskHints, type AgentTaskHints } from './agent-task-hints.js'
 import type { BrowserObservation } from './project-task-validation.js';
 import {
   buildAgentBootstrapReceipt,
+  normalizeAgentEntryHost,
   PROJECT_AGENT_ENTRY_RELATIVE_PATH,
 } from './project-agent-entry.js';
 import {
@@ -68,7 +69,7 @@ import type {
   ProjectLifecycleContextFailure,
 } from './project-lifecycle-context.js';
 import { buildTaskOperationalSkill } from './workspace-operational-skills.js';
-import { scopedProjectPath } from './utils/scoped-project-path.js';
+import { hasProjectBoundaryMarker, scopedProjectPath } from './utils/scoped-project-path.js';
 
 export const AGENT_TASK_CONTEXT_SCHEMA_VERSION = 'workspai.agent-task-context.v1' as const;
 export const DEFAULT_AGENT_TASK_CONTEXT_MAX_BYTES = 32 * 1024;
@@ -182,10 +183,11 @@ export type AgentTaskContextSelectionRequired = {
 
 export function agentTaskContextByteBudget(
   value?: string | number,
-  view: 'full' | 'route' = 'full'
+  view: 'full' | 'route' | 'capabilities' = 'full'
 ): number {
-  const minimum = view === 'route' ? 1024 : 8192;
+  const minimum = view === 'full' ? 8192 : 1024;
   if (value === undefined) {
+    if (view === 'capabilities') return 24 * 1024;
     return view === 'route'
       ? DEFAULT_AGENT_TASK_ROUTE_MAX_BYTES
       : DEFAULT_AGENT_TASK_CONTEXT_MAX_BYTES;
@@ -286,6 +288,7 @@ function failureBudget(
 ): AgentTaskContextBudgetFailure {
   const componentLimited = limitedComponents.length > 0;
   const canIncrease = !componentLimited && requiredBytes <= MAX_AGENT_TASK_CONTEXT_MAX_BYTES;
+  const retryOption = canIncrease ? `--max-bytes ${requiredBytes}` : '--limit 1';
   const recovery: AgentTaskRecovery[] = canIncrease
     ? [taskContextRetry(request, { maxBytes: requiredBytes })]
     : limitedComponents.length === 1 && limitedComponents[0] === 'graph' && request.limit > 1
@@ -320,13 +323,18 @@ function failureBudget(
       : 'The complete task context does not fit; no partial packet was emitted.',
     nextActions: [
       recovery[0]?.command
-        ? `Use recovery[0].command from its declared cwd base with --max-bytes ${requiredBytes}. Do not change the project, task or host.`
+        ? `Use recovery[0].command from its declared cwd base with ${retryOption}. Do not change the project, task or host.`
         : recovery[0]?.kind === 'select-workspace'
           ? recovery[0].message
           : 'Follow the structured recovery action once, or continue with targeted native evidence. --limit is a match count from 1 to 12; --max-bytes is a UTF-8 byte budget.',
     ],
     recovery,
   };
+  if (wireBytes(failure) > maxBytes) {
+    const message = `Repeat the original request with ${retryOption}. Keep the same scope, task input and host.`;
+    failure.nextActions = [message];
+    failure.recovery = [{ kind: 'retry', message }];
+  }
   assertJsonSchemaContract(
     failure,
     'contracts/workspace-intelligence/agent-task-context.v1.json',
@@ -357,16 +365,19 @@ function isPathWithin(root: string, target: string): boolean {
   );
 }
 
-function pathInsideProject(projectPath: string, selectedPath?: string): string | undefined {
-  if (selectedPath === undefined) return undefined;
+function validateSourcePath(selectedPath: string): void {
   if (
     !selectedPath.trim() ||
-    selectedPath.includes('\u0000') ||
-    path.isAbsolute(selectedPath) ||
-    /^[A-Za-z]:[\\/]/u.test(selectedPath)
+    /\p{Cc}/u.test(selectedPath) ||
+    path.win32.isAbsolute(selectedPath) ||
+    /^[A-Za-z]:/u.test(selectedPath)
   ) {
     throw new Error('--path must be a non-empty project-relative path.');
   }
+}
+
+function pathInsideProject(projectPath: string, selectedPath?: string): string | undefined {
+  if (selectedPath === undefined) return undefined;
   const normalized = selectedPath.replaceAll('\\', '/');
   const absolute = path.resolve(projectPath, normalized);
   const relative = path.relative(projectPath, absolute);
@@ -395,6 +406,7 @@ type AgentTaskContextInput = {
   projectPath: string;
   projectSelected?: boolean;
   task: string;
+  taskStdin?: boolean;
   hints?: AgentTaskHints;
   forAgent?: string;
   path?: string;
@@ -425,6 +437,12 @@ export function buildAgentTaskContext(
 export async function buildAgentTaskContext(
   input: AgentTaskContextInput & { view?: 'full' | 'route' }
 ): Promise<FullResult | AgentTaskRouteResult> {
+  if (!input.projectPath.trim()) throw new Error('--project must select an existing directory.');
+  if (input.forAgent !== undefined && !input.forAgent.trim()) {
+    throw new Error('--for-agent requires a host identifier.');
+  }
+  const forAgent = normalizeAgentEntryHost(input.forAgent);
+  if (input.path !== undefined) validateSourcePath(input.path);
   const selectedProjectPath = fs.realpathSync(path.resolve(input.projectPath));
   if (!fs.statSync(selectedProjectPath).isDirectory()) {
     throw new Error('--project must select an existing directory.');
@@ -469,8 +487,9 @@ export async function buildAgentTaskContext(
     input.projectSelected === false ? 'working-directory' : 'explicit-project';
   const request: AgentTaskRequest = {
     task,
+    taskStdin: input.taskStdin,
     ...(hints ? { retainHints: true } : {}),
-    forAgent: input.forAgent ?? 'generic',
+    forAgent,
     project: '.',
     ...(input.path === undefined ? {} : { path: input.path }),
     ...(input.managedDefaultWorkspace
@@ -519,6 +538,16 @@ export async function buildAgentTaskContext(
       recovery,
       ...(candidates?.length ? { candidates } : {}),
     };
+    // Echoes are optional. A long or JSON-escaped path must never make a
+    // refusal exceed the same wire limit as a successful response.
+    if (wireBytes(failure) > maxBytes) delete failure.selection.path;
+    if (wireBytes(failure) > maxBytes) {
+      const instruction = 'Confirm the project root and retry with --project and a scoped --path.';
+      failure.recovery = [
+        { kind: 'select-project', requiredOption: '--project', message: instruction },
+      ];
+      failure.nextActions = [instruction];
+    }
     assertJsonSchemaContract(
       failure,
       'contracts/workspace-intelligence/agent-task-context.v1.json',
@@ -661,10 +690,7 @@ export async function buildAgentTaskContext(
     }
     let boundary = fs.statSync(target).isDirectory() ? target : path.dirname(target);
     while (boundary !== projectPath && isPathWithin(projectPath, boundary)) {
-      if (
-        fs.existsSync(path.join(boundary, '.git')) ||
-        fs.existsSync(path.join(boundary, '.workspai/project.json'))
-      ) {
+      if (hasProjectBoundaryMarker(boundary)) {
         const nested =
           path.relative(selectedProjectPath, boundary).split(path.sep).join('/') || '.';
         const nestedPath = path.relative(boundary, target).split(path.sep).join('/') || '.';
@@ -687,11 +713,17 @@ export async function buildAgentTaskContext(
       }
       boundary = path.dirname(boundary);
     }
-    if (view === 'route' && !scopedProjectPath(projectPath, projectRelativePath)) {
+    if (!scopedProjectPath(projectPath, projectRelativePath)) {
       return selectionRequired(
         'nested-project-boundary',
         'The selected path crosses a project boundary.',
-        []
+        [
+          {
+            kind: 'select-project',
+            requiredOption: '--project',
+            message: 'Confirm the physical source root before selecting a nested project.',
+          },
+        ]
       );
     }
   }
@@ -740,7 +772,7 @@ export async function buildAgentTaskContext(
         buildAgentBootstrapReceipt({
           startPath: boundProjectPath,
           explicitWorkspacePath: boundWorkspacePath,
-          forAgent: input.forAgent ?? 'generic',
+          forAgent,
           validateLiveInputs: true,
           onSnapshot: (snapshot) => {
             validatedSnapshot = snapshot;
