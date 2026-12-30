@@ -3,10 +3,27 @@ import { open } from 'node:fs/promises';
 const TEXT_FRAME_UNITS = 32 * 1024;
 const WRITE_FRAME_UNITS = 128 * 1024;
 
+export class ArtifactByteLimitError extends RangeError {
+  constructor(maxBytes: number) {
+    super(`Artifact exceeds the reader limit of ${maxBytes} UTF-8 bytes.`);
+  }
+}
+
 /** JSON transport only: never construct a string for an entire artifact or record array. */
-export async function writeJsonFrames(filePath: string, payload: unknown): Promise<void> {
+export async function writeJsonFrames(
+  filePath: string,
+  payload: unknown,
+  options: { compact?: boolean; maxBytes?: number } = {}
+): Promise<void> {
+  const { compact = false, maxBytes } = options;
+  if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 1))
+    throw new RangeError('Artifact byte limit must be a positive safe integer.');
   const ancestors = new Set<object>();
   function* text(value: string): Generator<string> {
+    if (value.length <= TEXT_FRAME_UNITS) {
+      yield JSON.stringify(value);
+      return;
+    }
     yield '"';
     for (let at = 0; at < value.length; at += TEXT_FRAME_UNITS) {
       // Escaping the two halves of a split surrogate pair separately preserves
@@ -40,7 +57,7 @@ export async function writeJsonFrames(filePath: string, payload: unknown): Promi
       ancestors.add(value);
       try {
         const array = Array.isArray(value);
-        const indent = '  '.repeat(depth + 1);
+        const indent = compact ? '' : '\n' + '  '.repeat(depth + 1);
         yield array ? '[' : '{';
         let count = 0;
         // Capture array length and object keys once, as JSON.stringify does.
@@ -53,15 +70,15 @@ export async function writeJsonFrames(filePath: string, payload: unknown): Promi
             if (!array) continue;
             entry = null;
           }
-          yield count++ ? ',\n' : '\n';
-          yield indent;
+          if (count++) yield ',';
+          if (!compact) yield indent;
           if (!array) {
             yield* text(key);
-            yield ': ';
+            yield compact ? ':' : ': ';
           }
           yield* encode(entry, depth + 1);
         }
-        if (count) yield '\n' + '  '.repeat(depth);
+        if (count && !compact) yield '\n' + '  '.repeat(depth);
         yield array ? ']' : '}';
       } finally {
         ancestors.delete(value);
@@ -72,19 +89,27 @@ export async function writeJsonFrames(filePath: string, payload: unknown): Promi
   if (omitted(root)) throw new TypeError('Artifact is not a JSON value');
   const file = await open(filePath, 'w');
   try {
+    let bytes = 0;
+    const write = async (frame: string) => {
+      if (maxBytes !== undefined) {
+        bytes += Buffer.byteLength(frame, 'utf8');
+        if (bytes > maxBytes) throw new ArtifactByteLimitError(maxBytes);
+      }
+      await file.writeFile(frame, 'utf8');
+    };
     let fragments: string[] = [];
     let units = 0;
     for (const fragment of encode(root, 0)) {
       fragments.push(fragment);
       units += fragment.length;
       if (units >= WRITE_FRAME_UNITS) {
-        await file.writeFile(fragments.join(''), 'utf8');
+        await write(fragments.join(''));
         fragments = [];
         units = 0;
       }
     }
     fragments.push('\n');
-    await file.writeFile(fragments.join(''), 'utf8');
+    await write(fragments.join(''));
   } finally {
     await file.close();
   }

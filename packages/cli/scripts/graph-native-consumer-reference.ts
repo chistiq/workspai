@@ -7,7 +7,9 @@
  * the performance of the former mixed TS/Rust production implementation.
  */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,9 +29,78 @@ import { captureGraphConsumerExecution } from '../src/graph-consumer-execution.j
 import * as query from '../src/graph-package-query-adapter.js';
 import * as oracle from '../src/__tests__/support/knowledge-search-oracle.js';
 import { queryKnowledgePath as referencePath } from '../src/__tests__/support/knowledge-query-oracle.js';
+import { hashCanonicalJson } from '../src/workspace-model-hash.js';
+import type { WorkspaceKnowledgeGraph } from '../src/contracts/workspace-knowledge-graph-contract.js';
 
-const [rootArgument, output] = process.argv.slice(2);
+function referencePairs(graph: WorkspaceKnowledgeGraph) {
+  const pairs: Array<readonly [string, string]> = [];
+  for (const { from, to } of graph.relations) {
+    if (from !== to) pairs.push([from, to]);
+    if (pairs.length === 12) break;
+  }
+  return pairs;
+}
+
+function queryDigests(
+  graph: WorkspaceKnowledgeGraph,
+  projectName: string,
+  engine: Pick<
+    typeof query,
+    'queryKnowledgePath' | 'searchKnowledgeGraph' | 'queryKnowledgeEvidence'
+  >
+) {
+  const results: Array<readonly [string, string]> = [];
+  const pairs = referencePairs(graph);
+  const add = (label: unknown[], result: unknown) =>
+    results.push([JSON.stringify(label), hashCanonicalJson(result)]);
+  for (const projectId of [undefined, projectName, 'nonexistent-project']) {
+    for (const [from, to] of pairs)
+      add(['path', projectId, from, to], engine.queryKnowledgePath(graph, from, to, projectId));
+    for (const text of [
+      'language dependency build',
+      'rust typescript',
+      'configuration',
+      'no-such-symbol-987654',
+    ]) {
+      for (const projection of ['full', 'agent'] as const) {
+        const options = { query: text, projectId, projection };
+        add(['search', projectId, text, projection], engine.searchKnowledgeGraph(graph, options));
+      }
+    }
+    for (const target of [graph.entities[0]!.id, graph.relations[0]!.id, 'missing']) {
+      add(['evidence', projectId, target], engine.queryKnowledgeEvidence(graph, target, projectId));
+    }
+  }
+  return results;
+}
+
+const [rootArgument, output, oracleProject] = process.argv.slice(2);
 if (!rootArgument || !output) throw new Error('Expected ROOT REPORT.');
+if (rootArgument === '--read-persisted-snapshot') {
+  const readStarted = performance.now();
+  const snapshot = await readNodeWorkspaceSnapshot(output);
+  assert(snapshot, 'Native snapshot reader rejected the persisted graph.');
+  const restored = snapshot.value as WorkspaceKnowledgeGraph;
+  const parsedMs = performance.now();
+  const comparisons = oracleProject
+    ? queryDigests(freezeOwnedGraph(restored), oracleProject, {
+        ...oracle,
+        queryKnowledgePath: referencePath,
+      })
+    : undefined;
+  process.stdout.write(
+    JSON.stringify({
+      bodyDigest: snapshot.bodyDigest,
+      entities: restored.entities.length,
+      relations: restored.relations.length,
+      proofs: restored.proofs.length,
+      readMs: parsedMs - readStarted,
+      comparisons,
+    }) + '\n'
+  );
+  process.exit(0);
+}
+
 const root = path.resolve(rootArgument);
 const name = path.basename(root);
 const runStarted = performance.now();
@@ -146,6 +217,15 @@ const report: Record<string, unknown> = {
   pass: false,
 };
 try {
+  // Resolve the tracked server entry before paying for a full repository build.
+  const artifacts = [...(expectedSources[name] ?? [])];
+  if (name === 'OpenBot' && !git('ls-files', '--', artifacts[1])) {
+    artifacts[1] = 'agent-langgraph-ts/src/server.ts';
+  }
+  for (const artifact of artifacts) {
+    assert.equal(git('ls-files', '--', artifact), artifact, `Missing tracked source: ${artifact}`);
+    assert((await stat(path.join(root, artifact))).isFile(), `Missing source file: ${artifact}`);
+  }
   phase('start');
   const now = new Date('2026-10-27T00:00:00.000Z');
   const started = performance.now();
@@ -194,7 +274,7 @@ try {
       `Missing entity proof ${entity.id}`
     );
   const verifiedSources = [];
-  for (const artifact of expectedSources[name] ?? []) {
+  for (const artifact of artifacts) {
     const bytes = await readFile(path.join(root, artifact));
     const digest = createHash('sha256').update(bytes).digest('hex');
     const proof = graph.proofs.find(
@@ -213,10 +293,7 @@ try {
     diagnosticCodes: [...new Set(graph.diagnostics.map((diagnostic) => diagnostic.code))].sort(),
   };
   report.producerEvidence = built.evidence;
-  const pairs = graph.relations
-    .filter((relation) => relation.from !== relation.to)
-    .slice(0, 12)
-    .map((relation) => [relation.from, relation.to] as const);
+  const pairs = referencePairs(graph);
   const first = await captureGraphConsumerExecution('reference-first-path', () =>
     query.queryKnowledgePath(graph, ...pairs[0]!)
   );
@@ -236,42 +313,10 @@ try {
       'Rust conservative retained-state charges; separate from sampled process-tree RSS and allocator measurements.',
   };
   phase('first-path');
-  let semanticComparisons = 0;
-  const checked = await captureGraphConsumerExecution('reference-query-parity', () => {
-    for (const projectId of [undefined, name, 'nonexistent-project']) {
-      for (const [from, to] of pairs) {
-        assert.deepEqual(
-          query.queryKnowledgePath(graph, from, to, projectId),
-          referencePath(graph, from, to, projectId)
-        );
-        semanticComparisons += 1;
-      }
-      for (const text of [
-        'language dependency build',
-        'rust typescript',
-        'configuration',
-        'no-such-symbol-987654',
-      ]) {
-        for (const projection of ['full', 'agent'] as const) {
-          const options = { query: text, projectId, projection };
-          assert.deepEqual(
-            query.searchKnowledgeGraph(graph, options),
-            oracle.searchKnowledgeGraph(graph, options)
-          );
-          semanticComparisons += 1;
-        }
-      }
-      for (const target of [graph.entities[0]!.id, graph.relations[0]!.id, 'missing']) {
-        assert.deepEqual(
-          query.queryKnowledgeEvidence(graph, target, projectId),
-          oracle.queryKnowledgeEvidence(graph, target, projectId)
-        );
-        semanticComparisons += 1;
-      }
-    }
-  });
-  phase('semantic-comparisons');
-  report.semanticComparisons = semanticComparisons;
+  const checked = await captureGraphConsumerExecution('reference-native-query-digests', () =>
+    queryDigests(graph, name, query)
+  );
+  phase('native-query-digests');
   report.queryOperations = [...new Set(checked.evidence.events.map((event) => event.operation))];
   const pathSamples: number[] = [];
   const searchSamples: number[] = [];
@@ -317,23 +362,41 @@ try {
   );
   const writeMs = performance.now() - writeStarted;
   const persistedBytes = (await stat(persistedPath)).size;
+  report.persistedRoundtrip = { bytes: persistedBytes, writeMs, pass: false };
   phase('snapshot-written');
-  const readStarted = performance.now();
-  const snapshot = await readNodeWorkspaceSnapshot(persistedPath);
+  // The reader and the oracle use their own heap. Compare canonical digests of
+  // each complete response, without retaining native and oracle indexes together.
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      fileURLToPath(import.meta.url),
+      '--read-persisted-snapshot',
+      persistedPath,
+      name,
+    ],
+    { maxBuffer: 256 * 1024, timeout: 420_000 }
+  );
+  const restored = JSON.parse(stdout);
   report.persistedRoundtrip = {
     bytes: persistedBytes,
     writeMs,
-    readMs: performance.now() - readStarted,
-    pass: snapshot?.bodyDigest === graph.integrity?.graphDigest,
-    limitation: 'Includes the produced graph retained during reader materialization.',
+    readMs: restored.readMs,
+    pass: restored.bodyDigest === graph.integrity?.graphDigest,
+    isolation: 'separate-node-process',
   };
-  assert(snapshot, 'Native snapshot reader rejected the persisted graph.');
-  assert.equal(snapshot.bodyDigest, graph.integrity?.graphDigest);
-  const restored = snapshot.value as typeof graph;
-  assert.equal(restored.entities.length, graph.entities.length);
-  assert.equal(restored.relations.length, graph.relations.length);
-  assert.equal(restored.proofs.length, graph.proofs.length);
-  phase('snapshot-read');
+  assert.equal(restored.bodyDigest, graph.integrity?.graphDigest);
+  assert.equal(restored.entities, graph.entities.length);
+  assert.equal(restored.relations, graph.relations.length);
+  assert.equal(restored.proofs, graph.proofs.length);
+  assert.equal(restored.comparisons.length, checked.value.length);
+  for (const [index, result] of checked.value.entries()) {
+    assert.deepEqual(result, restored.comparisons[index], `Native/oracle mismatch: ${result[0]}`);
+  }
+  report.semanticComparisons = checked.value.length;
+  report.oracleIsolation = 'separate-node-process';
+  phase('snapshot-read-and-oracle-compared');
   report.pass = true;
 } catch (error) {
   const causes = [];

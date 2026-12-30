@@ -42,6 +42,8 @@ struct SearchDocument {
     label_tokens: Vec<u32>,
     identity_tokens: Vec<u32>,
     alias_tokens: Vec<u32>,
+    definition_tokens: Vec<u32>,
+    fresh_file: bool,
     all_tokens: Vec<u32>,
 }
 
@@ -186,6 +188,7 @@ fn document_payload_bytes(row: &SearchInputDocument) -> Result<usize, ()> {
         &row.project_id,
         &row.label,
         &row.identity,
+        &row.definitions,
         &row.attributes.text,
     ]
     .into_iter()
@@ -286,6 +289,10 @@ struct SearchInputDocument {
     attributes: SearchAttributesInput,
     label: String,
     identity: String,
+    #[serde(default)]
+    definitions: String,
+    #[serde(default)]
+    fresh_file: bool,
     #[serde(deserialize_with = "deserialize_search_aliases")]
     aliases: Vec<String>,
 }
@@ -370,6 +377,7 @@ struct SearchAttributesInput {
     specification: Option<String>,
     file_count: Option<f64>,
     seen_semantic_keys: u8,
+    referenced_identifiers: Vec<String>,
 }
 
 enum SearchAttributeValue<'de> {
@@ -607,6 +615,9 @@ impl SearchAttributesInput {
         match value {
             SearchAttributeValue::Array(values) => {
                 for value in &values {
+                    if key == "referencedIdentifiers" {
+                        self.add_reference_identifier(value.as_str());
+                    }
                     self.append_flattened_value(value)?;
                 }
             }
@@ -643,12 +654,23 @@ impl SearchAttributesInput {
                 return Err(());
             }
             for value in values {
+                if key == "referencedIdentifiers" {
+                    self.add_reference_identifier(value.as_str());
+                }
                 self.append_json_value(value)?;
             }
         } else {
             self.append_json_value(value)?;
         }
         Ok(())
+    }
+
+    fn add_reference_identifier(&mut self, value: Option<&str>) {
+        if let Some(value) =
+            value.filter(|value| self.referenced_identifiers.len() < 256 && value.len() <= 80)
+        {
+            self.referenced_identifiers.push(value.to_owned());
+        }
     }
 
     fn append_json_value(&mut self, value: &Value) -> Result<(), ()> {
@@ -1049,6 +1071,7 @@ fn parse_documents(rows: Vec<SearchInputDocument>) -> Result<SearchIndexDocument
             .and_then(|size| size.checked_add(row.language.as_ref().map_or(0, String::len)))
             .and_then(|size| size.checked_add(row.label.len()))
             .and_then(|size| size.checked_add(row.identity.len()))
+            .and_then(|size| size.checked_add(row.definitions.len()))
             .ok_or(())?;
         source_bytes = source_bytes
             .checked_add(row.attributes.value_bytes)
@@ -1163,6 +1186,19 @@ fn parse_documents(rows: Vec<SearchInputDocument>) -> Result<SearchIndexDocument
             &mut estimated_bytes,
             &mut token_seen,
         )?;
+        let mut reference_tokens = Vec::new();
+        for identifier in &row.attributes.referenced_identifiers {
+            reference_tokens.extend(
+                tokenize_ids(
+                    identifier,
+                    &mut token_lookup,
+                    &mut token_text,
+                    &mut estimated_bytes,
+                    &mut token_seen,
+                )?
+                .all,
+            );
+        }
         let mut all_tokens = Vec::new();
         all_seen.clear();
         for id in id_tokens
@@ -1173,6 +1209,7 @@ fn parse_documents(rows: Vec<SearchInputDocument>) -> Result<SearchIndexDocument
             .chain(identity.lower.iter().copied())
             .chain(alias_lower_tokens)
             .chain(attribute_tokens)
+            .chain(reference_tokens)
             .chain(label.all.iter().copied())
             .chain(identity.all.iter().copied())
             .chain(alias_tokens.iter().copied())
@@ -1181,10 +1218,25 @@ fn parse_documents(rows: Vec<SearchInputDocument>) -> Result<SearchIndexDocument
                 all_tokens.push(id);
             }
         }
+        // Definitions are a separate posting list. A weak, one-word query
+        // must never turn every local declaration into a file match.
+        let definition_tokens = if row.definitions.is_empty() || row.kind != "file" {
+            Vec::new()
+        } else {
+            tokenize_ids(
+                &row.definitions,
+                &mut token_lookup,
+                &mut token_text,
+                &mut estimated_bytes,
+                &mut token_seen,
+            )?
+            .all
+        };
         let label_token_count = label.all.len();
         let identity_token_count = identity.all.len();
         let row_token_references = label_token_count
             .checked_add(identity_token_count)
+            .and_then(|count| count.checked_add(definition_tokens.len()))
             .and_then(|count| count.checked_add(alias_tokens.len()))
             .and_then(|count| count.checked_add(all_tokens.len()))
             .ok_or(())?;
@@ -1233,6 +1285,8 @@ fn parse_documents(rows: Vec<SearchInputDocument>) -> Result<SearchIndexDocument
             label_tokens,
             identity_tokens,
             alias_tokens,
+            definition_tokens,
+            fresh_file: row.fresh_file,
             all_tokens,
         };
         documents.push(document);
@@ -1763,12 +1817,14 @@ fn finish_top_search_results<'a>(heap: BinaryHeap<SearchHeapRow<'a>>) -> Vec<Sea
 }
 
 fn score_documents(
+    anchors: Option<&TaskAnchors>,
     query: &str,
     terms: &[String],
     qualifiers: &[String],
     languages: &[String],
     generic_terms: &HashSet<&'static str>,
     scope_only_query: bool,
+    hard_language_constraint: bool,
     minimum_term_matches: usize,
     limit: usize,
     documents: &[SearchDocument],
@@ -1904,9 +1960,38 @@ fn score_documents(
         }
     }
     let term_matcher = SearchTermMatcher::new(terms, token_lookup);
+    let mut use_definitions = vec![false; documents.len()];
     let mut term_flags = vec![0u8; documents.len().checked_mul(terms.len()).ok_or(())?];
     for (position, document) in documents.iter().enumerate() {
         let row_offset = position.checked_mul(terms.len()).ok_or(())?;
+        if anchors.is_some_and(|context| context.project == document.project_id)
+            && document.fresh_file
+            && !document.definition_tokens.is_empty()
+            && qualifiers.len() >= 2
+        {
+            let tokens = document
+                .label_tokens
+                .iter()
+                .chain(&document.identity_tokens)
+                .chain(&document.alias_tokens)
+                .chain(&document.definition_tokens)
+                .copied()
+                .collect::<Vec<_>>();
+            charge_search_work(
+                &mut search_work,
+                tokens.len().checked_mul(qualifiers.len()).ok_or(())?,
+            )?;
+            if matched_tokens(&tokens, qualifiers, token_lookup, token_text) >= 2 {
+                use_definitions[position] = true;
+                term_matcher.mark_field(
+                    &document.definition_tokens,
+                    token_text,
+                    row_offset,
+                    2,
+                    &mut term_flags,
+                );
+            }
+        }
         term_matcher.mark_field(
             &document.label_tokens,
             token_text,
@@ -1954,6 +2039,8 @@ fn score_documents(
     } else {
         Some(BinaryHeap::with_capacity(limit.min(documents.len())))
     };
+    let mut fallback = BinaryHeap::new();
+    let mut fallback_count = 0usize;
     let mut total_matches = 0usize;
     for (position, doc) in documents.iter().enumerate() {
         let mut score = 0.0f64;
@@ -1995,10 +2082,27 @@ fn score_documents(
         if !terms.is_empty() {
             score += term_matches as f64 / terms.len() as f64 * 120.0;
         }
-        let qualifier_matches =
-            matched_tokens(&doc.all_tokens, qualifiers, token_lookup, token_text);
+        let task = anchors.filter(|a| a.project == doc.project_id);
+        let exact_anchor = task.is_some_and(|a| a.exact(doc));
+        let definitions = if use_definitions[position] {
+            doc.definition_tokens.as_slice()
+        } else {
+            &[]
+        };
+        let mut identity = Cow::Borrowed(doc.identity_tokens.as_slice());
+        if task.is_some() {
+            let tokens = identity.to_mut();
+            tokens.extend(&doc.label_tokens);
+            tokens.extend(&doc.alias_tokens);
+            tokens.extend(definitions);
+        }
+        let mut all = Cow::Borrowed(doc.all_tokens.as_slice());
+        if !definitions.is_empty() {
+            all.to_mut().extend(definitions);
+        }
+        let qualifier_matches = matched_tokens(&all, qualifiers, token_lookup, token_text);
         let identity_qualifier_matches =
-            matched_tokens(&doc.identity_tokens, qualifiers, token_lookup, token_text);
+            matched_tokens(&identity, qualifiers, token_lookup, token_text);
         let raw_intent_score = query_intent.score(doc);
         let intent_score = if qualifiers.is_empty() || qualifier_matches > 0 {
             raw_intent_score
@@ -2010,7 +2114,12 @@ fn score_documents(
             project_overview_score(&doc.kind)
         } else {
             score
-                + qualifier_matches as f64 * 300.0
+                + if task.is_some() {
+                    qualifier_matches.min(4) as f64 * 150.0
+                } else {
+                    qualifier_matches as f64 * 300.0
+                }
+                + if exact_anchor { 4000.0 } else { 0.0 }
                 + identity_qualifier_matches as f64 * 400.0
                 + if doc
                     .language
@@ -2025,23 +2134,46 @@ fn score_documents(
                 + intent_score
                 - generated_or_vendored_penalty(doc, query_intent.disables_generated_penalty)
         };
-        let matched_terms = matched_tokens(&doc.all_tokens, terms, token_lookup, token_text);
+        let matched_terms = matched_tokens(&all, terms, token_lookup, token_text);
         let explicit_language_anchor = doc
             .language
             .as_ref()
             .is_some_and(|language| doc.kind == "language" && languages.contains(language));
-        let qualifies = languages.is_empty()
+        let qualifies = !hard_language_constraint
             || doc
                 .language
                 .as_ref()
                 .is_some_and(|language| languages.contains(language))
             || affinity > 0;
         let relevant = query.is_empty()
+            || exact_anchor
             || (score > 0.0
                 && (qualifiers.is_empty() || qualifier_matches > 0 || explicit_language_anchor)
                 && (scope_only_query
                     || matched_terms >= minimum_term_matches
                     || (intent_score > 0.0 && (broad_intent || terms.len() <= 2))));
+        if qualifies
+            && !relevant
+            && total_matches == 0
+            && task.is_some()
+            && minimum_term_matches > 1
+            && doc.kind == "file"
+            && doc.fresh_file
+            && score > 0.0
+            && qualifiers.iter().any(|term| {
+                term.chars().count() >= 5
+                    && token_lookup
+                        .get(term.as_str())
+                        .is_some_and(|id| doc.identity_tokens.contains(id))
+            })
+        {
+            fallback_count += 1;
+            retain_top_search_result(
+                &mut fallback,
+                (position, score, doc.kind.as_str(), doc.label.as_str()),
+                limit,
+            );
+        }
         if qualifies && relevant {
             let row = (position, score, doc.kind.as_str(), doc.label.as_str());
             total_matches = total_matches.saturating_add(1);
@@ -2052,7 +2184,10 @@ fn score_documents(
             }
         }
     }
-    if let Some(heap) = top_results {
+    if total_matches == 0 && fallback_count > 0 {
+        result = finish_top_search_results(fallback);
+        total_matches = fallback_count;
+    } else if let Some(heap) = top_results {
         result = finish_top_search_results(heap);
     } else {
         let observed_matches = order_search_results(&mut result, limit, broad_intent);
@@ -2104,12 +2239,12 @@ fn score_documents(
 }
 
 const NATURAL_LANGUAGE_STOPWORDS: &[&str] = &[
-    "a", "an", "and", "are", "as", "at", "be", "been", "being", "by", "can", "check", "could",
-    "did", "do", "does", "find", "for", "from", "give", "had", "has", "have", "how", "i", "in",
-    "into", "is", "it", "its", "may", "might", "of", "on", "or", "our", "show", "should", "that",
-    "the", "their", "them", "then", "there", "these", "they", "this", "those", "tell", "to", "was",
-    "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you",
-    "your",
+    "a", "an", "and", "any", "are", "as", "at", "be", "been", "being", "by", "can", "check",
+    "could", "did", "do", "does", "find", "for", "from", "give", "had", "has", "have", "how", "i",
+    "in", "into", "is", "it", "its", "may", "might", "of", "on", "or", "other", "our", "show",
+    "should", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those",
+    "tell", "to", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will",
+    "with", "would", "you", "your",
 ];
 
 const ARCHITECTURE_INTENT_QUERY_TERMS: &[&str] = &[
@@ -2235,14 +2370,134 @@ fn has_ascii_word_boundary_term(value: &str, term: &str) -> bool {
     })
 }
 
+#[derive(Default)]
+struct TaskAnchors {
+    project: String,
+    identifiers: HashSet<String>,
+    commands: HashSet<String>,
+}
+
+impl TaskAnchors {
+    fn new(raw: &str, project: &str) -> Self {
+        let identifiers = raw
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|value| {
+                let mut chars = value.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if c.is_lowercase() && chars.peek().is_some_and(|c| c.is_uppercase()) {
+                        return true;
+                    }
+                    if c.is_alphabetic() && chars.peek() == Some(&'_') {
+                        chars.next();
+                        if chars.peek().is_some_and(|c| c.is_alphabetic()) {
+                            return true;
+                        }
+                    }
+                }
+                false
+            })
+            .map(normalize)
+            .collect();
+        let lower = normalize(raw);
+        let scope = normalize(project);
+        let mut words = lower
+            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+            .filter(|s| !s.is_empty())
+            .peekable();
+        let mut commands = HashSet::new();
+        while let Some(word) = words.next() {
+            if word == scope {
+                if let Some(next) = words.peek() {
+                    commands.insert((*next).to_owned());
+                }
+            }
+        }
+        Self {
+            project: project.to_owned(),
+            identifiers,
+            commands,
+        }
+    }
+
+    fn exact(&self, doc: &SearchDocument) -> bool {
+        match doc.kind.as_str() {
+            "symbol" => self.identifiers.contains(&doc.label),
+            "file" => {
+                doc.fresh_file
+                    && doc.artifact.as_deref().is_some_and(|path| {
+                        let name = path.rsplit('/').next().unwrap_or(path);
+                        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+                        self.commands.contains(stem)
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
 struct SearchQueryPlan {
+    anchors: Option<TaskAnchors>,
     query: String,
     terms: Vec<String>,
     qualifiers: Vec<String>,
     languages: Vec<String>,
     generic_terms: HashSet<&'static str>,
     scope_only: bool,
+    hard_language_constraint: bool,
     minimum_term_matches: usize,
+}
+
+fn explicit_language(query: &str, term: &str) -> bool {
+    if query == term
+        || !matches!(
+            term,
+            "ada" | "assembly" | "c" | "dart" | "go" | "js" | "py" | "r" | "rust" | "swift" | "ts"
+        )
+    {
+        return true;
+    }
+    query.match_indices(term).any(|(start, _)| {
+        let before = &query[..start];
+        let after = &query[start + term.len()..];
+        if before.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            || after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+        {
+            return false;
+        }
+        let previous = before.split_whitespace().next_back();
+        let next = after
+            .split(|c: char| !c.is_alphanumeric())
+            .find(|s| !s.is_empty());
+        before.ends_with('.')
+            || matches!(previous, Some("in" | "using" | "and" | "or"))
+            || matches!(
+                next,
+                Some(
+                    "code"
+                        | "language"
+                        | "source"
+                        | "file"
+                        | "files"
+                        | "test"
+                        | "tests"
+                        | "module"
+                        | "modules"
+                        | "package"
+                        | "packages"
+                        | "compiler"
+                        | "runtime"
+                        | "sdk"
+                        | "implementation"
+                        | "api"
+                        | "router"
+                        | "parser"
+                        | "server"
+                        | "backend"
+                        | "binding"
+                        | "bindings"
+                )
+            )
+    })
 }
 
 fn plan_search_query(request: &Value) -> Result<SearchQueryPlan, ()> {
@@ -2251,6 +2506,10 @@ fn plan_search_query(request: &Value) -> Result<SearchQueryPlan, ()> {
         None | Some(Value::Null) => None,
         Some(Value::String(value)) => Some(value.as_str()),
         _ => return Err(()),
+    };
+    let anchored = match request.get("matchFileSymbols") {
+        None => false,
+        Some(value) => value.as_bool().ok_or(())?,
     };
     let query = normalize(source_query);
     let raw_terms = tokenize(source_query);
@@ -2324,6 +2583,9 @@ fn plan_search_query(request: &Value) -> Result<SearchQueryPlan, ()> {
     let mut language_seen = HashSet::new();
     let mut language_terms = HashSet::new();
     for term in &terms {
+        if anchored && !explicit_language(&query, term) {
+            continue;
+        }
         if let Some(language) = language_for_term(term) {
             language_terms.insert(term.as_str());
             if language_seen.insert(language) {
@@ -2369,6 +2631,10 @@ fn plan_search_query(request: &Value) -> Result<SearchQueryPlan, ()> {
     let minimum_term_matches =
         requested_minimum.map_or(default_minimum, |requested| default_minimum.min(requested));
     Ok(SearchQueryPlan {
+        anchors: project_id
+            .filter(|p| anchored && !p.is_empty())
+            .map(|project| TaskAnchors::new(source_query, project)),
+        hard_language_constraint: languages.len() == 1 || explicit_node_runtime,
         query,
         terms,
         qualifiers,
@@ -2430,12 +2696,14 @@ pub fn score(request: &Value) -> Result<Vec<u8>, ()> {
     let index_position = cache.index_of(owner_key).ok_or(())?;
     let index = &cache.entries[index_position];
     score_documents(
+        plan.anchors.as_ref(),
         &plan.query,
         &plan.terms,
         &plan.qualifiers,
         &plan.languages,
         &plan.generic_terms,
         plan.scope_only,
+        plan.hard_language_constraint,
         plan.minimum_term_matches,
         limit,
         &index.documents,
@@ -2537,6 +2805,14 @@ pub fn open(request: &Value) -> Result<Vec<u8>, ()> {
                 .to_owned(),
             language,
             attributes,
+            definitions: match row.get("definitions") {
+                None => String::new(),
+                Some(value) => value.as_str().ok_or(())?.to_owned(),
+            },
+            fresh_file: match row.get("freshFile") {
+                None => false,
+                Some(value) => value.as_bool().ok_or(())?,
+            },
             label: row
                 .get("label")
                 .and_then(Value::as_str)
@@ -2820,6 +3096,40 @@ mod tests {
             lowercase_utf8_len("\u{0130}🎉"),
             Some("\u{0130}🎉".to_lowercase().len())
         );
+    }
+
+    #[test]
+    fn language_names_in_tasks_require_explicit_language_intent() {
+        let plan = |query: &str| {
+            plan_search_query(&json!({"rawQuery":query,"matchFileSymbols":true,"projectId":"app"}))
+                .unwrap()
+                .languages
+        };
+        assert!(plan("go straight to the service picker").is_empty());
+        assert_eq!(plan("check the router in Go"), ["go"]);
+        assert_eq!(plan("open request.go"), ["go"]);
+    }
+
+    #[test]
+    fn scoped_definition_search_requires_two_concepts_and_fresh_local_evidence() {
+        let _guard = SEARCH_TEST_LOCK.lock().unwrap();
+        let key = "task-definitions";
+        let file = |id: &str, project: &str, fresh: bool| {
+            json!({"id":id,"kind":"file","projectId":project,
+            "language":null,"attributes":[],"label":"entry","identity":"entry","aliases":[],
+            "definitions":"calculateSubtotal computeDiscount","freshFile":fresh})
+        };
+        let input = json!({"ownerKey":key,"documents":[file("first","p",true),file("second","p",false),file("third","q",true)]});
+        open_json(input.to_string().as_bytes()).unwrap();
+        let positions = |query: &str, enabled: bool| {
+            let response = score(&json!({"ownerKey":key,"rawQuery":query,"projectId":"p",
+                "matchFileSymbols":enabled,"limit":8}))
+            .unwrap();
+            serde_json::from_slice::<Value>(&response).unwrap()["positions"].clone()
+        };
+        assert_eq!(positions("subtotal discount", true), json!([0]));
+        assert_eq!(positions("subtotal", true), json!([]));
+        assert_eq!(positions("subtotal discount", false), json!([]));
     }
 
     #[test]

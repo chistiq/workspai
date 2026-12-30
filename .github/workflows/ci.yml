@@ -179,6 +179,20 @@ jobs:
       - name: Build project
         run: npm --workspace workspai run build
 
+      - name: Verify Graph in the packed CLI
+        env:
+          WORKSPAI_PACKED_GRAPH_EVIDENCE: "1"
+          WORKSPAI_ADMISSION_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: npm --workspace workspai run check:graph:package-primary
+
+      - name: Retain installed CLI Graph evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-packed-cli-${{ runner.os }}-node-${{ matrix.node-version }}
+          path: artifacts/graph-packed-cli-${{ runner.os }}.json
+          if-no-files-found: error
+          retention-days: 30
+
       # Organization ownership and public-link contract
       - name: Validate Chistiq brand contract
         run: npm run check:brand
@@ -558,6 +572,26 @@ jobs:
     steps:
       - name: Checkout verified commit
         uses: actions/checkout@v4
+
+      - name: Download installed CLI Graph evidence
+        uses: actions/download-artifact@v4
+        with:
+          pattern: graph-packed-cli-*
+          path: artifacts/packed-graph-reports
+          merge-multiple: true
+
+      - name: Verify installed CLI Graph evidence across platforms
+        env:
+          WORKSPAI_ADMISSION_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node packages/cli/scripts/graph-packed-evidence.mjs
+
+      - name: Retain installed CLI Graph matrix
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-packed-verified
+          path: artifacts/graph-packed-verified.json
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Download Graph G8 real-workspace evidence
         uses: actions/download-artifact@v4

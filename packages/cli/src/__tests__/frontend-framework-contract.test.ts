@@ -11,8 +11,24 @@ import {
 } from '../frontend-project';
 import { detectFrontendFrameworkFromProject } from '../utils/frontend-framework-contract';
 import { resolveProjectCommandCapabilities } from '../utils/project-command-capabilities';
+import { buildProjectLifecycleContext } from '../project-lifecycle-context';
 
 const tempDirs: string[] = [];
+
+it('preserves the generated Remix kit identity for React Router framework projects', async () => {
+  const projectPath = await createTempProject('react-router');
+  await fs.outputJson(path.join(projectPath, 'package.json'), {
+    name: 'router',
+    dependencies: { react: '^19.0.0', 'react-router': '^8.0.0' },
+    devDependencies: { '@react-router/dev': '^8.0.0' },
+    scripts: { dev: 'react-router dev', typecheck: 'react-router typegen && tsc' },
+  });
+  await fs.outputFile(path.join(projectPath, 'app/root.tsx'), 'export const Root = null;');
+  expect(buildProjectLifecycleContext(projectPath, { path: 'app/root.tsx' })).toMatchObject({
+    units: [{ framework: { key: 'remix', confidence: 'high', source: 'manifest' } }],
+    validation: { behavior: { preview: { command: 'npm run dev' } } },
+  });
+});
 
 async function createTempProject(name: string): Promise<string> {
   const projectPath = await fs.mkdtemp(path.join(os.tmpdir(), `rk-frontend-contract-${name}-`));

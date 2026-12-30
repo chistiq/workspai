@@ -1060,7 +1060,7 @@ mod tests {
     fn streamed_graph_hash_matches_whole_json_with_nested_arrays_and_canonical_keys() {
         let _guard = TRANSFER_TEST.lock().unwrap();
         let owner = "streamed-hash-fixture";
-        let whole = json!({"integrity":{"old":true},"10":false,"2":[{"z":1.0,"a":"é🎉"},-0.0],
+        let whole = json!({"integrity":{"old":true},"10":false,"2":[{"z":1.0,"a":"\u{e9}🎉"},-0.0],
             "entities":[{"id":"a","n":1.0},{"id":"b","aliases":["x","y"]}],
             "projectTopology":{"edges":[["a","b"]],"nodes":[]},"z":{"nested":[]},"empty":[]});
         let mut metadata = whole.clone();

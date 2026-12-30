@@ -22,9 +22,19 @@
         "omitted",
         "matches",
         "proofs",
-        "expand",
         "budget"
       ],
+      "if": {
+        "properties": {
+          "validation": {
+            "type": "object",
+            "properties": { "scope": { "const": "project-source-only" } },
+            "required": ["scope"]
+          }
+        }
+      },
+      "then": { "properties": { "expand": false } },
+      "else": { "required": ["expand"] },
       "properties": {
         "diagnosticSelection": {
           "type": "object",
@@ -119,6 +129,7 @@
             "liveInputsValidated": {
               "type": "boolean"
             },
+            "scope": { "const": "project-source-only" },
             "proofFreshness": {
               "type": "object",
               "additionalProperties": false,

@@ -14,7 +14,8 @@ import {
 } from './contracts/workspace-intelligence-runtime-registry.js';
 import {
   firstExistingWorkspaceArtifactPath,
-  writeWorkspaceArtifactJson,
+  withWorkspaceArtifactLock,
+  writeWorkspaceArtifactJsonSet,
 } from './utils/artifact-path-compat.js';
 import { runWorkspaceIntelligenceChain } from './workspace-intelligence-runner.js';
 import { buildWorkspaceModel, type WorkspaceModelProject } from './workspace-model.js';
@@ -23,6 +24,18 @@ import { runWorkspaceStage } from './workspace-run.js';
 import { assertJsonSchemaContract } from './utils/json-schema-contract.js';
 import { isPythonVirtualEnvironmentDirectory } from './utils/workspace-scan-policy.js';
 import { resolveWorkspaceRegistrationName } from './workspace-marker.js';
+import { normalizeRegistryPath } from './utils/registry-path.js';
+import {
+  measureTask,
+  pendingTaskCheck,
+  reviewTaskRequirements,
+  taskProjects,
+  validateTaskRequirements,
+  verifyTaskRequirements,
+  type TaskAcceptance,
+  type TaskCheckReceipt,
+  type TaskCriterion,
+} from './goals/task-acceptance.js';
 
 export const VERIFIED_GOAL_SCHEMA_VERSION = 'workspai.verified-goal.v1' as const;
 export const VERIFIED_GOAL_STATUS_SCHEMA_VERSION =
@@ -34,7 +47,8 @@ const VERIFIED_GOAL_CONTRACT_PATH =
 const VERIFIED_GOAL_STATUS_CONTRACT_PATH =
   'contracts/workspace-intelligence/verified-goal-status.v1.json' as const;
 
-export type VerifiedGoalKind = 'release-readiness' | 'dependency-security' | 'test-coverage';
+export type VerifiedGoalKind =
+  'release-readiness' | 'dependency-security' | 'test-coverage' | 'task';
 export type VerifiedGoalState =
   'planned' | 'active' | 'blocked' | 'verified' | 'failed' | 'cancelled';
 export type VerifiedGoalCheckStatus = 'passed' | 'failed' | 'blocked' | 'missing' | 'skipped';
@@ -92,6 +106,7 @@ export type VerifiedGoalContract = {
     requireTests: boolean;
   };
   criteria:
+    | { kind: 'task'; requirements: TaskCriterion[] }
     | {
         kind: 'release-readiness';
         readiness: 'pass';
@@ -131,6 +146,7 @@ export type VerifiedGoalCheck = {
   expected: string;
   actual: string;
   evidencePath?: string;
+  receipt?: TaskCheckReceipt;
   message: string;
 };
 
@@ -170,6 +186,7 @@ export type PlanVerifiedGoalOptions = {
   allowForce?: boolean;
   requireBuild?: boolean;
   requireTests?: boolean;
+  task?: TaskAcceptance;
 };
 
 export type VerifyVerifiedGoalOptions = {
@@ -177,6 +194,7 @@ export type VerifyVerifiedGoalOptions = {
   goalId: string;
   run?: boolean;
   runIntelligence?: boolean;
+  criterion?: string;
 };
 
 type DoctorDependencyAudit = {
@@ -523,15 +541,24 @@ function goalIdentity(goal: VerifiedGoalContract): Record<string, unknown> {
     ...(goal.criteria.kind === 'test-coverage' && goal.criteria.runtime
       ? { runtime: goal.criteria.runtime }
       : {}),
+    ...(goal.criteria.kind === 'task'
+      ? { task: { summary: goal.summary, requirements: goal.criteria.requirements } }
+      : {}),
     constraints: goal.constraints,
   };
 }
 
-async function writeJsonAtomic(filePath: string, payload: unknown): Promise<void> {
-  await fsExtra.ensureDir(path.dirname(filePath));
-  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await fsExtra.writeJson(temporaryPath, payload, { spaces: 2 });
-  await fsExtra.rename(temporaryPath, filePath);
+function publishGoalStatus(
+  workspacePath: string,
+  status: VerifiedGoalStatus,
+  goal?: VerifiedGoalContract
+) {
+  const directory = `.workspai/goals/${status.goalId}`;
+  return writeWorkspaceArtifactJsonSet(workspacePath, VERIFIED_GOAL_LAST_RUN_REPORT_PATH, [
+    ...(goal ? [{ relativePath: `${directory}/goal.json`, payload: goal }] : []),
+    { relativePath: `${directory}/status.json`, payload: status },
+    { relativePath: VERIFIED_GOAL_LAST_RUN_REPORT_PATH, payload: status },
+  ]);
 }
 
 async function resolveScope(
@@ -936,8 +963,13 @@ function summaryFor(input: {
 function criteriaFor(
   kind: VerifiedGoalKind,
   target: number,
-  runtime?: Exclude<ProjectCoverageRuntime, 'unknown'>
+  runtime?: Exclude<ProjectCoverageRuntime, 'unknown'>,
+  task?: TaskAcceptance
 ): VerifiedGoalContract['criteria'] {
+  if (kind === 'task') {
+    if (!task) throw new Error('Task criteria are required for task goals.');
+    return { kind, requirements: task.requirements };
+  }
   if (kind === 'release-readiness') {
     return { kind, readiness: 'pass', workspaceVerify: 'ready' };
   }
@@ -974,22 +1006,72 @@ export async function planVerifiedGoal(
 ): Promise<{ goal: VerifiedGoalContract; status: VerifiedGoalStatus; resumed: boolean }> {
   const workspacePath = path.resolve(options.workspacePath);
   const target = Math.max(0, Math.min(100, Math.round(options.target ?? 80)));
-  const { scope } = await resolveScope(workspacePath, options.scope);
+  const resolved = await resolveScope(workspacePath, options.scope);
+  let scope = resolved.scope;
+  const task = options.task;
+  if ((options.kind === 'task') !== Boolean(task)) {
+    throw new Error('Task criteria are required for task goals and only apply to that goal kind.');
+  }
+  if (
+    task &&
+    (typeof task.summary !== 'string' ||
+      !task.summary.trim() ||
+      task.summary.length > 500 ||
+      /[\x00-\x1f\x7f]/u.test(task.summary) ||
+      !Array.isArray(task.requirements))
+  ) {
+    throw new Error('A task goal needs a single-line summary and a requirements array.');
+  }
+  if (task) {
+    validateTaskRequirements(scope, task.requirements);
+    const projects = taskProjects(scope).map(({ projectName, projectPath }) => ({
+      projectName,
+      projectPath: normalizeRegistryPath(projectPath),
+    }));
+    scope =
+      scope.kind === 'project'
+        ? { kind: 'project', ...projects[0] }
+        : { kind: 'project-set', projects };
+  }
   const identity = {
     workspacePath: path.resolve(workspacePath),
     kind: options.kind,
     scope,
     target: options.kind === 'test-coverage' ? target : null,
     ...(options.kind === 'test-coverage' && options.runtime ? { runtime: options.runtime } : {}),
+    ...(task ? { task: { summary: task.summary, requirements: task.requirements } } : {}),
     constraints: {
       allowBreakingChanges: options.allowBreakingChanges === true,
       allowForce: options.allowForce === true,
-      requireBuild: options.requireBuild !== false,
-      requireTests: options.requireTests !== false,
+      requireBuild: !task && options.requireBuild !== false,
+      requireTests: !task && options.requireTests !== false,
     },
   };
   const fingerprint = sha256(identity);
   const id = `goal-${options.kind}-${fingerprint.slice(0, 16)}`;
+  return withWorkspaceArtifactLock(workspacePath, `.workspai/goals/${id}/operation`, () =>
+    planVerifiedGoalLocked(
+      options,
+      workspacePath,
+      scope,
+      target,
+      identity.constraints,
+      fingerprint,
+      id
+    )
+  );
+}
+
+async function planVerifiedGoalLocked(
+  options: PlanVerifiedGoalOptions,
+  workspacePath: string,
+  scope: VerifiedGoalScope,
+  target: number,
+  constraints: VerifiedGoalContract['constraints'],
+  fingerprint: string,
+  id: string
+) {
+  const { task } = options;
   const paths = goalPaths(workspacePath, id);
   if (await fsExtra.pathExists(paths.goal)) {
     const { goal, status } = await readVerifiedGoal(workspacePath, id);
@@ -999,13 +1081,23 @@ export async function planVerifiedGoal(
   }
 
   const now = new Date().toISOString();
-  const baseline = await measureBaseline({
-    workspacePath,
-    kind: options.kind,
-    scope,
-    target,
-    runtime: options.runtime,
-  });
+  const baseline = task
+    ? {
+        measuredAt: now,
+        value: 0,
+        target: task.requirements.length,
+        unit: 'gates' as const,
+        status: 'unavailable' as const,
+        evidencePaths: [],
+        message: 'Task requirements are awaiting verification.',
+      }
+    : await measureBaseline({
+        workspacePath,
+        kind: options.kind,
+        scope,
+        target,
+        runtime: options.runtime,
+      });
   const goal: VerifiedGoalContract = {
     schemaVersion: VERIFIED_GOAL_SCHEMA_VERSION,
     id,
@@ -1018,9 +1110,10 @@ export async function planVerifiedGoal(
     },
     scope,
     kind: options.kind,
-    summary: summaryFor({ kind: options.kind, scope, target, runtime: options.runtime }),
-    constraints: identity.constraints,
-    criteria: criteriaFor(options.kind, target, options.runtime),
+    summary:
+      task?.summary ?? summaryFor({ kind: options.kind, scope, target, runtime: options.runtime }),
+    constraints,
+    criteria: criteriaFor(options.kind, target, options.runtime, task),
     baseline,
     ...(options.kind === 'dependency-security'
       ? { dependencySafetyBaseline: await dependencySafetyBaseline(workspacePath, scope) }
@@ -1031,6 +1124,8 @@ export async function planVerifiedGoal(
       latestReport: paths.latestReport,
     },
   };
+  assertJsonSchemaContract(goal, VERIFIED_GOAL_CONTRACT_PATH, 'Verified goal');
+  if (goal.criteria.kind === 'task') validateTaskRequirements(scope, goal.criteria.requirements);
   const status: VerifiedGoalStatus = {
     schemaVersion: VERIFIED_GOAL_STATUS_SCHEMA_VERSION,
     goalId: id,
@@ -1040,11 +1135,12 @@ export async function planVerifiedGoal(
     state: 'planned',
     attempt: 0,
     progress: baseline,
-    checks: [],
+    checks: task?.requirements.map((criterion) => pendingTaskCheck(criterion)) ?? [],
     blockingReasons: [],
     evidencePaths: baseline.evidencePaths,
-    nextActions:
-      options.kind === 'test-coverage'
+    nextActions: task
+      ? ['Run verification when the declared outcome checks are ready.']
+      : options.kind === 'test-coverage'
         ? ['Add focused tests for the lowest-coverage source paths.', 'Run verified goal checks.']
         : options.kind === 'dependency-security'
           ? [
@@ -1058,11 +1154,8 @@ export async function planVerifiedGoal(
             ],
     artifactPath: paths.status,
   };
-  assertJsonSchemaContract(goal, VERIFIED_GOAL_CONTRACT_PATH, 'Verified goal');
   assertJsonSchemaContract(status, VERIFIED_GOAL_STATUS_CONTRACT_PATH, 'Verified goal status');
-  await writeJsonAtomic(paths.goal, goal);
-  await writeJsonAtomic(paths.status, status);
-  await writeWorkspaceArtifactJson(workspacePath, VERIFIED_GOAL_LAST_RUN_REPORT_PATH, status);
+  await publishGoalStatus(workspacePath, status, goal);
   return { goal, status, resumed: false };
 }
 
@@ -1083,7 +1176,9 @@ export async function readVerifiedGoal(
   if (
     goal.schemaVersion !== VERIFIED_GOAL_SCHEMA_VERSION ||
     status.schemaVersion !== VERIFIED_GOAL_STATUS_SCHEMA_VERSION ||
+    goal.id !== goalId ||
     goal.id !== status.goalId ||
+    goal.kind !== goal.criteria.kind ||
     goal.fingerprint !== status.goalFingerprint ||
     goal.fingerprint !== sha256(goalIdentity(goal)) ||
     path.resolve(goal.workspace.path) !== resolvedWorkspacePath ||
@@ -1092,6 +1187,8 @@ export async function readVerifiedGoal(
   ) {
     throw new Error(`Verified goal artifacts are inconsistent: ${goalId}`);
   }
+  if (goal.criteria.kind === 'task')
+    validateTaskRequirements(goal.scope, goal.criteria.requirements);
   return { goal, status };
 }
 
@@ -1186,12 +1283,25 @@ export async function verifyVerifiedGoal(
   options: VerifyVerifiedGoalOptions
 ): Promise<VerifiedGoalStatus> {
   const workspacePath = path.resolve(options.workspacePath);
+  goalPaths(workspacePath, options.goalId);
+  return withWorkspaceArtifactLock(
+    workspacePath,
+    `.workspai/goals/${options.goalId}/operation`,
+    () => verifyVerifiedGoalLocked(options, workspacePath)
+  );
+}
+
+async function verifyVerifiedGoalLocked(options: VerifyVerifiedGoalOptions, workspacePath: string) {
   const { goal, status: previous } = await readVerifiedGoal(workspacePath, options.goalId);
   const run = options.run !== false;
+  const { criterion } = options;
+  if (criterion !== undefined && (!run || goal.criteria.kind !== 'task')) {
+    throw new Error('Use --criterion only when executing verification of a task goal.');
+  }
   const checks: VerifiedGoalCheck[] = [];
   let progress: VerifiedGoalMeasurement;
 
-  if (run && options.runIntelligence !== false) {
+  if (goal.criteria.kind !== 'task' && run && options.runIntelligence !== false) {
     const chain = await runWorkspaceIntelligenceChain({
       workspacePath,
       strict: true,
@@ -1221,7 +1331,55 @@ export async function verifyVerifiedGoal(
     );
   }
 
-  if (goal.kind === 'release-readiness') {
+  if (goal.criteria.kind === 'task') {
+    const requirements = goal.criteria.requirements;
+    const selected =
+      criterion === undefined
+        ? requirements
+        : requirements.filter((requirement) => requirement.id === criterion);
+    if (selected.length === 0) throw new Error(`Unknown task criterion: ${criterion}`);
+    const roots = new Map<string, string>();
+    if (run || previous.checks.some((entry) => entry.receipt)) {
+      const requestedProjects = new Set(
+        goal.criteria.requirements.flatMap(({ verification }) =>
+          verification.kind === 'project-check' ? [verification.project] : []
+        )
+      );
+      if (requestedProjects.size) {
+        const model = await buildWorkspaceModel({ workspacePath, includeAbsolutePaths: true });
+        for (const { projectName, projectPath } of taskProjects(goal.scope)) {
+          if (!requestedProjects.has(projectName)) continue;
+          const matches = model.projects.filter((project) => project.name === projectName);
+          if (matches.length !== 1) continue;
+          const currentPath = normalizeRegistryPath(
+            projectFilesystemPath(workspacePath, matches[0])
+          );
+          if (currentPath === projectPath && (await fsExtra.pathExists(currentPath)))
+            roots.set(projectName, currentPath);
+        }
+      }
+    }
+    const fresh = run
+      ? await verifyTaskRequirements({
+          requirements: selected,
+          roots,
+          workspaceRoot: workspacePath,
+        })
+      : [];
+    const unselected = run
+      ? requirements.filter(({ id }) => criterion !== undefined && criterion !== id)
+      : requirements;
+    const reviewed = await reviewTaskRequirements({
+      requirements: unselected,
+      roots,
+      previous: previous.checks,
+    });
+    const results = new Map([...fresh, ...reviewed].map((check) => [check.id, check]));
+    for (const requirement of requirements) {
+      checks.push(results.get(requirement.id) ?? pendingTaskCheck(requirement));
+    }
+    progress = measureTask(checks);
+  } else if (goal.kind === 'release-readiness') {
     progress = await releaseMeasurement(workspacePath);
     checks.push(
       check({
@@ -1343,6 +1501,14 @@ export async function verifyVerifiedGoal(
         entry.status === 'blocked' || entry.status === 'failed' || entry.status === 'missing'
     )
     .map((entry) => entry.message);
+  const paths = goalPaths(workspacePath, goal.id);
+  if (goal.criteria.kind === 'task') {
+    for (let index = 0; index < checks.length; index += 1) {
+      if (checks[index].receipt) {
+        checks[index] = { ...checks[index], evidencePath: paths.status };
+      }
+    }
+  }
   const evidencePaths = [
     ...new Set([
       ...progress.evidencePaths,
@@ -1354,20 +1520,23 @@ export async function verifyVerifiedGoal(
   const verified =
     progress.status === 'satisfied' &&
     checks.every((entry) => entry.status === 'passed' || entry.status === 'skipped');
-  const paths = goalPaths(workspacePath, goal.id);
   const nextActions = verified
     ? []
-    : goal.kind === 'test-coverage'
+    : goal.kind === 'task'
       ? [
-          'Inspect low-coverage files from the coverage artifact.',
-          'Add focused tests and verify again.',
+          'Review the unresolved task criteria and establish evidence for each before claiming completion.',
         ]
-      : goal.kind === 'dependency-security'
+      : goal.kind === 'test-coverage'
         ? [
-            'Use fresh audit candidates and compatible package-manager repairs.',
-            'Reconcile lockfiles before running verified goal checks again.',
+            'Inspect low-coverage files from the coverage artifact.',
+            'Add focused tests and verify again.',
           ]
-        : ['Repair the first blocking readiness gate and verify the goal again.'];
+        : goal.kind === 'dependency-security'
+          ? [
+              'Use fresh audit candidates and compatible package-manager repairs.',
+              'Reconcile lockfiles before running verified goal checks again.',
+            ]
+          : ['Repair the first blocking readiness gate and verify the goal again.'];
   const status: VerifiedGoalStatus = {
     schemaVersion: VERIFIED_GOAL_STATUS_SCHEMA_VERSION,
     goalId: goal.id,
@@ -1379,7 +1548,7 @@ export async function verifyVerifiedGoal(
       : checks.some((entry) => entry.status === 'failed')
         ? 'failed'
         : 'blocked',
-    attempt: previous.attempt + 1,
+    attempt: previous.attempt + (goal.kind === 'task' && !run ? 0 : 1),
     progress,
     checks,
     blockingReasons,
@@ -1388,7 +1557,6 @@ export async function verifyVerifiedGoal(
     artifactPath: paths.status,
   };
   assertJsonSchemaContract(status, VERIFIED_GOAL_STATUS_CONTRACT_PATH, 'Verified goal status');
-  await writeJsonAtomic(paths.status, status);
-  await writeWorkspaceArtifactJson(workspacePath, VERIFIED_GOAL_LAST_RUN_REPORT_PATH, status);
+  if (goal.kind !== 'task' || run) await publishGoalStatus(workspacePath, status);
   return status;
 }

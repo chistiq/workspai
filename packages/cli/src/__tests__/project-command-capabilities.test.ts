@@ -222,6 +222,9 @@ describe('project command capabilities', () => {
     expect(isProjectCapabilityRequest(['commands', '--scope', 'project', '--json'])).toBe(true);
     expect(isProjectCapabilityRequest(['commands', '--scope=project'])).toBe(true);
     expect(isProjectCapabilityRequest(['commands', '--json'])).toBe(false);
+    expect(isProjectCapabilityRequest(['project', 'commands', '--help'])).toBe(false);
+    expect(isProjectCapabilityRequest(['project', 'commands', '-h'])).toBe(false);
+    expect(isProjectCapabilityRequest(['commands', '--scope', 'project', '--help'])).toBe(false);
 
     expect(getProjectCommandCapability(['modules'], projectRoot)).toMatchObject({
       command: 'modules',

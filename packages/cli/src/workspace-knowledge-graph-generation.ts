@@ -6,13 +6,13 @@ import {
 } from './graph-package-workspace-algorithms.js';
 
 export const GRAPH_PACKAGE_COMPATIBILITY_RENDERER_VERSION =
-  'workspai.graph-package-compat-renderer.v4' as const;
+  'workspai.graph-package-compat-renderer.v5' as const;
 export const WORKSPACE_KNOWLEDGE_GRAPH_SEMANTIC_EPOCH =
   'workspai.workspace-knowledge-graph.semantic.v1' as const;
 /** Bump the relevant semantic version when engine, provider, ontology or proof-policy behavior changes. */
 export const WORKSPACE_KNOWLEDGE_GRAPH_SEMANTIC_PROFILE = Object.freeze({
-  graphEngine: 'workspai.graph-engine.semantic.v2',
-  providerProfile: 'workspai.graph-provider-profile.semantic.v1',
+  graphEngine: 'workspai.graph-engine.semantic.v4',
+  providerProfile: 'workspai.graph-provider-profile.semantic.v2',
   ontology: 'workspai.graph-ontology.semantic.v1',
   proofPolicy: 'workspai.graph-proof-policy.semantic.v1',
 });

@@ -1,7 +1,11 @@
 /** Synchronous transport for the CLI's synchronous workspace graph contracts. */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { scopedProjectPath } from './utils/scoped-project-path.js';
 import {
   createNodeRustWasmGraphNativePortSync,
+  GRAPH_STANDARD_STRUCTURAL_EXTRACTOR_PROFILE,
   type GraphNativePort,
 } from './graph-package-runtime.js';
 import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
@@ -11,6 +15,52 @@ let port: GraphNativePort | undefined;
 export function requireWorkspaceNativePort(): GraphNativePort {
   return (port ??= createNodeRustWasmGraphNativePortSync());
 }
+
+const MAX_ROUTE_DECLARATION_BYTES = 256 * 1024;
+
+/** Recover a line for a file-level package proof only from its exact, bounded source. */
+export function projectDeclarationLine(
+  root: string,
+  relative: string,
+  name: string,
+  contentHash: string
+): number | undefined {
+  const extension = path.extname(relative).toLowerCase();
+  const profile = GRAPH_STANDARD_STRUCTURAL_EXTRACTOR_PROFILE.languages.find((entry) =>
+    entry.extensions.includes(extension)
+  );
+  if (!profile || !/^[a-f0-9]{64}$/u.test(contentHash)) return undefined;
+  const file = scopedProjectPath(root, relative);
+  if (!file) return undefined;
+  try {
+    const fd = fs.openSync(
+      file,
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
+    );
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || !stat.size || stat.size > MAX_ROUTE_DECLARATION_BYTES) return undefined;
+      const bytes = Buffer.alloc(stat.size + 1);
+      const size = fs.readSync(fd, bytes, 0, bytes.length, 0);
+      if (size !== stat.size) return undefined;
+      const source = bytes.subarray(0, size);
+      if (createHash('sha256').update(source).digest('hex') !== contentHash) return undefined;
+      const scan = requireWorkspaceNativePort().extractDeclarations?.({
+        source: new TextDecoder('utf-8', { fatal: true }).decode(source),
+        language: profile.language,
+      });
+      if (scan?.status !== 'complete') return undefined;
+      const matches = scan.declarations.filter((item) => item.name === name);
+      return matches.length === 1 && matches[0].line > 0 ? matches[0].line : undefined;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    // A changed file or unavailable extractor cannot support a precise line.
+    return undefined;
+  }
+}
+
 export class GraphWorkspaceAlgorithmError extends Error {
   constructor(cause: unknown) {
     super('GRAPH_WORKSPACE_ALGORITHM_FAILED', { cause });

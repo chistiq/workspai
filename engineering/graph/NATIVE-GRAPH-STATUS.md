@@ -4,6 +4,111 @@ This work is on `feature/graph-independent-worktree`. It is not an initial
 stable-release admission, and it does not claim that all graph processing has
 left TypeScript. The main worktree is not the development target.
 
+## CLI 0.86.3 integration, 2026-12-29
+
+This branch integrates the CLI surface from `1be5775`. The graph engine stays
+private. Consumers use the packaged CLI. A standalone release still needs
+remote qualification and release evidence.
+
+- The project-scoped task route can match several terms across definitions
+  in one file. It requires fresh evidence from the selected project. Ordinary
+  graph searches keep their existing matching rules.
+- With a file-level proof the route can recover a unique declaration line
+  from up to 256 KiB of live source. It checks project boundaries and the
+  source digest before using the bundled extractor. An ambiguous declaration,
+  changed file or unavailable extractor leaves the line unspecified.
+- The semantic engine profile is `workspai.graph-engine.semantic.v4`. Rebuild
+  older snapshots before relying on the new matching behavior. An authorized
+  task refresh compares the prior file digest under the publication lock.
+- When a peer project changes, the route can still return validated local
+  source evidence. This does not establish workspace-wide freshness.
+
+The three CI hosts run `check:graph:package-primary` against their packed
+CLI. Each emits a `workspai.packed-graph.v1` report with commit, run, engine
+source, tarball, WASM and executable digests. The matrix job checks host
+coverage, distinct native binaries, a common renderer and the symbol count
+on the same fixture. The G8 real-workspace job also verifies its independent
+evidence. Only the results from a completed run can establish platform coverage.
+
+For the optional OpenBot cold and warm diagnostic, set
+`WORKSPAI_GRAPH_OPENBOT_ROOT` to an isolated checkout. The consumer harness
+checks the tracked server entry before building. It supports both
+`server/src/http-server.ts` and `agent-langgraph-ts/src/server.ts` and verifies
+the selected source digest against the graph after building.
+
+### Snapshot verification on Linux x64
+
+On December 29, 2026, the Node 24.22.3 consumer harness ran with
+`--max-old-space-size=8192`. It read each compact snapshot in a separate
+process, verified the graph digest and record counts, and compared the
+complete query responses with the frozen reference implementation.
+
+| Reference revision | Indexed files | Snapshot bytes | Query comparisons |
+| --- | ---: | ---: | ---: |
+| autoresearch `050e30dc` | 208 | 7,459,905 | 69/69 |
+| OpenBot `a4448e53` | 10,963 | 1,124,614,890 | 69/69 |
+
+Both source and reference revisions stayed fixed. The inventory included all
+eligible files on these checkouts. Semantic coverage was bounded. OpenBot
+exceeded the default 1 GiB reader limit. The writer now enforces the same
+limit before publication, with a 2 GiB ceiling when the V8 heap limit is at
+least 8 GiB. See [large workspace snapshots](../../packages/graph/README.md#large-workspace-snapshots).
+
+## CLI 0.83.0 integration, 2026-11-24
+
+This worktree merges CLI `v0.83.0` (`a1957b1`) at `6f94934`.
+Graph is a private workspace package. The CLI tarball bundles the Graph
+runtime and the host engine with its build evidence. The installed CLI has
+no runtime npm dependency on the private Graph package.
+
+The Linux build, CLI type check, package boundaries, shared contract parity,
+and 15 snapshot adapter tests passed. The record-by-record native reader passed
+the three-repository matrix on OpenBot, temporal, and xberg. Each reference passed
+69 semantic comparisons and round-trip integrity and cardinality checks. The
+temporal and xberg artifacts were 539,514,269 and 784,075,016 bytes respectively.
+Readback ran in a separate Node process so verification did not require two
+graphs on the same JavaScript heap.
+
+## Internal CLI qualification, 2026-11-25
+
+The independent engine resolves local TypeScript and JavaScript compiler paths
+from the project's admitted files. The CLI uses the defining file's proof when
+two task anchors point to a shared symbol. Test discovery indexes bounded,
+content-verified lexical references with comments and literals masked. Recognized
+npm lifecycle scripts carry manifest evidence, while Goal grounding evaluates
+fresh proofs for its selected objective and scope.
+
+The complete Linux CLI suite passed 3,534 tests, with 12 skipped. The installed
+CLI probe passed on Node 20 and Node 24. It exercised compiler aliases and test
+discovery with Graph bundled in the CLI tarball. The probe runs in the CI build
+matrix and uses an offline npm pack. The Graph package suite passed 1,694 tests,
+with eight skipped. The native suite passed 438 tests, with eight ignored.
+
+The Linux qualification passed on all six references. Each successful run
+verified 69 complete query responses against an independent oracle and checked
+the persisted snapshot digest and record counts. Source and reference revisions
+remained fixed throughout each accepted run. The pnpm repeat used fresh native
+build evidence after a Rust test fixture escape change. The WASM binary retained
+the same SHA-256 across that change.
+
+| Reference | Snapshot bytes | Query comparisons |
+| --- | ---: | ---: |
+| OpenBot | 359,833,883 | 69 |
+| goose | 342,701,323 | 69 |
+| pnpm | 1,044,469,847 | 69 |
+| semantic-kernel | 478,992,328 | 69 |
+| temporal | 546,032,582 | 69 |
+| xberg | 797,060,213 | 69 |
+
+The pnpm snapshot was about 29 MB below the 1 GiB reader limit. The harness
+sampled about 10 GB peak RSS across the producer and oracle process tree. The
+run verified semantics and integrity at that size. Performance comparison with
+the released engine remains open.
+
+The G8 local audit reports `local-primary`. The independent engine serves the
+CLI in this worktree and the CLI bundle carries the native artifacts. The Graph
+package remains private. Platform admission for macOS and Windows remains open.
+
 ## Implemented in this continuation
 
 - Rust retains bounded query indexes and executes project scope predicates,
@@ -25,7 +130,7 @@ left TypeScript. The main worktree is not the development target.
 - Failed partition streams retain their original cause in native-attempt
   diagnostics and still refuse incomplete publication.
 
-## Evidence and its limits
+## Historical evidence and its limits
 
 The complete Rust run after these engine changes passed 428 tests, with eight
 ignored tests. An earlier complete graph-package run passed 1,693 tests with
@@ -50,7 +155,8 @@ and 3,844 submissions, identifying the old cumulative 32 MiB ceiling. The update
 engine requires a new real-reference qualification; passing its unit regression
 does not establish repository-wide acceptance. A later native lifecycle run
 passed that boundary and transferred approximately 85 MB before receiving
-`native-rejection:27`; pnpm remains unqualified.
+`native-rejection:27`. The November Linux qualification above passed both
+boundaries.
 
 The source-bound October 28 consumer matrix completed with one of four references
 passing. Reference trees and implementation sources remained unchanged during
@@ -89,16 +195,10 @@ baseline for the former mixed TypeScript/Rust product.
 
 ## Remaining admission work
 
-1. Pass the reference matrix end to end, including queries and retained-state
-   lifecycle. Resolve any remaining input/analysis/search resource boundary
-   failures without silent fallback or hidden omission.
-2. Profile and reduce the large compatibility-materialization memory peak;
-   demonstrate repeatable resident/cold query and build measurements.
-3. Finish moving compatibility rendering, namespacing, quality reduction and
-   remaining graph computation into Rust; keep host control/transport explicit.
-4. Refresh source-bound consumer execution evidence, close missing consumer
-   surfaces, and qualify packaged/cross-platform behavior.
-
-Planning estimate: approximately 40% of initial-stable engineering effort remains
-(uncertainty range 30–50%). This is a low-confidence judgment about open admission
-work, not a measured percentage of code, features, test coverage or correctness.
+1. Run the packaged CLI and Graph conformance on macOS and Windows and retain
+   source-bound platform evidence before advancing the G8 admission decision.
+2. Profile the compatibility materialization and the harness processes
+   separately. Establish repeatable cold-build and resident-query measurements
+   and test fixtures close to the admitted resource limits.
+3. Continue moving compatibility rendering, namespacing and quality reduction
+   into Rust with explicit host I/O and transport boundaries.

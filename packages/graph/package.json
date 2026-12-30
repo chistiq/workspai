@@ -124,6 +124,7 @@
   },
   "dependencies": {
     "@workspai/shared": "0.0.0-development",
+    "jsonc-parser": "3.3.1",
     "yaml": "2.9.0"
   },
   "devDependencies": {

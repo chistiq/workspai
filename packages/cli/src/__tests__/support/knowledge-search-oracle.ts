@@ -627,6 +627,15 @@ function searchDocument(entity: WorkspaceKnowledgeEntity): SearchDocument {
     aliasTokens,
     allTokens: new Set([
       ...searchTokens(haystack),
+      ...(Array.isArray(entity.attributes.referencedIdentifiers)
+        ? entity.attributes.referencedIdentifiers
+            .slice(0, 256)
+            .flatMap((identifier) =>
+              typeof identifier === 'string' && Buffer.byteLength(identifier) <= 80
+                ? searchTokens(identifier)
+                : []
+            )
+        : []),
       ...labelTokens,
       ...identityTokens,
       ...aliasTokens,
@@ -1105,6 +1114,10 @@ export function searchKnowledgeGraph(
   const meaningfulTerms = contentTerms.filter((term) => !NATURAL_LANGUAGE_STOPWORDS.has(term));
   const terms = meaningfulTerms.length > 0 ? meaningfulTerms : contentTerms;
   const languages = requestedLanguages(terms);
+  const hardLanguageConstraint =
+    languages.size === 1 ||
+    terms.includes('nodejs') ||
+    (terms.includes('node') && terms.includes('js'));
   const languageTerms = requestedLanguageTerms(terms);
   const termSet = new Set(terms);
   // Runtime/language words constrain the result set; they are not the subject
@@ -1189,7 +1202,7 @@ export function searchKnowledgeGraph(
       const explicitLanguageAnchor =
         language !== null && languages.has(language) && entry.entity.kind === 'language';
       return (
-        (languages.size === 0 ||
+        (!hardLanguageConstraint ||
           (language !== null && languages.has(language)) ||
           entry.languageAffinity > 0) &&
         (query.length === 0 ||
@@ -1269,7 +1282,11 @@ export function searchKnowledgeGraph(
     ...relationSources.flatMap((relation) => relation.proofIds),
   ]);
   const selectedAgentProofIds = agentProjection
-    ? agentProofIds([...matchedEntities, ...relationSources])
+    ? agentProofIds([
+        ...matchedEntities.filter((entity) => entity.kind === 'file'),
+        ...matchedEntities.filter((entity) => entity.kind !== 'file'),
+        ...relationSources,
+      ])
     : [...allProofIds];
   const includedProofIds = new Set(selectedAgentProofIds);
   const omitted: WorkspaceKnowledgeSearchBudget['omitted'] = {

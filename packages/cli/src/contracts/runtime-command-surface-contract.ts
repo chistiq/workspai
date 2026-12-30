@@ -57,7 +57,7 @@ export type RuntimeCommandDocumentation = {
     contractPath: string;
   };
   output?: {
-    defaultFormat: 'human-or-json' | 'raw-text';
+    defaultFormat: 'human-or-json' | 'raw-text' | 'json' | 'native-json';
     modes?: Array<{
       selector: string;
       format: 'json' | 'raw-text';
@@ -164,7 +164,19 @@ const COMMAND_SUMMARIES: Readonly<Record<string, string>> = {
   'agent bootstrap':
     'Validate host discovery, workspace membership, evidence freshness, live inputs, and active Goal bindings before broad source discovery; --view agent --json returns a budgeted consumer view without weakening claim limits.',
   'agent context':
-    'Prepare one read-only, byte-bounded packet for a user task. Use --view route for scoped next actions derived from project binding, Graph, and lifecycle evidence.',
+    'Prepare one byte-bounded packet from a task passed as one argument or strict UTF-8 stdin. The default is read-only; --view route returns scoped next actions and --view capabilities adds descriptors for the selected task route. When stale inputs are isolated to the selected project, --refresh-if-stale permits publishing the canonical workspace Model, Graph, and their project references.',
+  'agent gate':
+    'Evaluate a Codex, Claude Code or Gemini CLI pre-tool event against the current short-lived session route and return its native response.',
+  'agent enforcement':
+    'Manage opt-in Codex, Claude Code and Gemini CLI prompt-routing and pre-tool gates for a canonical adopted project.',
+  'agent enforcement install':
+    'Merge Workspai prompt-routing and pre-tool gate hooks into supported Codex, Claude Code and Gemini CLI configurations without replacing unrelated settings.',
+  'agent enforcement status':
+    'Inspect Workspai hook configuration while reporting host loading and trust as not observed.',
+  'agent enforcement uninstall':
+    'Remove only Workspai-owned native hook entries and preserve unrelated host configuration.',
+  'agent handoff':
+    'Read one trusted host event from stdin and prepare a bounded project task route using a verified Workspai binding. Native output follows the selected host format. This command installs no hooks and does not execute the suggested actions.',
   'agent framework':
     'Inspect release-admitted agent framework runtimes and their governed project integration commands.',
   'agent framework list':
@@ -456,7 +468,7 @@ const COMMAND_DOCUMENTATION_OVERRIDES: Readonly<
       modes: [
         {
           selector:
-            '--json [--project <path>] [--path <relative-path>] [--max-bytes <bytes>] [--strict]',
+            '--json [--project <path>] [--path <relative-path>] [--check <name>] [--max-bytes <bytes>] [--strict]',
           format: 'json',
           mediaType: 'application/json',
         },
@@ -490,13 +502,13 @@ const COMMAND_DOCUMENTATION_OVERRIDES: Readonly<
     },
   },
   'agent context': {
-    canonicalArgv: ['agent', 'context', '--task', '<request>'],
+    canonicalArgv: ['agent', 'context', '--task-stdin'],
     output: {
-      defaultFormat: 'human-or-json',
+      defaultFormat: 'json',
       modes: [
         {
           selector:
-            '--task <request> [--project <path>] [--path <relative-path>] [--workspace <path> | --workspace-default] [--view full|route]',
+            '(--task <request> | --task-stdin) [--hints <json>] [--project <path>] [--path <relative-path>] [--workspace <canonical-root> | --workspace-default] [--refresh-if-stale] [--for-agent <host>] [--view full|route|capabilities] [--limit <1–12>] [--max-bytes <bytes>] [--strict]',
           format: 'json',
           mediaType: 'application/json',
         },
@@ -505,7 +517,67 @@ const COMMAND_DOCUMENTATION_OVERRIDES: Readonly<
     exitSemantics: {
       default: 'Ready, partial and actionable project-selection or budget refusals return 0.',
       strict: 'Project-selection and budget refusals return 2.',
-      failure: 'Invalid task, path, bounds or contract input returns 2.',
+      failure:
+        'Missing or conflicting task inputs, invalid UTF-8, oversized task, path, bounds or contract input returns 2.',
+    },
+  },
+  'agent gate': {
+    canonicalArgv: ['agent', 'gate', '--for-agent', '<host>'],
+    output: {
+      defaultFormat: 'native-json',
+      modes: [
+        {
+          selector: '--for-agent codex|claude|gemini',
+          format: 'json',
+          mediaType: 'application/json',
+        },
+      ],
+    },
+    exitSemantics: {
+      default:
+        'Emit a native pre-tool deny decision when the short-lived canonical route is missing; prompt and tool arguments are not persisted.',
+      strict: 'No strict mode. Invalid event data is returned as a native deny decision.',
+      failure: 'Missing or unsupported host identifiers fail.',
+    },
+  },
+  'agent enforcement': {
+    canonicalArgv: ['agent', 'enforcement', 'status', '--project', '<canonical-project-root>'],
+    output: {
+      defaultFormat: 'human-or-json',
+      modes: [
+        {
+          selector:
+            'install|status|uninstall [--project <canonical-project-root>] [--for-agent <host|all>] [--json]',
+          format: 'json',
+          mediaType: 'application/json',
+        },
+      ],
+    },
+    exitSemantics: {
+      default:
+        'Installed configuration is reported separately from host activation, which remains not-observed.',
+      strict: 'No strict mode.',
+      failure:
+        'Unadopted roots, unsafe host config paths, malformed host JSON or unsupported hosts return 2.',
+    },
+  },
+  'agent handoff': {
+    canonicalArgv: ['agent', 'handoff'],
+    output: {
+      defaultFormat: 'json',
+      modes: [
+        {
+          selector: '[--for-agent generic|codex|claude|gemini|copilot] [--project <path>]',
+          format: 'json',
+          mediaType: 'application/json',
+        },
+      ],
+    },
+    exitSemantics: {
+      default:
+        'Emit a host-shaped response or a structured generic outcome, including no-op outcomes.',
+      strict: 'No strict mode. A withheld or unusable route does not deny host execution.',
+      failure: 'Unrecognized CLI arguments or host identifiers fail.',
     },
   },
   live: {

@@ -143,12 +143,12 @@ jobs:
             RUN_NATIVE="true"
             SELECT_ARGS=(--groups all)
           else
-            GROUPS=()
-            [[ "$FRONTEND_CHANGED" == "true" ]] && GROUPS+=(frontend)
-            [[ "$PLATFORM_CHANGED" == "true" ]] && GROUPS+=(platform)
+            IMPACT_GROUPS=()
+            [[ "$FRONTEND_CHANGED" == "true" ]] && IMPACT_GROUPS+=(frontend)
+            [[ "$PLATFORM_CHANGED" == "true" ]] && IMPACT_GROUPS+=(platform)
             [[ "$NATIVE_CHANGED" == "true" ]] && RUN_NATIVE="true"
-            if (( ${#GROUPS[@]} > 0 )); then
-              GROUP_LIST="$(IFS=,; echo "${GROUPS[*]}")"
+            if (( ${#IMPACT_GROUPS[@]} > 0 )); then
+              GROUP_LIST="$(IFS=,; echo "${IMPACT_GROUPS[*]}")"
               SELECT_ARGS=(--groups "$GROUP_LIST")
             fi
           fi

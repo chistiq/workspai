@@ -14,7 +14,7 @@ use crate::matrix_ecmascript_clauses::{
     ModuleSpecifierList,
 };
 use crate::matrix_python_clauses::python_import_clauses_with_code_view;
-use crate::module_resolution::resolve_local_specifier;
+use crate::module_resolution::CompilerAliases;
 use crate::observed_edge_compact::{
     encode_observed_edge_compact, CompactEntityRef, ObservedEdgeCompactRequest,
     ObservedEdgeCompactRow,
@@ -560,6 +560,13 @@ fn python_binding_metadata(
     )
 }
 
+fn add_flat_bindings(code: &str, analysis: &mut StructuralAnalysis) {
+    if crate::extract::append_flat_bindings(code, &mut analysis.declarations).is_err() {
+        analysis.declarations_truncated = true;
+        analysis.truncated = true;
+    }
+}
+
 fn python_indent(line: &str) -> usize {
     line.bytes()
         .take_while(|byte| matches!(byte, b' ' | b'\t'))
@@ -769,11 +776,22 @@ fn python_scope_declaration_targets(line: &str) -> Vec<&str> {
 
 /// Put locator-independent structural analysis under a language + content digest key.
 /// Duplicate digests reuse the retained analysis (same content, any locator).
+#[cfg(test)]
 pub fn put_analysis(
     handle: u32,
     content_digest_hex: &str,
     language: Language,
     source: &str,
+) -> Result<(), PipelineError> {
+    put_analysis_with_aliases(handle, content_digest_hex, language, source, false)
+}
+
+pub fn put_analysis_with_aliases(
+    handle: u32,
+    content_digest_hex: &str,
+    language: Language,
+    source: &str,
+    include_compiler_aliases: bool,
 ) -> Result<(), PipelineError> {
     put_analysis_with_budget(
         handle,
@@ -781,6 +799,7 @@ pub fn put_analysis(
         language,
         source,
         MAX_RETAINED_ANALYSIS_PAYLOAD_BYTES,
+        include_compiler_aliases,
     )
 }
 
@@ -790,6 +809,7 @@ fn put_analysis_with_budget(
     language: Language,
     source: &str,
     payload_budget: usize,
+    include_compiler_aliases: bool,
 ) -> Result<(), PipelineError> {
     if content_digest_hex.is_empty() || content_digest_hex.len() > 128 {
         return Err(PipelineError::Invalid);
@@ -833,7 +853,7 @@ fn put_analysis_with_budget(
     {
         return Err(PipelineError::Limit);
     }
-    let (analysis, code_view) = analyze_pipeline_source_with_code_view(source, language)
+    let (mut analysis, code_view) = analyze_pipeline_source_with_code_view(source, language)
         .map_err(|_| PipelineError::Invalid)?;
     session.analysis_invocations = session.analysis_invocations.saturating_add(1);
     if analysis.non_declaration_truncated {
@@ -849,8 +869,16 @@ fn put_analysis_with_budget(
                 crate::matrix_ecmascript_clauses::MAX_ECMASCRIPT_MODULE_SPECIFIERS,
             );
             (
-                ecmascript_import_clauses_with_channel(language, &channel),
-                ecmascript_reexport_clauses_with_channel(language, &channel),
+                ecmascript_import_clauses_with_channel(
+                    language,
+                    &channel,
+                    include_compiler_aliases,
+                ),
+                ecmascript_reexport_clauses_with_channel(
+                    language,
+                    &channel,
+                    include_compiler_aliases,
+                ),
                 module_specifiers,
                 computed_module_call,
             )
@@ -862,6 +890,18 @@ fn put_analysis_with_budget(
                 false,
             )
         };
+    if language == Language::Python && analysis.declarations.len() > MAX_SYMBOLS_PER_FILE {
+        // Preserve the module API when a dense class would consume the file budget.
+        let top_level: HashSet<_> = code_view
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.starts_with(char::is_whitespace))
+            .map(|(index, _)| index as u32 + 1)
+            .collect();
+        analysis
+            .declarations
+            .sort_by_key(|declaration| !top_level.contains(&declaration.line));
+    }
     let python_import_clauses = if language == Language::Python {
         python_import_clauses_with_code_view(source, &code_view)
     } else {
@@ -884,7 +924,7 @@ fn put_analysis_with_budget(
     };
     // Visibility/default-export and call classification depend on content + language,
     // not locator. Duplicate-content bindings reuse these derived results too.
-    let declaration_flags = project_declarations(
+    let mut declaration_flags: Vec<_> = project_declarations(
         source,
         language,
         &analysis.declarations,
@@ -898,6 +938,10 @@ fn put_analysis_with_budget(
     .into_iter()
     .map(|entry| entry.flags)
     .collect();
+    if language == Language::Node {
+        add_flat_bindings(&code_view, &mut analysis);
+        declaration_flags.resize(analysis.declarations.len(), 0);
+    }
     let call_projections = project_call_sites(source, &analysis.call_sites)
         .into_iter()
         .map(|entry| OwnedCallProjection {
@@ -1032,17 +1076,37 @@ fn bind_locator_with_budget(
 }
 
 /// Build locator-scoped indexes and import/reexport bindings from retained IR.
+#[cfg(test)]
 pub fn finalize_indexes(handle: u32) -> Result<(), PipelineError> {
     finalize_indexes_with_call_budget(handle, MAX_RETAINED_CALL_INDEX_SLOTS)
 }
 
+#[cfg(test)]
 fn finalize_indexes_with_call_budget(handle: u32, call_budget: usize) -> Result<(), PipelineError> {
-    finalize_indexes_with_budgets(handle, call_budget, MAX_RETAINED_INDEX_PAYLOAD_BYTES)
+    finalize_indexes_with_budgets(
+        handle,
+        call_budget,
+        MAX_RETAINED_INDEX_PAYLOAD_BYTES,
+        &CompilerAliases::default(),
+    )
 }
+pub(crate) fn finalize_indexes_with_aliases(
+    handle: u32,
+    aliases: &CompilerAliases,
+) -> Result<(), PipelineError> {
+    finalize_indexes_with_budgets(
+        handle,
+        MAX_RETAINED_CALL_INDEX_SLOTS,
+        MAX_RETAINED_INDEX_PAYLOAD_BYTES,
+        aliases,
+    )
+}
+
 fn finalize_indexes_with_budgets(
     handle: u32,
     call_budget: usize,
     payload_budget: usize,
+    aliases: &CompilerAliases,
 ) -> Result<(), PipelineError> {
     let Ok(mut slot) = PIPELINE.lock() else {
         return Err(PipelineError::StaleHandle);
@@ -1170,8 +1234,8 @@ fn finalize_indexes_with_budgets(
             });
             projected_flags.push(*flags);
         }
-        let import_bindings = resolve_import_bindings(locator, owned, &available);
-        let reexports = resolve_reexports(locator, owned, &available);
+        let import_bindings = resolve_import_bindings(locator, owned, &available, aliases);
+        let reexports = resolve_reexports(locator, owned, &available, aliases);
 
         let mut visible_by_name: std::collections::BTreeMap<String, Vec<CallSymbolRef>> =
             std::collections::BTreeMap::new();
@@ -1311,6 +1375,7 @@ fn resolve_import_bindings(
     locator: &str,
     owned: &OwnedAnalysis,
     available: &HashSet<String>,
+    aliases: &CompilerAliases,
 ) -> Vec<ImportBindingRef> {
     let clauses = if owned.language == Language::Python {
         &owned.python_import_clauses
@@ -1319,8 +1384,7 @@ fn resolve_import_bindings(
     };
     let mut out = Vec::new();
     for clause in clauses {
-        let Some(resolved) =
-            resolve_local_specifier(locator, &clause.specifier, owned.language, available)
+        let Some(resolved) = aliases.resolve(locator, &clause.specifier, owned.language, available)
         else {
             continue;
         };
@@ -1421,11 +1485,11 @@ fn resolve_reexports(
     locator: &str,
     owned: &OwnedAnalysis,
     available: &HashSet<String>,
+    aliases: &CompilerAliases,
 ) -> Vec<ReexportBindingRef> {
     let mut out = Vec::new();
     for clause in &owned.reexport_clauses {
-        let Some(resolved) =
-            resolve_local_specifier(locator, &clause.specifier, owned.language, available)
+        let Some(resolved) = aliases.resolve(locator, &clause.specifier, owned.language, available)
         else {
             continue;
         };
@@ -2171,6 +2235,33 @@ mod tests {
     use crate::sha256::{hex32, Sha256};
 
     #[test]
+    fn only_real_flat_declarations_supply_local_value_names() {
+        let source = concat!(
+            "const s = \u{60}\nconst { phantom } = x;\n\u{60};\n",
+            "/* const { absent } = x; */\n",
+            "const { invalid = 'one, text, two' } = x;\n",
+            "const { nested: { skip } } = x;\n",
+            "const {\n lang: \u{0632}\u{0628}\u{0627}\u{0646}, flag, ...rest,\n} = x;\n"
+        );
+        let (mut analysis, view) =
+            analyze_pipeline_source_with_code_view(source, Language::Node).unwrap();
+        let existing = analysis.declarations.len();
+        add_flat_bindings(&view, &mut analysis);
+        let names: Vec<_> = analysis.declarations[existing..]
+            .iter()
+            .map(|d| (d.name.as_str(), d.line))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("\u{0632}\u{0628}\u{0627}\u{0646}", 7),
+                ("flag", 7),
+                ("rest", 7)
+            ]
+        );
+    }
+
+    #[test]
     fn projection_reports_symbol_and_call_limits_without_silent_success() {
         let _lock = TEST_LOCK.lock().unwrap();
         release_all();
@@ -2346,7 +2437,12 @@ mod tests {
             .retained_index_payload_bytes;
         assert!(budget > 0);
         assert_eq!(
-            finalize_indexes_with_budgets(handle, MAX_RETAINED_CALL_INDEX_SLOTS, budget - 1),
+            finalize_indexes_with_budgets(
+                handle,
+                MAX_RETAINED_CALL_INDEX_SLOTS,
+                budget - 1,
+                &CompilerAliases::default()
+            ),
             Err(PipelineError::Limit)
         );
         assert_eq!(
@@ -2354,7 +2450,12 @@ mod tests {
             before
         );
         assert_eq!(
-            finalize_indexes_with_budgets(handle, MAX_RETAINED_CALL_INDEX_SLOTS, budget),
+            finalize_indexes_with_budgets(
+                handle,
+                MAX_RETAINED_CALL_INDEX_SLOTS,
+                budget,
+                &CompilerAliases::default()
+            ),
             Ok(())
         );
         bind(handle, "src/b.ts", &digest, 1).unwrap();
@@ -2425,7 +2526,7 @@ mod tests {
             .retained_analysis_payload_bytes;
         assert!(budget > source.len());
         assert_eq!(
-            put_analysis_with_budget(second, &digest, Language::Node, source, budget),
+            put_analysis_with_budget(second, &digest, Language::Node, source, budget, false),
             Err(PipelineError::Limit)
         );
         assert!(PIPELINE
@@ -2436,12 +2537,12 @@ mod tests {
             .analyses
             .is_empty());
         assert_eq!(
-            put_analysis_with_budget(first, &digest, Language::Node, source, budget),
+            put_analysis_with_budget(first, &digest, Language::Node, source, budget, false),
             Ok(())
         );
         release(first);
         assert_eq!(
-            put_analysis_with_budget(second, &digest, Language::Node, source, budget),
+            put_analysis_with_budget(second, &digest, Language::Node, source, budget, false),
             Ok(())
         );
         release(second);

@@ -215,13 +215,14 @@ verdict at `.workspai/reports/verified-goal-last-run.json`. Consumers must read
 the JSON verdict; they must not infer success from an agent message or a source
 edit alone.
 
-The three shipped goal kinds have explicit completion rules:
+Verified goals have explicit completion rules:
 
-| Goal kind             | Completion boundary                                                            |
-| --------------------- | ------------------------------------------------------------------------------ |
-| `release-readiness`   | Readiness passes and Workspace Verify reports ready.                            |
-| `dependency-security` | A fresh audit reports zero blocking vulnerabilities and required checks pass.  |
+| Goal kind             | Completion boundary                                                              |
+| --------------------- | -------------------------------------------------------------------------------- |
+| `release-readiness`   | Readiness passes and Workspace Verify reports ready.                             |
+| `dependency-security` | A fresh audit reports zero blocking vulnerabilities and required checks pass.    |
 | `test-coverage`       | Runtime-owned coverage reaches the selected percentage and required checks pass. |
+| `task`                | Every explicit criterion has a matching successful project-check receipt.        |
 
 Goals are workspace-scoped by default. Use `--scope project:<registered-name>`
 when the requested outcome belongs to one project. Dependency goals preserve a
@@ -236,6 +237,99 @@ The goal schemas are
 [`verified-goal.v1.json`](../contracts/workspace-intelligence/verified-goal.v1.json)
 and
 [`verified-goal-status.v1.json`](../contracts/workspace-intelligence/verified-goal-status.v1.json).
+
+### Verify task acceptance one criterion at a time
+
+Save a criteria file inside the selected workspace with a summary and a list
+of required outcomes. The CLI accepts UTF-8 JSON up to 32 KiB and between 1
+and 16 criteria; each criterion has a stable lowercase id and a short expected
+outcome. Write the summary and expected outcomes in the language of the task.
+Use a named project check for an outcome the CLI can verify. The name resolves
+through the same project check catalog, package scripts, and Make targets as
+`project lifecycle plan --check`. Supply a project-relative `path` to select
+the right package or anchor the check to its declaration in a monorepo.
+
+```json
+{
+  "summary": "Show an empty service search on mobile",
+  "requirements": [
+    {
+      "id": "empty-search",
+      "expected": "The Persian page shows the empty state at mobile width.",
+      "verification": {
+        "kind": "project-check",
+        "project": "web",
+        "name": "package-script/test:mobile",
+        "path": "package.json"
+      }
+    },
+    {
+      "id": "accessible-status",
+      "expected": "The empty state is announced to assistive technology.",
+      "verification": {
+        "kind": "project-check",
+        "project": "web",
+        "name": "test:accessibility",
+        "path": "package.json"
+      }
+    }
+  ]
+}
+```
+
+```bash
+npx workspai workspace goal plan task --scope project:web --criteria goal-criteria.json --json
+npx workspai workspace goal verify <goal-id> --json
+npx workspai workspace goal verify <goal-id> --no-run --json
+npx workspai workspace goal verify <goal-id> --criterion empty-search --json
+```
+
+Planning runs no checks. Verification runs the selected repository checks with
+the caller's permissions. Checks must exist in the selected project's own
+declarations. The criteria file selects a check by name and cannot provide
+an executable or arguments. Only the matching check is run, and the same
+resolved check is run once when multiple requirements cite it. Each criterion
+points to the status artifact; its receipt records the project, check name,
+declaration, working directory, timing, exit code, selected Python environment
+when applicable, and scoped source fingerprints. The selected check must assert
+the stated outcome; a successful build command cannot prove a browser behavior.
+Planning validates criteria shape and scope but does not resolve or run the
+named checks. Verification reports a missing check when its declaration cannot
+be resolved. The criteria file is an input to planning; the validated criteria
+are stored in the goal artifact. Changing the summary, scope, or criteria plans
+a different goal and does not transfer receipts from the earlier goal.
+For Python checks invoking a bare `python`/`python3`, the CLI honors
+`WORKSPAI_PYTHON` when it points inside the selected project or check unit,
+then prefers the project `.venv`, the check unit's `.venv`, and an active
+`VIRTUAL_ENV` contained in that project or unit. If none applies, it uses the
+selected workspace's `.venv` when present, including a separately managed
+default workspace that is the registered owner of the project. Otherwise the
+declared Python executable is preserved. The check's project working directory
+is unchanged.
+
+An `observation` is deliberately reported as `missing`: the CLI does not
+accept an agent's or user's prose as proof. Bind the criterion to an automated
+check, such as a browser test, if it must count toward verified completion.
+A nonzero exit is `failed`. A successful exit whose eligible project source
+changed during verification is `blocked`. Source fingerprints follow the CLI's
+Graph input inventory and omit ignored outputs, dependencies, and other
+ineligible paths. They describe project source, while the receipt's timings
+describe the check execution. A check that cannot produce an exit code is also
+`blocked`; stale, unavailable, or prose-only evidence is `missing`. A task is
+`verified` only when every criterion passes, `failed` when any declared check
+fails, and otherwise `blocked`. Each resolved check has a 120-second deadline;
+receipts store metadata and exit status, not stdout or stderr. `status` reads
+the last saved attempt. Use `workspace goal verify <goal-id> --no-run` to
+review saved receipts against current source without executing checks or
+updating the saved status. A task with unresolved criteria returns exit code 2.
+Add `--criterion <id>` to execute just one requirement's check.
+The CLI checks the remaining saved receipts against current source after that
+run.
+
+For a multi-project task, use `--scope projects:api,web`; each
+`project-check` criterion must name one of those selected projects. The CLI
+still resolves and runs each check from that project's own declaration and
+working directory.
 
 ## Relationship to other commands
 

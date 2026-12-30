@@ -6,7 +6,13 @@ import { findContainingGitRoot } from './utils/git-worktree.js';
 import { normalizeRegistryPath } from './utils/registry-path.js';
 import { isFilesystemReadDenied } from './utils/filesystem-read-errors.js';
 import { taskContextRetry } from './agent-task-recovery.js';
+import { MAX_AGENT_TASK_BYTES } from './agent-task-input.js';
 import type { AgentTaskRecovery, AgentTaskRequest } from './agent-task-recovery.js';
+import {
+  requiresWorkspaceMemberSelection,
+  workspaceProjectCandidates,
+  type WorkspaceProjectCandidate,
+} from './agent-project-selection.js';
 import {
   buildAgentTaskRoute,
   buildRouteRefusal,
@@ -23,8 +29,12 @@ import {
   buildProjectLifecycleContext,
   MAX_PROJECT_LIFECYCLE_CONTEXT_MAX_BYTES,
 } from './project-lifecycle-context.js';
+import { parseProjectCheckRequest, requestedProjectChecks } from './project-check-declarations.js';
+import { parseAgentTaskHints, type AgentTaskHints } from './agent-task-hints.js';
+import type { BrowserObservation } from './project-task-validation.js';
 import {
   buildAgentBootstrapReceipt,
+  normalizeAgentEntryHost,
   PROJECT_AGENT_ENTRY_RELATIVE_PATH,
 } from './project-agent-entry.js';
 import {
@@ -37,7 +47,11 @@ import type {
 } from './project-workspace-link.js';
 import { resolveManagedDefaultImportWorkspacePath } from './utils/workspace-paths.js';
 import { assertJsonSchemaContract } from './utils/json-schema-contract.js';
-import { readWorkspaceKnowledgeGraphSnapshot } from './workspace-knowledge-graph-snapshot.js';
+import {
+  isAgentTaskGraphRefreshEligible,
+  projectSourceGraphAfterPeerDrift,
+  readWorkspaceKnowledgeGraphSnapshot,
+} from './workspace-knowledge-graph-snapshot.js';
 import type { WorkspaceKnowledgeGraphSnapshotResult } from './workspace-knowledge-graph-snapshot.js';
 import type { WorkspaceGraphInputValidation } from './workspace-knowledge-graph.js';
 import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
@@ -55,12 +69,11 @@ import type {
   ProjectLifecycleContextFailure,
 } from './project-lifecycle-context.js';
 import { buildTaskOperationalSkill } from './workspace-operational-skills.js';
-import { scopedProjectPath } from './utils/scoped-project-path.js';
+import { hasProjectBoundaryMarker, scopedProjectPath } from './utils/scoped-project-path.js';
 
 export const AGENT_TASK_CONTEXT_SCHEMA_VERSION = 'workspai.agent-task-context.v1' as const;
 export const DEFAULT_AGENT_TASK_CONTEXT_MAX_BYTES = 32 * 1024;
 export const MAX_AGENT_TASK_CONTEXT_MAX_BYTES = 128 * 1024;
-const MAX_TASK_BYTES = 4 * 1024;
 
 type ContextUnavailable = {
   status: 'unavailable';
@@ -154,10 +167,15 @@ export type AgentTaskContextSelectionRequired = {
   schemaVersion: typeof AGENT_TASK_CONTEXT_SCHEMA_VERSION;
   status: 'project-selection-required';
   selection: {
-    reason: 'unverified-working-directory' | 'path-not-found' | 'nested-project-boundary';
+    reason:
+      | 'workspace-root'
+      | 'unverified-working-directory'
+      | 'path-not-found'
+      | 'nested-project-boundary';
     source: 'explicit-project' | 'working-directory';
     path?: string;
   };
+  candidates?: WorkspaceProjectCandidate[];
   message: string;
   nextActions: string[];
   recovery: AgentTaskRecovery[];
@@ -165,10 +183,11 @@ export type AgentTaskContextSelectionRequired = {
 
 export function agentTaskContextByteBudget(
   value?: string | number,
-  view: 'full' | 'route' = 'full'
+  view: 'full' | 'route' | 'capabilities' = 'full'
 ): number {
-  const minimum = view === 'route' ? 1024 : 8192;
+  const minimum = view === 'full' ? 8192 : 1024;
   if (value === undefined) {
+    if (view === 'capabilities') return 24 * 1024;
     return view === 'route'
       ? DEFAULT_AGENT_TASK_ROUTE_MAX_BYTES
       : DEFAULT_AGENT_TASK_CONTEXT_MAX_BYTES;
@@ -269,6 +288,7 @@ function failureBudget(
 ): AgentTaskContextBudgetFailure {
   const componentLimited = limitedComponents.length > 0;
   const canIncrease = !componentLimited && requiredBytes <= MAX_AGENT_TASK_CONTEXT_MAX_BYTES;
+  const retryOption = canIncrease ? `--max-bytes ${requiredBytes}` : '--limit 1';
   const recovery: AgentTaskRecovery[] = canIncrease
     ? [taskContextRetry(request, { maxBytes: requiredBytes })]
     : limitedComponents.length === 1 && limitedComponents[0] === 'graph' && request.limit > 1
@@ -303,13 +323,18 @@ function failureBudget(
       : 'The complete task context does not fit; no partial packet was emitted.',
     nextActions: [
       recovery[0]?.command
-        ? `Use recovery[0].command from its declared cwd base with --max-bytes ${requiredBytes}. Do not change the project, task or host.`
+        ? `Use recovery[0].command from its declared cwd base with ${retryOption}. Do not change the project, task or host.`
         : recovery[0]?.kind === 'select-workspace'
           ? recovery[0].message
           : 'Follow the structured recovery action once, or continue with targeted native evidence. --limit is a match count from 1 to 12; --max-bytes is a UTF-8 byte budget.',
     ],
     recovery,
   };
+  if (wireBytes(failure) > maxBytes) {
+    const message = `Repeat the original request with ${retryOption}. Keep the same scope, task input and host.`;
+    failure.nextActions = [message];
+    failure.recovery = [{ kind: 'retry', message }];
+  }
   assertJsonSchemaContract(
     failure,
     'contracts/workspace-intelligence/agent-task-context.v1.json',
@@ -340,16 +365,19 @@ function isPathWithin(root: string, target: string): boolean {
   );
 }
 
-function pathInsideProject(projectPath: string, selectedPath?: string): string | undefined {
-  if (selectedPath === undefined) return undefined;
+function validateSourcePath(selectedPath: string): void {
   if (
     !selectedPath.trim() ||
-    selectedPath.includes('\u0000') ||
-    path.isAbsolute(selectedPath) ||
-    /^[A-Za-z]:[\\/]/u.test(selectedPath)
+    /\p{Cc}/u.test(selectedPath) ||
+    path.win32.isAbsolute(selectedPath) ||
+    /^[A-Za-z]:/u.test(selectedPath)
   ) {
     throw new Error('--path must be a non-empty project-relative path.');
   }
+}
+
+function pathInsideProject(projectPath: string, selectedPath?: string): string | undefined {
+  if (selectedPath === undefined) return undefined;
   const normalized = selectedPath.replaceAll('\\', '/');
   const absolute = path.resolve(projectPath, normalized);
   const relative = path.relative(projectPath, absolute);
@@ -370,7 +398,7 @@ function pathInsideProject(projectPath: string, selectedPath?: string): string |
 }
 
 /**
- * Assemble a bounded, read-only task packet from canonical Workspai identity,
+ * Assemble a bounded task packet from canonical Workspai identity,
  * scoped Graph evidence, and the closest manifest-derived lifecycle plan.
  * Missing Workspai metadata is disclosed and never blocks native project work.
  */
@@ -378,12 +406,18 @@ type AgentTaskContextInput = {
   projectPath: string;
   projectSelected?: boolean;
   task: string;
+  taskStdin?: boolean;
+  hints?: AgentTaskHints;
   forAgent?: string;
   path?: string;
   /** Explicit workspace root supplied by the user; membership is validated and no link is written. */
   canonicalWorkspacePath?: string;
+  /** Require the verified host binding to survive normal workspace resolution. */
+  expectedWorkspacePath?: string;
   /** Resolve only the configured managed default, after user consent, then validate membership. */
   managedDefaultWorkspace?: boolean;
+  /** Explicit consent to update canonical Graph evidence for a scoped stale snapshot. */
+  refreshIfStale?: boolean;
   limit?: number;
   maxBytes?: string | number;
 };
@@ -403,14 +437,20 @@ export function buildAgentTaskContext(
 export async function buildAgentTaskContext(
   input: AgentTaskContextInput & { view?: 'full' | 'route' }
 ): Promise<FullResult | AgentTaskRouteResult> {
+  if (!input.projectPath.trim()) throw new Error('--project must select an existing directory.');
+  if (input.forAgent !== undefined && !input.forAgent.trim()) {
+    throw new Error('--for-agent requires a host identifier.');
+  }
+  const forAgent = normalizeAgentEntryHost(input.forAgent);
+  if (input.path !== undefined) validateSourcePath(input.path);
   const selectedProjectPath = fs.realpathSync(path.resolve(input.projectPath));
   if (!fs.statSync(selectedProjectPath).isDirectory()) {
     throw new Error('--project must select an existing directory.');
   }
   const task = input.task.trim();
   if (!task) throw new Error('--task must contain a non-empty request.');
-  if (Buffer.byteLength(task, 'utf8') > MAX_TASK_BYTES) {
-    throw new Error(`--task must not exceed ${MAX_TASK_BYTES} UTF-8 bytes.`);
+  if (Buffer.byteLength(task, 'utf8') > MAX_AGENT_TASK_BYTES) {
+    throw new Error(`--task must not exceed ${MAX_AGENT_TASK_BYTES} UTF-8 bytes.`);
   }
   if (task.includes('\u0000')) throw new Error('--task must not contain NUL characters.');
   if (
@@ -426,7 +466,16 @@ export async function buildAgentTaskContext(
       'Supply either --workspace with an absolute canonical root or --workspace-default, not both.'
     );
   }
+  const hints = parseAgentTaskHints(input.hints);
   const view = input.view ?? 'full';
+  const observation: BrowserObservation | undefined =
+    hints?.browser === undefined
+      ? view === 'route'
+        ? 'if-relevant'
+        : undefined
+      : hints.browser
+        ? 'requested'
+        : 'off';
   const limit = input.limit ?? (view === 'route' ? 4 : 8);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 12) {
     throw new Error(
@@ -438,7 +487,9 @@ export async function buildAgentTaskContext(
     input.projectSelected === false ? 'working-directory' : 'explicit-project';
   const request: AgentTaskRequest = {
     task,
-    forAgent: input.forAgent ?? 'generic',
+    taskStdin: input.taskStdin,
+    ...(hints ? { retainHints: true } : {}),
+    forAgent,
     project: '.',
     ...(input.path === undefined ? {} : { path: input.path }),
     ...(input.managedDefaultWorkspace
@@ -452,7 +503,8 @@ export async function buildAgentTaskContext(
   const selectionRequired = (
     reason: AgentTaskContextSelectionRequired['selection']['reason'],
     message: string,
-    recovery: AgentTaskRecovery[]
+    recovery: AgentTaskRecovery[],
+    candidates?: WorkspaceProjectCandidate[]
   ): AgentTaskContextSelectionRequired | AgentTaskRouteResult => {
     if (view === 'route') {
       return buildRouteRefusal({
@@ -465,11 +517,12 @@ export async function buildAgentTaskContext(
                   kind: 'select-project',
                   requiredOption: '--project',
                   message:
-                    'Confirm the nested project is the user target. Rerun with its verified root and a path relative to that root, preserving the approved workspace choice.',
+                    'Confirm the nested project is the user target. Use its verified root and a project-relative source path when known. Preserve an approved workspace choice for a registered target. Use scoped native tools for an unregistered nested repository.',
                 },
               ]
             : recovery,
         maxBytes,
+        candidates,
       });
     }
     const failure: AgentTaskContextSelectionRequired = {
@@ -483,7 +536,18 @@ export async function buildAgentTaskContext(
       message,
       nextActions: recovery.map((action) => action.message),
       recovery,
+      ...(candidates?.length ? { candidates } : {}),
     };
+    // Echoes are optional. A long or JSON-escaped path must never make a
+    // refusal exceed the same wire limit as a successful response.
+    if (wireBytes(failure) > maxBytes) delete failure.selection.path;
+    if (wireBytes(failure) > maxBytes) {
+      const instruction = 'Confirm the project root and retry with --project and a scoped --path.';
+      failure.recovery = [
+        { kind: 'select-project', requiredOption: '--project', message: instruction },
+      ];
+      failure.nextActions = [instruction];
+    }
     assertJsonSchemaContract(
       failure,
       'contracts/workspace-intelligence/agent-task-context.v1.json',
@@ -495,6 +559,9 @@ export async function buildAgentTaskContext(
   let grounding: AgentTaskContext['grounding'];
   let graph: AgentTaskContext['graph'];
   let validatedRouteGraph: WorkspaceKnowledgeGraph | undefined;
+  let graphSnapshotMiss:
+    Extract<WorkspaceKnowledgeGraphSnapshotResult, { status: 'miss' }> | undefined;
+  let canRetryScopedGraphRefresh = false;
   let projectName = path.basename(selectedProjectPath);
   let projectRelativePathForContext = '.';
   let workspaceName: string | null = null;
@@ -519,6 +586,30 @@ export async function buildAgentTaskContext(
     if (error instanceof ProjectWorkspaceResolutionError) resolutionError = error;
     else unexpectedResolutionFailure = true;
   }
+  if (
+    input.expectedWorkspacePath !== undefined &&
+    (!resolution?.projectPath ||
+      normalizeRegistryPath(resolution.workspacePath) !==
+        normalizeRegistryPath(input.expectedWorkspacePath) ||
+      normalizeRegistryPath(resolution.projectPath) !== normalizeRegistryPath(selectedProjectPath))
+  ) {
+    throw new Error('The selected project binding changed before preparing task context.');
+  }
+  if (requiresWorkspaceMemberSelection(selectedProjectPath, resolution)) {
+    return selectionRequired(
+      'workspace-root',
+      'The selected directory is a workspace root. Choose a registered member for a project task.',
+      [
+        {
+          kind: 'select-project',
+          requiredOption: '--project',
+          message:
+            'Match the user target to a registered member. Resolve its path from the selected workspace root and pass it with --project. For workspace-level work, use the workspace entry and commands.',
+        },
+      ],
+      await workspaceProjectCandidates(selectedProjectPath, task)
+    );
+  }
   const workspaceResolution = describeWorkspaceResolution(
     resolution,
     resolutionError,
@@ -526,6 +617,28 @@ export async function buildAgentTaskContext(
   );
   if (workspaceResolution.status === 'blocked') binding = 'resolution-blocked';
   const projectPath = resolution?.projectPath ?? selectedProjectPath;
+  const relativeRequestPath = path
+    .relative(projectPath, selectedProjectPath)
+    .split(path.sep)
+    .join('/');
+  if (
+    resolution?.projectPath &&
+    relativeRequestPath &&
+    !scopedProjectPath(projectPath, relativeRequestPath)
+  ) {
+    return selectionRequired(
+      'nested-project-boundary',
+      'The selected directory crosses another project boundary. Parent project context was withheld.',
+      [
+        {
+          kind: 'select-project',
+          requiredOption: '--project',
+          message:
+            'Confirm the target and use its verified source root. Select the parent only when it is the requested project.',
+        },
+      ]
+    );
+  }
   const projectRelativePath = pathInsideProject(projectPath, input.path);
   request.project =
     path.relative(selectedProjectPath, projectPath).split(path.sep).join('/') || '.';
@@ -577,10 +690,7 @@ export async function buildAgentTaskContext(
     }
     let boundary = fs.statSync(target).isDirectory() ? target : path.dirname(target);
     while (boundary !== projectPath && isPathWithin(projectPath, boundary)) {
-      if (
-        fs.existsSync(path.join(boundary, '.git')) ||
-        fs.existsSync(path.join(boundary, '.workspai/project.json'))
-      ) {
+      if (hasProjectBoundaryMarker(boundary)) {
         const nested =
           path.relative(selectedProjectPath, boundary).split(path.sep).join('/') || '.';
         const nestedPath = path.relative(boundary, target).split(path.sep).join('/') || '.';
@@ -603,11 +713,17 @@ export async function buildAgentTaskContext(
       }
       boundary = path.dirname(boundary);
     }
-    if (view === 'route' && !scopedProjectPath(projectPath, projectRelativePath)) {
+    if (!scopedProjectPath(projectPath, projectRelativePath)) {
       return selectionRequired(
         'nested-project-boundary',
         'The selected path crosses a project boundary.',
-        []
+        [
+          {
+            kind: 'select-project',
+            requiredOption: '--project',
+            message: 'Confirm the physical source root before selecting a nested project.',
+          },
+        ]
       );
     }
   }
@@ -650,16 +766,62 @@ export async function buildAgentTaskContext(
   } else {
     binding = 'canonical-project-member';
     try {
+      const { projectPath: boundProjectPath, workspacePath: boundWorkspacePath } = resolution;
       let validatedSnapshot: WorkspaceKnowledgeGraphSnapshotResult | undefined;
-      const receipt = await buildAgentBootstrapReceipt({
-        startPath: resolution.projectPath,
-        explicitWorkspacePath: resolution.workspacePath,
-        forAgent: input.forAgent ?? 'generic',
-        validateLiveInputs: true,
-        onSnapshot: (snapshot) => {
-          validatedSnapshot = snapshot;
-        },
-      });
+      const readReceipt = () =>
+        buildAgentBootstrapReceipt({
+          startPath: boundProjectPath,
+          explicitWorkspacePath: boundWorkspacePath,
+          forAgent,
+          validateLiveInputs: true,
+          onSnapshot: (snapshot) => {
+            validatedSnapshot = snapshot;
+          },
+        });
+      const readSnapshot = () =>
+        validatedSnapshot ??
+        readWorkspaceKnowledgeGraphSnapshot(boundWorkspacePath, {
+          includeInputDiagnostics: true,
+          includeRefreshBase: true,
+        });
+      let receipt = await readReceipt();
+      let snapshot = await readSnapshot();
+      const refreshEligible =
+        isAgentTaskGraphRefreshEligible(snapshot, receipt.project.name) &&
+        !receipt.checks.some(
+          (check) => check.status === 'failed' && check.id === 'canonical-project-membership'
+        );
+      let refreshFailure: string | undefined;
+      if (input.refreshIfStale && refreshEligible) {
+        try {
+          const { refreshAgentTaskGraph } = await import('./agent-task-graph-refresh.js');
+          if (
+            await refreshAgentTaskGraph({
+              workspacePath: boundWorkspacePath,
+              projectPath: boundProjectPath,
+              project: receipt.project.name,
+            })
+          ) {
+            validatedSnapshot = undefined;
+            const refreshedReceipt = await readReceipt();
+            const refreshedSnapshot = await readSnapshot();
+            if (
+              refreshedReceipt.project.name === receipt.project.name &&
+              refreshedReceipt.workspace.name === receipt.workspace.name
+            ) {
+              receipt = refreshedReceipt;
+              snapshot = refreshedSnapshot;
+            }
+          }
+          if (snapshot.status === 'miss') {
+            refreshFailure = 'The requested refresh did not produce a current canonical snapshot.';
+          }
+        } catch (error) {
+          refreshFailure = isFilesystemReadDenied(error)
+            ? 'The requested refresh was denied by filesystem permissions.'
+            : 'The requested refresh could not publish or validate canonical evidence.';
+        }
+      }
       projectName = receipt.project.name;
       projectRelativePathForContext = receipt.project.relativePath;
       workspaceName = receipt.workspace.name;
@@ -680,30 +842,67 @@ export async function buildAgentTaskContext(
         projectTask: true,
         completedReads: completedReads.flatMap((entry) => [entry, `${entry} --view agent`]),
       });
-      const snapshot =
-        validatedSnapshot ??
-        (await readWorkspaceKnowledgeGraphSnapshot(resolution.workspacePath, {
-          includeInputDiagnostics: true,
-        }));
+      const localGraph =
+        snapshot.status === 'miss' &&
+        !receipt.checks.some(
+          ({ id, status }) => id === 'canonical-project-membership' && status !== 'passed'
+        )
+          ? projectSourceGraphAfterPeerDrift(
+              snapshot,
+              projectName,
+              boundProjectPath,
+              boundWorkspacePath
+            )
+          : undefined;
       if (snapshot.status === 'hit') {
         if (view === 'route') validatedRouteGraph = snapshot.graph;
         graph = buildWorkspaceGraphSearchView(snapshot.graph, {
-          query: task,
+          query: hints?.query ?? task,
           projectId: receipt.project.name,
           limit,
           maxBytes: MAX_GRAPH_SEARCH_BYTES,
           liveInputsValidated: true,
+          matchFileSymbols: view === 'route',
+        });
+      } else if (localGraph) {
+        graph = buildWorkspaceGraphSearchView(localGraph, {
+          query: hints?.query ?? task,
+          projectId: projectName,
+          limit,
+          maxBytes: MAX_GRAPH_SEARCH_BYTES,
+          liveInputsValidated: true,
+          projectSourceOnly: true,
+          matchFileSymbols: true,
         });
       } else {
+        graphSnapshotMiss = snapshot;
+        canRetryScopedGraphRefresh = refreshEligible && !input.refreshIfStale;
+        const scopedRetry = canRetryScopedGraphRefresh
+          ? 'If Graph is required and metadata writes are authorized, retry the same task once with --refresh-if-stale.'
+          : undefined;
+        const nativeFallback = 'Continue with targeted native source and test search.';
         graph =
           snapshot.reason === 'permission-denied'
             ? graphReadAccessFailure()
             : {
                 status: 'unavailable',
-                reason: `The canonical graph snapshot is unavailable (${snapshot.reason}).`,
+                reason: [
+                  `The canonical graph snapshot is unavailable (${snapshot.reason}).`,
+                  scopedRetry,
+                  refreshFailure,
+                ]
+                  .filter(Boolean)
+                  .join(' '),
                 ...(snapshot.inputValidation ? { inputValidation: snapshot.inputValidation } : {}),
-                nextAction:
-                  'Graph unavailability does not prove source absence. Continue with targeted native source and test search. Refresh canonical workspace intelligence only when the task requires Graph evidence and a workspace-wide refresh is authorized.',
+                nextAction: [
+                  nativeFallback,
+                  scopedRetry ??
+                    (!refreshEligible && snapshot.reason === 'live-input-mismatch'
+                      ? 'Refresh canonical workspace intelligence only when the task requires Graph evidence and a workspace-wide refresh is authorized.'
+                      : undefined),
+                ]
+                  .filter(Boolean)
+                  .join(' '),
               };
       }
     } catch (error) {
@@ -742,40 +941,35 @@ export async function buildAgentTaskContext(
     );
   }
 
-  let lifecycle: ProjectLifecycleContext | ProjectLifecycleContextFailure;
-  try {
-    lifecycle = buildProjectLifecycleContext(projectPath, {
-      ...(projectRelativePath ? { path: projectRelativePath } : {}),
-      includeWorkspaceMembers: view === 'route',
-      requireExistingPath: view === 'route' && projectRelativePath !== undefined,
-      maxBytes: MAX_PROJECT_LIFECYCLE_CONTEXT_MAX_BYTES,
-    });
-  } catch {
-    lifecycle = {
-      schemaVersion: 'workspai.project-lifecycle-context.v1',
-      status: 'path-not-mapped',
-      project: '.',
-      selection: {
-        path: projectRelativePath ?? null,
-        mode: projectRelativePath ? 'closest-unit' : 'all-units',
-      },
-      message: 'Lifecycle planning could not be completed for the selected project path.',
-      nextActions: [
-        'Inspect the nearest project manifest and use its repository-authored lifecycle commands.',
-      ],
-    };
-  }
-  if ('nextActions' in lifecycle && lifecycle.status !== 'insufficient-budget') {
-    nextActions.push(...lifecycle.nextActions);
-  }
-
-  const packetStatus: AgentTaskContext['status'] =
-    binding === 'canonical-project-member' &&
-    grounding.status === 'ready' &&
-    graph.status === 'results' &&
-    (lifecycle.status === 'ready' || lifecycle.status === 'no-lifecycle-units')
-      ? 'ready'
-      : 'partial';
+  const requestedChecks =
+    hints?.checks?.map(parseProjectCheckRequest) ?? requestedProjectChecks(task);
+  const readLifecycle = (sourcePath?: string): AgentTaskContext['lifecycle'] => {
+    try {
+      return buildProjectLifecycleContext(projectPath, {
+        path: sourcePath,
+        includeWorkspaceMembers: view === 'route',
+        requireExistingPath: view === 'route' && sourcePath !== undefined,
+        observation,
+        requestedChecks,
+        workspaceBinding: resolution,
+        maxBytes: MAX_PROJECT_LIFECYCLE_CONTEXT_MAX_BYTES,
+      });
+    } catch {
+      return {
+        schemaVersion: 'workspai.project-lifecycle-context.v1',
+        status: 'path-not-mapped',
+        project: '.',
+        selection: {
+          path: sourcePath ?? null,
+          mode: sourcePath ? 'closest-unit' : 'all-units',
+        },
+        message: 'Lifecycle planning could not be completed for the selected project path.',
+        nextActions: [
+          'Inspect the nearest project manifest and use its repository-authored lifecycle commands.',
+        ],
+      };
+    }
+  };
   const scope: AgentTaskContext['scope'] = {
     project: projectName,
     projectPath: projectRelativePathForContext,
@@ -792,6 +986,7 @@ export async function buildAgentTaskContext(
         : 'explicit-directory',
   };
   if (view === 'route') {
+    const root = fs.realpathSync(projectPath);
     const artifactPrefix = resolution?.projectPath
       ? isPathWithin(resolution.workspacePath, projectPath)
         ? path.relative(resolution.workspacePath, projectPath).split(path.sep).join('/') ||
@@ -799,25 +994,38 @@ export async function buildAgentTaskContext(
         : `external/${projectName}`
       : undefined;
     return buildAgentTaskRoute({
-      status: packetStatus,
-      root: fs.realpathSync(projectPath),
+      root,
       rootRelativeToRequest:
-        path
-          .relative(selectedProjectPath, fs.realpathSync(projectPath))
-          .split(path.sep)
-          .join('/') || '.',
+        path.relative(selectedProjectPath, root).split(path.sep).join('/') || '.',
       selectedPath: projectRelativePath,
       artifactPrefix,
       workspaceChoice: request.workspaceChoice,
       scope,
       selection,
       validatedGraph: validatedRouteGraph,
+      snapshotMiss: graphSnapshotMiss,
+      canRetryScopedGraphRefresh,
       grounding,
       graph,
-      lifecycle,
+      readLifecycle,
+      requestedChecks,
+      browserRequested: hints?.browser,
       maxBytes,
     });
   }
+  const lifecycle = readLifecycle(projectRelativePath);
+  if ('nextActions' in lifecycle && lifecycle.status !== 'insufficient-budget') {
+    nextActions.push(...lifecycle.nextActions);
+  }
+  const packetStatus: AgentTaskContext['status'] =
+    binding === 'canonical-project-member' &&
+    grounding.status === 'ready' &&
+    graph.status === 'results' &&
+    (lifecycle.status === 'ready' || lifecycle.status === 'no-lifecycle-units') &&
+    !lifecycle.finding &&
+    !lifecycle.validation?.requestedChecks?.some(({ status }) => status !== 'found')
+      ? 'ready'
+      : 'partial';
   const payload: AgentTaskContext = {
     schemaVersion: AGENT_TASK_CONTEXT_SCHEMA_VERSION,
     status: packetStatus,

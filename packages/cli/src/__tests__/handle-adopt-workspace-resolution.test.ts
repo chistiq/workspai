@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { execa } from 'execa';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as create from '../create.js';
@@ -64,6 +65,35 @@ async function makeWorkspaceRoot(prefix: string): Promise<string> {
 }
 
 describe('handleAdoptCommand workspace resolution', () => {
+  it('prints only one JSON document when the production CLI bootstraps an empty workspace', async () => {
+    const root = await makeTempDir('workspai-adopt-json-bootstrap-');
+    const source = path.join(root, 'sample');
+    const workspace = path.join(root, 'workspace');
+    await fs.mkdir(source);
+    await fs.mkdir(workspace);
+    await fs.writeFile(path.join(source, 'package.json'), '{"name":"sample"}');
+
+    const result = await execa(
+      process.execPath,
+      [path.resolve('dist/index.js'), 'adopt', '.', '--workspace', workspace, '--json'],
+      {
+        cwd: source,
+        env: {
+          HOME: root,
+          USERPROFILE: root,
+          WORKSPAI_STATE_DIR: path.join(root, 'state'),
+          NODE_ENV: 'production',
+          VITEST: 'false',
+        },
+      }
+    );
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      workspaceResolution: 'explicit-bootstrap',
+      workspaceBootstrapped: true,
+      commandsResolveWorkspaceFromProject: true,
+    });
+  });
+
   it.each(['success', 'rollback'])(
     'recreates a deleted central workspace through adoption with transactional %s',
     async (scenario) => {

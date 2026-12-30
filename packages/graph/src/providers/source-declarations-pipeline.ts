@@ -1,3 +1,4 @@
+import { parse, type ParseError } from 'jsonc-parser';
 import { materializeNativeCompactFacts } from './native-compact-materialized.js';
 import { sourcePipelineReadConcurrency } from '../application/rust-source-pipeline-env.js';
 /**
@@ -57,6 +58,64 @@ export async function mapPipelineReadPool<T, R>(
   const failed = settled.find((result) => result.status === 'rejected');
   if (failed?.status === 'rejected') throw failed.reason;
   return results;
+}
+
+// Compiler configuration is read from the same admitted, fingerprinted inventory
+// as the source. Keep the nearest config as a boundary even when it has no paths.
+async function readCompilerAliasConfigs(request: GraphProviderCollectionRequest) {
+  const inputs = request.inputs.filter(({ locator }) =>
+    /(?:^|\/)(?:ts|js)config\.json$/u.test(locator)
+  );
+  const configurations = new Map<string, GraphProviderInput>();
+  for (const input of inputs) {
+    const directory = input.locator.slice(0, input.locator.lastIndexOf('/') + 1);
+    if (
+      input.locator.endsWith('/tsconfig.json') ||
+      input.locator === 'tsconfig.json' ||
+      !configurations.has(directory)
+    )
+      configurations.set(directory, input);
+  }
+  const configs: Array<readonly [string, unknown]> = [];
+  let hasMappings = false;
+  let remainingBytes = 1024 * 1024;
+  if (configurations.size > 1024) return { configs, hasMappings };
+  for (const input of configurations.values()) {
+    if (request.signal?.aborted) throw new Error('cancelled');
+    let config: unknown = null;
+    if (input.byteLength <= Math.min(512 * 1024, remainingBytes)) {
+      remainingBytes -= input.byteLength;
+      try {
+        const bytes = await request.readInput(input, {
+          maxBytes: 512 * 1024,
+          signal: request.signal,
+        });
+        const errors: ParseError[] = [];
+        const parsed: unknown = parse(
+          new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+          errors,
+          { allowTrailingComma: true }
+        );
+        if (errors.length === 0 && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const { compilerOptions, extends: extend } = parsed as {
+            compilerOptions?: { baseUrl?: unknown; paths?: unknown };
+            extends?: unknown;
+          };
+          const paths = compilerOptions?.paths;
+          if (paths && typeof paths === 'object' && !Array.isArray(paths))
+            hasMappings ||= Object.keys(paths).length > 0;
+          config = {
+            ...(extend === undefined ? {} : { extends: true }),
+            compilerOptions: { baseUrl: compilerOptions?.baseUrl, paths: compilerOptions?.paths },
+          };
+        }
+      } catch (error) {
+        if (request.signal?.aborted) throw error;
+      }
+    }
+    configs.push([input.locator, config]);
+  }
+  return { configs, hasMappings };
 }
 
 export async function* collectSourceDeclarationsViaPipeline(args: {
@@ -200,8 +259,16 @@ export async function* collectSourceDeclarationsViaPipeline(args: {
 
     // put/bind/finalize/project are native encode work, not host prepare I/O.
     args.request.pullTelemetry?.setPhase('native-source-edge-encode');
+    const { configs, hasMappings } = prepared.some(({ language }) => language === 'node')
+      ? await readCompilerAliasConfigs(args.request)
+      : { configs: [], hasMappings: false };
     for (const entry of uniqueByDigest.values()) {
-      session.put(entry.digest, entry.language, entry.source);
+      session.put(
+        entry.digest,
+        entry.language,
+        entry.source,
+        hasMappings && entry.language === 'node'
+      );
       telemetry.nativeExecution += 1;
     }
 
@@ -219,7 +286,7 @@ export async function* collectSourceDeclarationsViaPipeline(args: {
       });
     }
 
-    if (prepared.length > 0) session.finalize();
+    if (prepared.length > 0) session.finalize(configs);
     for (const batch of readFailures) yield batch;
 
     for (const entry of prepared) {

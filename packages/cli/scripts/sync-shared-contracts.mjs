@@ -72,6 +72,9 @@ const GENERATED_FILES = [
   'studio-card-repair-capabilities.v1.json',
   'workspace-repair-capabilities.v1.json',
   'agent-framework-capabilities.v1.json',
+  'workspace-intelligence/agent-capability-catalog.v1.json',
+  'workspace-intelligence/agent-capability-packet.v1.json',
+  'workspace-intelligence/agent-action-receipt.v1.json',
   'workspace-intelligence/agent-framework-adapter-manifest.v1.json',
   'workspace-intelligence/agent-framework-conformance-report.v2.json',
   'workspace-intelligence/agent-framework-change-plan.v1.json',
@@ -103,6 +106,9 @@ const VSCODE_SRC_CONTRACT_FILES = [
   'workspace-intelligence/workspace-repair-transaction.v1.json',
   'workspace-intelligence/project-agent-entry.v1.json',
   'workspace-intelligence/agent-bootstrap-receipt.v1.json',
+  'workspace-intelligence/agent-capability-catalog.v1.json',
+  'workspace-intelligence/agent-capability-packet.v1.json',
+  'workspace-intelligence/agent-action-receipt.v1.json',
 ];
 const LEGACY_CONTRACT_PORTAL_PATTERN = /https:\/\/(?:www\.)?(?:getrapidkit\.com|rapidkit\.dev)\//i;
 const WORKSPAI_CONTRACT_TITLE_PATTERN = /^Workspai\b/;

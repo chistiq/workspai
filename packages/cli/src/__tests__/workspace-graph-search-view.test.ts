@@ -56,7 +56,7 @@ describe('revision-bound graph search consumer view', () => {
       );
       await fsExtra.outputFile(
         path.join(root, name, 'tests/slug.test.ts'),
-        'createArticleSlug("test");\n'
+        '// hiddenCommentIdentifier()\ncreateArticleSlug("hiddenLiteralIdentifier()");\n'
       );
     }
     const model = await buildWorkspaceModel({ workspacePath: root });
@@ -196,6 +196,15 @@ describe('revision-bound graph search consumer view', () => {
     expect(view.matches.length).toBeGreaterThan(0);
     expect(view.scope).toEqual({ workspace: 'lab', project: 'api', kind: null });
     expect(view.matches.some((match) => match.role === 'test')).toBe(true);
+    expect(
+      baseline.entities.find((entity) => entity.attributes.artifact === 'api/tests/slug.test.ts')
+        ?.attributes
+    ).toMatchObject({
+      role: 'test',
+      language: 'typescript',
+      referenceSemantics: 'lexical-only',
+      referencedIdentifiers: ['createArticleSlug'],
+    });
     expect(view.matches.some((match) => match.packageManifests.includes('api/package.json'))).toBe(
       true
     );
@@ -213,8 +222,8 @@ describe('revision-bound graph search consumer view', () => {
       expect(detail.proofs.some((item) => item.id === match.proofId)).toBe(true);
     }
     expect(view.omitted.entityDetails).toBe('deferred');
-    expect(view.expand.argv).toContain('--expected-graph-hash');
-    expect(view.expand.expectedGraphHash).toBe(view.source.graphHash);
+    expect(view.expand?.argv).toContain('--expected-graph-hash');
+    expect(view.expand?.expectedGraphHash).toBe(view.source.graphHash);
     expect(graphSearchViewBytes(view)).toBeLessThan(
       Buffer.byteLength(JSON.stringify(baseline, null, 2) + '\n')
     );
@@ -253,11 +262,18 @@ describe('revision-bound graph search consumer view', () => {
     expect(finding).toBeDefined();
     expect(finding.entityIds).toEqual([foreignProject.id]);
     const view = complete();
-    expect(view.diagnostics).not.toContainEqual(finding);
+    const foreignFindings = graph.diagnostics.filter(
+      (diagnostic) =>
+        diagnostic.entityIds?.length === 1 &&
+        diagnostic.entityIds[0] === foreignProject.id &&
+        !diagnostic.relationIds?.length
+    );
+    expect(foreignFindings).toContainEqual(finding);
+    for (const foreign of foreignFindings) expect(view.diagnostics).not.toContainEqual(foreign);
     expect(view.diagnosticSelection).toMatchObject({
       mode: 'project-and-unscoped',
       aggregateScope: 'workspace',
-      omittedForeign: 1,
+      omittedForeign: foreignFindings.length,
     });
     const full = buildWorkspaceGraphSearchView(graph, { query: 'createArticleSlug' });
     if (full.status !== 'results') throw new Error('Expected workspace view');
@@ -544,6 +560,7 @@ describe('revision-bound graph search consumer view', () => {
       legacy.entities.map((item: { id: string }) => item.id)
     );
     const match = view.matches.find((item) => item.proofId)!;
+    if (!view.expand) throw new Error('Expected canonical evidence expansion');
     const args = view.expand.argv.map((argument) => (argument === '<id>' ? match.id : argument));
     const expanded = await execa(process.execPath, [cli, ...args], { cwd: root });
     const detail = JSON.parse(expanded.stdout);

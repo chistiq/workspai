@@ -223,16 +223,16 @@ describe('workspace mcp serve (4.19)', () => {
       path.join(workspacePath, 'api', 'index.ts'),
       'export function after() {}\n'
     );
-    for (const tool of [
-      'getWorkspaceKnowledgeGraph',
-      'queryWorkspaceEntities',
-      'searchWorkspaceGraph',
-      'getWorkspaceGraphEvidence',
-      'findWorkspaceGraphPath',
-    ]) {
-      await expect(
-        invokeMcpToolForTest(workspacePath, tool, { query: 'api', from: 'a', to: 'b' })
-      ).rejects.toThrow(/requires refresh.*live-input-mismatch/i);
+    for (const [tool, input] of [
+      ['getWorkspaceKnowledgeGraph', {}],
+      ['queryWorkspaceEntities', { kind: 'project' }],
+      ['searchWorkspaceGraph', { query: 'api' }],
+      ['getWorkspaceGraphEvidence', { query: 'api' }],
+      ['findWorkspaceGraphPath', { from: 'api', to: '@example/api' }],
+    ] as const) {
+      await expect(invokeMcpToolForTest(workspacePath, tool, input)).rejects.toThrow(
+        /requires refresh.*live-input-mismatch/i
+      );
     }
     expect(await fsExtra.readFile(graphPath, 'utf8')).toBe(persisted);
   });
@@ -336,7 +336,10 @@ describe('workspace mcp blockers aggregation', () => {
         relativePath: '.workspai/missing.json',
       })
     ).resolves.toBeNull();
-    for (const unsafe of ['', '../secret.json', '/tmp/secret.json', '.workspai/../secret.json']) {
+    await expect(
+      invokeMcpToolForTest(workspacePath, 'getArtifact', { relativePath: '' })
+    ).rejects.toThrow(/relativePath/);
+    for (const unsafe of ['../secret.json', '/tmp/secret.json', '.workspai/../secret.json']) {
       await expect(
         invokeMcpToolForTest(workspacePath, 'getArtifact', { relativePath: unsafe })
       ).rejects.toThrow(/Unsafe artifact path/);

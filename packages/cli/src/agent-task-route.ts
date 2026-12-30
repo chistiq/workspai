@@ -1,21 +1,44 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import path from 'node:path';
+import { projectDeclarationLine } from './graph-package-workspace-algorithms.js';
+import {
+  AGENT_TASK_ROUTE_CAPABILITIES,
+  AGENT_TASK_ROUTE_SCHEMA_VERSION,
+  type AgentTaskRouteStatus,
+} from './contracts/agent-capability-identifiers.js';
+export { AGENT_TASK_ROUTE_SCHEMA_VERSION } from './contracts/agent-capability-identifiers.js';
 import type { AgentTaskContext, AgentTaskContextSelectionRequired } from './agent-task-context.js';
+import type { WorkspaceProjectCandidate } from './agent-project-selection.js';
+import { inspectAgentExecutionPreflight } from './agent-execution-preflight.js';
 import { assertJsonSchemaContract } from './utils/json-schema-contract.js';
 import { scopedProjectPath } from './utils/scoped-project-path.js';
-import { projectRouteRelationHint } from './workspace-knowledge-graph-query.js';
+import {
+  projectRouteRelationHint,
+  type ProjectRouteRelationAnchor,
+} from './graph-package-query-adapter.js';
 import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
+import {
+  isAgentTaskGraphRefreshEligible,
+  type WorkspaceKnowledgeGraphSnapshotResult,
+} from './workspace-knowledge-graph-snapshot.js';
+import type { WorkspaceGraphInputFinding } from './workspace-knowledge-graph.js';
+import {
+  selectProjectLifecycleUnit,
+  type ProjectTaskValidation,
+} from './project-task-validation.js';
+import type { LifecycleFinding, ProjectLifecycleUnit } from './project-lifecycle-context.js';
+import type { ProjectCheckRequest } from './project-check-declarations.js';
 
-export const AGENT_TASK_ROUTE_SCHEMA_VERSION = 'workspai.agent-task-route.v1' as const;
 export const AGENT_TASK_ROUTE_CONTRACT =
   'contracts/workspace-intelligence/agent-task-route.v1.json';
 export const DEFAULT_AGENT_TASK_ROUTE_MAX_BYTES = 8192;
 const MAX_ACTIONS = 3;
 const MAX_FILES = 3;
 
-type Evidence = Pick<AgentTaskContext, 'scope' | 'selection' | 'grounding' | 'graph' | 'lifecycle'>;
-type LifecycleUnit = Extract<Evidence['lifecycle'], { units: unknown }>['units'][number];
+type Evidence = Pick<AgentTaskContext, 'scope' | 'selection' | 'grounding' | 'graph'>;
+type Lifecycle = AgentTaskContext['lifecycle'];
+type Stack = Pick<ProjectLifecycleUnit, 'runtime' | 'ecosystem' | 'packageManager' | 'framework'>;
+type SnapshotMiss = Extract<WorkspaceKnowledgeGraphSnapshotResult, { status: 'miss' }>;
 type Locator = {
   path: string;
   line?: number;
@@ -27,30 +50,22 @@ type Recovery = Pick<
   'kind' | 'requiredOption' | 'message'
 >;
 
-const capability = {
-  inspect: { id: 'source.inspect', scope: 'project', effect: 'read' },
-  search: { id: 'source.search', scope: 'project', effect: 'read' },
-  access: { id: 'graph.access', scope: 'project', effect: 'read' },
-  test: { id: 'lifecycle.test', scope: 'project', effect: 'execute-project-check' },
-  select: { id: 'lifecycle.select', scope: 'project', effect: 'read' },
-  review: { id: 'lifecycle.review', scope: 'project', effect: 'read' },
-} as const;
-
 type Action =
-  | (typeof capability.inspect & { files: Locator[] })
-  | (typeof capability.search & { cwd: '.' })
-  | (typeof capability.access & {
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.inspect & { files: Locator[] })
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.search & { cwd: '.' })
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.access & {
       when: 'graph-needed';
       approval: 'host-read' | 'canonical-workspace-selection';
       retry: 'same-command' | 'approved-workspace';
       options?: ['--workspace-default', '--workspace'] | ['--workspace'];
     })
-  | (typeof capability.test & {
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.test & {
       when: 'after-source-change';
       cwd: string;
       manifest: string;
       command: string;
       argvSequence?: { executable: string; args: string[] }[];
+      workspacePython?: NonNullable<ProjectLifecycleUnit['stages'][number]['workspacePython']>;
       preflight: 'executable-and-inputs' | 'executable';
       confidence: 'high' | 'medium';
       provenance: 'manifest-derived';
@@ -60,38 +75,76 @@ type Action =
       runner: 'inspect-once';
       focus?: string;
       workspaceOwner?: { root: string; manifest: string };
+      validation?: ProjectTaskValidation;
+      stack?: Stack;
     })
-  | (typeof capability.select & {
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.select & {
       when: 'source-path-known';
       cwd: '.';
       executable: 'workspai';
       args: string[];
     })
-  | (typeof capability.review & {
+  | (typeof AGENT_TASK_ROUTE_CAPABILITIES.review & {
       when: 'after-source-change';
-      reason: 'no-suggested-test';
+      reason: 'no-suggested-test' | 'requested-checks';
       manifest?: string;
+      validation?: ProjectTaskValidation;
+      finding?: LifecycleFinding;
+      stack?: Stack;
     });
 
 type RouteBudget = { maxBytes: number; usedBytes: number; accounting: 'utf8-json-with-newline' };
 type Route = {
   schemaVersion: typeof AGENT_TASK_ROUTE_SCHEMA_VERSION;
-  status: 'ready' | 'partial';
+  status: Extract<AgentTaskRouteStatus, 'ready' | 'partial'>;
   scope: Evidence['scope'];
   selection: Evidence['selection'];
   cwdBase: 'canonical-project-root';
-  execution: { projectRoot: { anchor: 'request-project-root'; relativePath: string } };
+  execution: {
+    projectRoot: { anchor: 'request-project-root'; relativePath: string };
+    preflight?: ReturnType<typeof inspectAgentExecutionPreflight>;
+  };
   host: { availability: 'not-observed'; permission: 'not-observed'; execution: 'not-observed' };
   grounding: {
     status: Evidence['grounding']['status'];
     sourceMutation: 'governed-cli-transaction-only' | 'risk-and-project-policy-based' | 'unknown';
     findings: string[];
+    activeGoal?: { appliesToProject: boolean; status: 'ready' | 'stale' | 'invalid' };
     goalEvidence?: string[];
   };
   graph: {
     status: 'candidates' | 'no-matches' | 'unavailable' | 'insufficient-budget';
+    coverage?: 'project-source-only';
     reason?: string;
     evidence?: { executable: 'workspai'; args: string[]; cwd: '.' };
+    recovery?: {
+      code: SnapshotMiss['reason'];
+      fallback: 'inspect-live-source';
+      inputs?: {
+        findings: {
+          scope: 'workspace' | 'selected-project' | 'other-project';
+          reason: WorkspaceGraphInputFinding['reason'];
+        }[];
+        omittedFindings: number;
+      };
+      retry?: {
+        scope: 'project';
+        when: 'graph-required';
+        authorization: 'required';
+        effect: 'write-workspace-metadata';
+        strategy: 'repeat-original-invocation';
+        appendArgs: ['--refresh-if-stale'];
+      };
+      refresh?: {
+        scope: 'workspace';
+        when: 'graph-required';
+        authorization: 'required';
+        effect: 'write-workspace-metadata';
+        executable: 'workspai';
+        args: string[];
+        cwdBase: 'canonical-workspace-root';
+      };
+    };
   };
   actions: Action[];
   budget: RouteBudget;
@@ -100,9 +153,10 @@ type Route = {
 
 type Refusal = {
   schemaVersion: typeof AGENT_TASK_ROUTE_SCHEMA_VERSION;
-  status: 'project-selection-required' | 'insufficient-budget';
+  status: Extract<AgentTaskRouteStatus, 'project-selection-required' | 'insufficient-budget'>;
   reason: string;
   recovery: Recovery[];
+  candidates?: WorkspaceProjectCandidate[];
   budget: RouteBudget & { requiredBytes?: number };
 };
 
@@ -122,6 +176,9 @@ export function buildRouteRefusal(input: {
   recovery: Recovery[];
   maxBytes: number;
   requiredBytes?: number;
+  candidates?: readonly WorkspaceProjectCandidate[];
+  /** Space left inside a smaller enclosing response for optional selection hints. */
+  availableBytes?: number;
 }): Refusal {
   const refusal: Refusal = {
     schemaVersion: AGENT_TASK_ROUTE_SCHEMA_VERSION,
@@ -132,6 +189,7 @@ export function buildRouteRefusal(input: {
       ...(requiredOption ? { requiredOption } : {}),
       message,
     })),
+    ...(input.candidates?.length ? { candidates: [...input.candidates] } : {}),
     budget: {
       maxBytes: input.maxBytes,
       usedBytes: 0,
@@ -140,6 +198,12 @@ export function buildRouteRefusal(input: {
     },
   };
   settleBudget(refusal);
+  const available = Math.min(input.maxBytes, input.availableBytes ?? input.maxBytes);
+  while (refusal.budget.usedBytes > available && refusal.candidates?.length) {
+    refusal.candidates.pop();
+    if (!refusal.candidates.length) delete refusal.candidates;
+    settleBudget(refusal);
+  }
   assertJsonSchemaContract(refusal, AGENT_TASK_ROUTE_CONTRACT, 'Agent task route refusal');
   return refusal;
 }
@@ -172,10 +236,13 @@ function discovery(
   }
 ) {
   const files = new Map<string, Locator>();
-  const seeds: Array<{ id: string; artifact: string }> = [];
-  if (input.selectedPath && projectFile(input.root, input.selectedPath)) {
-    files.set(input.selectedPath, { path: input.selectedPath });
-  }
+  const seeds: ProjectRouteRelationAnchor[] = [];
+  const directPaths: string[] = [];
+  const selectedFile =
+    input.selectedPath && projectFile(input.root, input.selectedPath)
+      ? input.selectedPath
+      : undefined;
+  if (selectedFile) files.set(selectedFile, { path: selectedFile });
   const { graph } = input;
   if (
     graph.status === 'results' &&
@@ -197,49 +264,70 @@ function discovery(
       const proof = proofs.get(match.proofId);
       if (!proof || proof.freshness !== 'fresh' || !proof.artifact.startsWith(prefix)) continue;
       const relative = proof.artifact.slice(prefix.length);
+      if (
+        selectedFile &&
+        graph.validation.scope === 'project-source-only' &&
+        relative !== selectedFile
+      )
+        continue;
       if (files.get(relative)?.evidenceId || !projectFile(input.root, relative)) continue;
-      if (match.reason.basis === 'lexical') seeds.push({ id: match.id, artifact: proof.artifact });
+      if (match.reason.basis === 'lexical') {
+        seeds.push({ id: match.id, artifact: proof.artifact, terms: match.reason.terms });
+        directPaths.push(relative);
+      }
+      const line =
+        proof.line ??
+        (match.kind === 'symbol' &&
+        proof.provider === match.project + ':workspai.graph.package' &&
+        proof.contentHash
+          ? projectDeclarationLine(input.root, relative, match.label, proof.contentHash)
+          : undefined);
       files.set(relative, {
         path: relative,
-        ...(proof.line && proof.line > 0 ? { line: proof.line } : {}),
+        ...(line && line > 0 ? { line } : {}),
         evidenceId: match.id,
       });
     }
     if (input.validatedGraph) {
-      const hint = projectRouteRelationHint(input.validatedGraph, input.scope.project, seeds);
+      const hint = projectRouteRelationHint(input.validatedGraph, input.scope.project, seeds, {
+        allowImportHint: files.size < MAX_FILES,
+      });
       if (hint?.proof.artifact.startsWith(prefix)) {
         const relative = hint.proof.artifact.slice(prefix.length);
         if (!files.has(relative) && projectFile(input.root, relative)) {
           const ranked = [...files.values()];
-          ranked.splice(1, 0, {
+          ranked.splice(hint.kind === 'imports' ? ranked.length : 1, 0, {
             path: relative,
             ...(hint.proof.line ? { line: hint.proof.line } : {}),
             evidenceId: hint.entityId,
             relation: { id: hint.relationId, kind: hint.kind },
           });
-          return { ...capability.inspect, files: ranked.slice(0, MAX_FILES) };
+          return {
+            action: { ...AGENT_TASK_ROUTE_CAPABILITIES.inspect, files: ranked.slice(0, MAX_FILES) },
+            directPaths,
+          };
         }
       }
     }
   }
   const action: Action = files.size
-    ? { ...capability.inspect, files: [...files.values()] }
-    : { ...capability.search, cwd: '.' };
-  return action;
+    ? { ...AGENT_TASK_ROUTE_CAPABILITIES.inspect, files: [...files.values()] }
+    : { ...AGENT_TASK_ROUTE_CAPABILITIES.search, cwd: '.' };
+  return { action, directPaths };
 }
 
 function graphAccess(graph: Evidence['graph']): Action | undefined {
   if (graph.status !== 'unavailable' || !graph.userAction) return undefined;
   if (graph.userAction.kind === 'request-filesystem-read') {
     return {
-      ...capability.access,
+      ...AGENT_TASK_ROUTE_CAPABILITIES.access,
       when: 'graph-needed',
       approval: 'host-read',
       retry: 'same-command',
     };
   }
   return {
-    ...capability.access,
+    ...AGENT_TASK_ROUTE_CAPABILITIES.access,
     when: 'graph-needed',
     approval: 'canonical-workspace-selection',
     retry: 'approved-workspace',
@@ -250,92 +338,12 @@ function graphAccess(graph: Evidence['graph']): Action | undefined {
   };
 }
 
-const sourceRuntimes: ReadonlyArray<{
-  extensions: RegExp;
-  runtimes: LifecycleUnit['runtime'][];
-}> = [
-  { extensions: /^\.(?:[cm]?[jt]s|[jt]sx|vue|svelte)$/u, runtimes: ['node', 'bun', 'deno'] },
-  { extensions: /^\.pyi?$/u, runtimes: ['python'] },
-  { extensions: /^\.go$/u, runtimes: ['go'] },
-  { extensions: /^\.rs$/u, runtimes: ['rust'] },
-  { extensions: /^\.java$/u, runtimes: ['java'] },
-  { extensions: /^\.kts?$/u, runtimes: ['kotlin', 'java'] },
-  { extensions: /^\.scala$/u, runtimes: ['scala', 'java'] },
-  { extensions: /^\.clj[cs]?$/u, runtimes: ['clojure'] },
-  { extensions: /^\.(?:cs|fs|vb)$/u, runtimes: ['dotnet'] },
-  { extensions: /^\.php$/u, runtimes: ['php'] },
-  { extensions: /^\.rb$/u, runtimes: ['ruby'] },
-  { extensions: /^\.exs?$/u, runtimes: ['elixir'] },
-  { extensions: /^\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx)$/u, runtimes: ['c', 'cpp'] },
-];
-
-function selectLifecycleUnit(units: LifecycleUnit[], selectedPath?: string) {
-  const manifest = units.filter((unit) => unit.manifest === selectedPath);
-  if (manifest.length === 1) return { unit: manifest[0], selectedBy: 'exact-manifest' as const };
-  const extension = path.posix.extname(selectedPath ?? '').toLowerCase();
-  const family = sourceRuntimes.find(({ extensions }) => extensions.test(extension));
-  if (family) {
-    const compatible = units.filter((unit) => family.runtimes.includes(unit.runtime));
-    if (compatible.length === 1)
-      return { unit: compatible[0], selectedBy: 'source-runtime' as const };
-    return undefined;
-  }
-  return units.length === 1 ? { unit: units[0], selectedBy: 'single-unit' as const } : undefined;
-}
-
-function verification(input: Evidence & { root: string; selectedPath?: string }): Action {
-  const { lifecycle } = input;
-  const selected =
-    lifecycle.status === 'ready'
-      ? selectLifecycleUnit(lifecycle.units, input.selectedPath)
-      : undefined;
-  const unit = selected?.unit;
-  const stage = unit?.stages.find((candidate) => candidate.stage === 'test');
-  const owner = unit?.workspaceOwner;
-  if (
-    selected &&
-    unit &&
-    stage &&
-    scopedProjectPath(input.root, stage.cwd) &&
-    (!stage.ownerManifest || projectFile(input.root, stage.ownerManifest)) &&
-    projectFile(input.root, unit.manifest) &&
-    (!owner || projectFile(input.root, owner.manifest))
-  ) {
-    const { command, argvSequence, cwd, preflight, confidence } = stage;
-    return {
-      ...capability.test,
-      when: 'after-source-change',
-      cwd,
-      manifest: stage.ownerManifest ?? unit.manifest,
-      ...(stage.ownerManifest && stage.ownerManifest !== unit.manifest
-        ? { sourceManifest: unit.manifest }
-        : {}),
-      ...(stage.setup ? { setup: stage.setup } : {}),
-      ...(stage.focus ? { focus: stage.focus } : {}),
-      runner: 'inspect-once',
-      command,
-      ...(argvSequence ? { argvSequence } : {}),
-      preflight,
-      confidence,
-      provenance: unit.provenance,
-      selectedBy: selected.selectedBy,
-      ...(owner ? { workspaceOwner: { root: owner.root, manifest: owner.manifest } } : {}),
-    };
-  }
-  if (
-    input.selectedPath ||
-    lifecycle.status === 'no-lifecycle-units' ||
-    (lifecycle.status === 'ready' && lifecycle.units.length === 1)
-  ) {
-    return {
-      ...capability.review,
-      when: 'after-source-change',
-      reason: 'no-suggested-test',
-      ...(unit && projectFile(input.root, unit.manifest) ? { manifest: unit.manifest } : {}),
-    };
-  }
+function selectLifecycle(
+  requestedChecks: readonly ProjectCheckRequest[] = [],
+  browserRequested?: boolean
+): Action {
   return {
-    ...capability.select,
+    ...AGENT_TASK_ROUTE_CAPABILITIES.select,
     when: 'source-path-known',
     cwd: '.',
     executable: 'workspai',
@@ -349,7 +357,218 @@ function verification(input: Evidence & { root: string; selectedPath?: string })
       '<verified-source-path>',
       '--strict',
       '--json',
+      ...(browserRequested === undefined
+        ? []
+        : ['--observe', browserRequested ? 'browser' : 'off']),
+      ...requestedChecks.flatMap(({ runner, name }) => [
+        '--check',
+        runner ? `${runner}/${name}` : name,
+      ]),
     ],
+  };
+}
+
+/**
+ * Use a Graph candidate for lifecycle planning only when the direct source
+ * candidates agree on the owning unit. Each plan inspects that path's
+ * ancestors, including package boundaries beyond the general scan depth.
+ */
+function resolveLifecycle(
+  readLifecycle: (path?: string) => Lifecycle,
+  selectedPath: string | undefined,
+  directPaths: string[]
+): Lifecycle | undefined {
+  if (selectedPath || directPaths.length === 0) return readLifecycle(selectedPath);
+  let first: { owner: string; lifecycle: Lifecycle } | undefined;
+  for (const candidate of directPaths) {
+    const lifecycle = readLifecycle(candidate);
+    if (lifecycle.status !== 'ready') return undefined;
+    const selected = selectProjectLifecycleUnit(
+      lifecycle.units,
+      lifecycle.selection.path ?? undefined
+    );
+    const manifests = new Set(lifecycle.validation?.checks.map(({ manifest }) => manifest));
+    const owner = selected
+      ? JSON.stringify([
+          selected.unit.id,
+          selected.unit.manifest,
+          selected.unit.workspaceOwner?.manifest,
+        ])
+      : manifests.size === 1 && lifecycle.units.length === 0
+        ? [...manifests][0]
+        : undefined;
+    if (!owner || (first && owner !== first.owner)) return undefined;
+    first ??= { owner, lifecycle };
+  }
+  return first?.lifecycle;
+}
+
+function literalCheckArgv(
+  command: string
+): Array<{ executable: string; args: string[] }> | undefined {
+  // Keep the command as a preview when it uses quoting or shell syntax.
+  if (!/^[A-Za-z0-9_./-]+(?: [A-Za-z0-9_./:,-]+)*$/u.test(command)) return undefined;
+  const [executable, ...args] = command.split(' ');
+  return [{ executable, args }];
+}
+
+function verification(input: {
+  root: string;
+  lifecycle: Lifecycle;
+  requestedChecks?: readonly ProjectCheckRequest[];
+  browserRequested?: boolean;
+}): Action {
+  const { lifecycle } = input;
+  const validation = 'validation' in lifecycle ? lifecycle.validation : undefined;
+  const requiresPath = 'units' in lifecycle && lifecycle.selection.requiresPath;
+  const selected =
+    lifecycle.status === 'ready' && !requiresPath
+      ? selectProjectLifecycleUnit(lifecycle.units, lifecycle.selection.path ?? undefined)
+      : undefined;
+  const unit = selected?.unit;
+  const stage = unit?.stages.find((candidate) => candidate.stage === 'test');
+  const owner = unit?.workspaceOwner;
+  const stack: Stack | undefined = unit
+    ? {
+        runtime: unit.runtime,
+        ecosystem: unit.ecosystem,
+        ...(unit.packageManager ? { packageManager: unit.packageManager } : {}),
+        ...(unit.framework ? { framework: unit.framework } : {}),
+      }
+    : undefined;
+  if (validation?.requestedChecks?.some(({ status }) => status === 'path-required')) {
+    return selectLifecycle(input.requestedChecks, input.browserRequested);
+  }
+  if (validation?.requestedChecks) {
+    return {
+      ...AGENT_TASK_ROUTE_CAPABILITIES.review,
+      when: 'after-source-change',
+      reason: 'requested-checks',
+      ...(unit && projectFile(input.root, unit.manifest) ? { manifest: unit.manifest } : {}),
+      ...(lifecycle.finding ? { finding: lifecycle.finding } : {}),
+      ...(stack ? { stack } : {}),
+      validation,
+    };
+  }
+  if (
+    selected &&
+    unit &&
+    stage &&
+    scopedProjectPath(input.root, stage.cwd) &&
+    (!stage.ownerManifest || projectFile(input.root, stage.ownerManifest)) &&
+    projectFile(input.root, unit.manifest) &&
+    (!owner || projectFile(input.root, owner.manifest))
+  ) {
+    const { command, cwd, preflight, confidence } = stage;
+    const argvSequence = stage.argvSequence ?? literalCheckArgv(command);
+    return {
+      ...AGENT_TASK_ROUTE_CAPABILITIES.test,
+      when: 'after-source-change',
+      cwd,
+      manifest: stage.ownerManifest ?? unit.manifest,
+      ...(stage.ownerManifest && stage.ownerManifest !== unit.manifest
+        ? { sourceManifest: unit.manifest }
+        : {}),
+      ...(stage.setup ? { setup: stage.setup } : {}),
+      ...(stage.focus ? { focus: stage.focus } : {}),
+      runner: 'inspect-once',
+      command,
+      ...(argvSequence ? { argvSequence } : {}),
+      ...(stage.workspacePython ? { workspacePython: stage.workspacePython } : {}),
+      preflight,
+      confidence,
+      provenance: unit.provenance,
+      selectedBy: selected.selectedBy,
+      ...(owner ? { workspaceOwner: { root: owner.root, manifest: owner.manifest } } : {}),
+      ...(stack ? { stack } : {}),
+      ...(validation ? { validation } : {}),
+    };
+  }
+  if (
+    !requiresPath &&
+    (lifecycle.selection.path ||
+      validation ||
+      lifecycle.status === 'no-lifecycle-units' ||
+      (lifecycle.status === 'ready' && lifecycle.units.length === 1))
+  ) {
+    return {
+      ...AGENT_TASK_ROUTE_CAPABILITIES.review,
+      when: 'after-source-change',
+      reason: 'no-suggested-test',
+      ...(lifecycle.finding ? { finding: lifecycle.finding } : {}),
+      ...(stack ? { stack } : {}),
+      ...(unit && projectFile(input.root, unit.manifest) ? { manifest: unit.manifest } : {}),
+      ...(validation ? { validation } : {}),
+    };
+  }
+  return selectLifecycle(input.requestedChecks, input.browserRequested);
+}
+
+function describeGraphRecovery(
+  miss: SnapshotMiss,
+  project: string,
+  canRetryScopedGraphRefresh: boolean
+): NonNullable<Route['graph']['recovery']> {
+  const input = miss.inputValidation;
+  const maxFindings = 3;
+  const priority = (finding: WorkspaceGraphInputFinding) =>
+    finding.scope.kind === 'workspace' ? 1 : finding.scope.id === project ? 0 : 2;
+  const findings = [...(input?.findings ?? [])].sort(
+    (left, right) => priority(left) - priority(right)
+  );
+  return {
+    code: miss.reason,
+    fallback: 'inspect-live-source',
+    ...(input
+      ? {
+          inputs: {
+            findings: findings.slice(0, maxFindings).map(({ scope, reason }) => ({
+              scope:
+                scope.kind === 'workspace'
+                  ? 'workspace'
+                  : scope.id === project
+                    ? 'selected-project'
+                    : 'other-project',
+              reason,
+            })),
+            omittedFindings:
+              input.omittedFindings + Math.max(0, input.findings.length - maxFindings),
+          },
+        }
+      : {}),
+    ...(canRetryScopedGraphRefresh
+      ? {
+          retry: {
+            scope: 'project',
+            when: 'graph-required',
+            authorization: 'required',
+            effect: 'write-workspace-metadata',
+            strategy: 'repeat-original-invocation',
+            appendArgs: ['--refresh-if-stale'],
+          },
+        }
+      : {}),
+    ...(miss.reason === 'live-input-mismatch' && !isAgentTaskGraphRefreshEligible(miss, project)
+      ? {
+          refresh: {
+            scope: 'workspace',
+            when: 'graph-required',
+            authorization: 'required',
+            effect: 'write-workspace-metadata',
+            executable: 'workspai',
+            args: [
+              'workspace',
+              'intelligence',
+              'run',
+              '--for-agent',
+              'generic',
+              '--strict',
+              '--json',
+            ],
+            cwdBase: 'canonical-workspace-root',
+          },
+        }
+      : {}),
   };
 }
 
@@ -361,30 +580,61 @@ export function buildAgentTaskRoute(
     artifactPrefix?: string;
     rootRelativeToRequest: string;
     validatedGraph?: WorkspaceKnowledgeGraph;
+    snapshotMiss?: SnapshotMiss;
+    canRetryScopedGraphRefresh: boolean;
     workspaceChoice?: 'explicit' | 'managed-default';
-    status: Route['status'];
+    readLifecycle: (path?: string) => Lifecycle;
+    requestedChecks?: readonly ProjectCheckRequest[];
+    browserRequested?: boolean;
     maxBytes: number;
   }
 ): AgentTaskRouteResult {
   const { graph, grounding, scope, selection, maxBytes } = input;
-  const first = discovery(input);
+  const { action: first, directPaths } = discovery(input);
+  const lifecycle = resolveLifecycle(input.readLifecycle, input.selectedPath, directPaths);
+  const check = lifecycle
+    ? verification({
+        root: input.root,
+        lifecycle,
+        requestedChecks: input.requestedChecks,
+        browserRequested: input.browserRequested,
+      })
+    : selectLifecycle(input.requestedChecks, input.browserRequested);
+  const validation = 'validation' in check ? check.validation : undefined;
+  const preview =
+    validation?.behavior?.when === 'requested' ? validation.behavior.preview : undefined;
+  const preflight = inspectAgentExecutionPreflight(input.root, [
+    ...(check.id === 'lifecycle.test' ? [check] : []),
+    ...(validation?.checks ?? []),
+    ...(preview ? [preview] : []),
+  ]);
   const access = graphAccess(graph);
-  const actions = [first, verification(input), ...(access ? [access] : [])].slice(0, MAX_ACTIONS);
+  const actions = [first, check, ...(access ? [access] : [])].slice(0, MAX_ACTIONS);
   const hasGrounding = 'checks' in grounding;
-  const applicableGoal =
-    hasGrounding && grounding.activeGoal.present && grounding.activeGoal.appliesToProject
-      ? [grounding.activeGoal.goalPack, grounding.activeGoal.agentHandoff].filter(
-          (value): value is string => Boolean(value)
-        )
-      : [];
+  const activeGoal =
+    hasGrounding && grounding.activeGoal.present ? grounding.activeGoal : undefined;
+  const applicableGoal = activeGoal?.appliesToProject
+    ? [activeGoal.goalPack, activeGoal.agentHandoff].filter((value): value is string =>
+        Boolean(value)
+      )
+    : [];
   const route: Route = {
     schemaVersion: AGENT_TASK_ROUTE_SCHEMA_VERSION,
-    status: input.status,
+    status:
+      scope.binding === 'canonical-project-member' &&
+      grounding.status === 'ready' &&
+      graph.status === 'results' &&
+      (lifecycle?.status === 'ready' || lifecycle?.status === 'no-lifecycle-units') &&
+      !lifecycle.finding &&
+      !lifecycle.validation?.requestedChecks?.some(({ status }) => status !== 'found')
+        ? 'ready'
+        : 'partial',
     scope,
     selection,
     cwdBase: 'canonical-project-root',
     execution: {
       projectRoot: { anchor: 'request-project-root', relativePath: input.rootRelativeToRequest },
+      ...(preflight ? { preflight } : {}),
     },
     host: { availability: 'not-observed', permission: 'not-observed', execution: 'not-observed' },
     grounding: {
@@ -393,12 +643,33 @@ export function buildAgentTaskRoute(
       findings: hasGrounding
         ? [...new Set(grounding.checks.findings.map((finding) => finding.id))]
         : [],
+      ...(activeGoal?.status && activeGoal.status !== 'none'
+        ? {
+            activeGoal: {
+              appliesToProject: activeGoal.appliesToProject,
+              status: activeGoal.status,
+            },
+          }
+        : {}),
       ...(applicableGoal.length ? { goalEvidence: applicableGoal } : {}),
     },
     graph: {
       status: graph.status === 'results' ? graph.retrieval.status : graph.status,
+      ...(graph.status === 'results' && graph.validation.scope
+        ? { coverage: graph.validation.scope }
+        : {}),
       ...(graph.status === 'unavailable' ? { reason: graph.reason } : {}),
+      ...(graph.status === 'unavailable' && input.snapshotMiss
+        ? {
+            recovery: describeGraphRecovery(
+              input.snapshotMiss,
+              scope.project,
+              input.canRetryScopedGraphRefresh
+            ),
+          }
+        : {}),
       ...(graph.status === 'results' &&
+      graph.expand &&
       first.id === 'source.inspect' &&
       first.files.some((file) => file.evidenceId)
         ? {
@@ -431,7 +702,7 @@ export function buildAgentTaskRoute(
         {
           kind: 'retry',
           message:
-            'Retry once with the same task, project, workspace choice and --view route, using budget.requiredBytes.',
+            'Retry once with the same task, hints, project, workspace choice and --view route, using budget.requiredBytes.',
         },
         {
           kind: 'native',

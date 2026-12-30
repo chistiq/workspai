@@ -6,9 +6,11 @@ export type {
 } from '@workspai/graph';
 export {
   GRAPH_NATIVE_INPUT_KERNEL_COMPACT_STRICT,
+  GRAPH_WORKSPACE_SNAPSHOT_MAX_BYTES,
   GraphNativeAdapterLoadError,
   createGraphProductBuildSession,
   createNodeGraphProductHostPorts,
+  createNodeGraphFileSource,
   createIdentityObservingNativePort,
   createNodeRustWasmGraphNativePort,
   createNodeRustWasmGraphNativePortSync,
@@ -23,7 +25,10 @@ export {
   referenceCollectRustUseImports,
   type GraphProductBuildSession,
 } from '@workspai/graph/adapters/node';
-export { CORE_GRAPH_ONTOLOGY_PROFILE } from '@workspai/graph/contracts';
+export {
+  CORE_GRAPH_ONTOLOGY_PROFILE,
+  GRAPH_STANDARD_STRUCTURAL_EXTRACTOR_PROFILE,
+} from '@workspai/graph/contracts';
 export {
   GRAPH_COMPARABLE_SURFACE,
   GRAPH_GENERATED_ARTIFACT,

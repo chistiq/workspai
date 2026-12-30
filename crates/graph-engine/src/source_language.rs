@@ -39,6 +39,65 @@ pub(crate) fn language_from_extension(extension: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+/// Return only masked identifier references. This is discovery evidence and
+/// does not establish test execution, coverage, or a resolved call target.
+pub(crate) fn test_references(request: &serde_json::Value) -> Result<Vec<u8>, ()> {
+    use crate::extract::{matrix_structural_code_view_checked, Language};
+    use regex::Regex;
+    use std::sync::OnceLock;
+
+    let locator = request["locator"].as_str().ok_or(())?;
+    let source = request["source"].as_str().ok_or(())?;
+    if source.len() > 2 * 1024 * 1024 {
+        return Err(());
+    }
+    let language = language(locator);
+    let syntax = match language {
+        Some("javascript" | "typescript") => Language::Node,
+        Some("python") => Language::Python,
+        Some("go") => Language::Go,
+        Some("java") => Language::Java,
+        Some("csharp") => Language::Dotnet,
+        Some("rust") => Language::Rust,
+        Some("c" | "cpp") => Language::CCpp,
+        Some("objective-c") => Language::ObjectiveCMatlab,
+        Some("php") => Language::Php,
+        Some("ruby") => Language::Ruby,
+        Some("swift") => Language::Swift,
+        Some("elixir") => Language::Elixir,
+        Some("kotlin") => Language::Kotlin,
+        _ => return Ok(br#"{"language":null,"identifiers":[],"truncated":false}"#.to_vec()),
+    };
+    static REFERENCES: OnceLock<Regex> = OnceLock::new();
+    let pattern = REFERENCES.get_or_init(|| {
+        Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]{2,79})\s*(?:\(|::|\.)|(?:[:*&]|->)\s*([A-Za-z_][A-Za-z0-9_]{2,79})\b")
+            .expect("valid lexical reference pattern")
+    });
+    let code = matrix_structural_code_view_checked(source, syntax).map_err(|_| ())?;
+    let mut seen = HashSet::new();
+    let mut identifiers = Vec::new();
+    let mut truncated = false;
+    for captures in pattern.captures_iter(&code) {
+        let Some(reference) = captures.get(1).or_else(|| captures.get(2)) else {
+            continue;
+        };
+        if !seen.insert(reference.as_str()) {
+            continue;
+        }
+        if identifiers.len() == 256 {
+            truncated = true;
+            break;
+        }
+        identifiers.push(reference.as_str());
+    }
+    serde_json::to_vec(&serde_json::json!({
+        "language": language,
+        "identifiers": identifiers,
+        "truncated": truncated
+    }))
+    .map_err(|_| ())
+}
+
 pub fn project(
     scope: &str,
     provider: &str,

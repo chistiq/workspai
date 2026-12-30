@@ -17,6 +17,7 @@ import { buildCleanGitEnv } from '../utils/git-worktree';
 interface CliExecOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  input?: string | Buffer;
   reject?: boolean;
 }
 
@@ -36,12 +37,17 @@ async function execa(
   const stderrPath = path.join(captureDir, 'stderr.log');
   const stdoutFd = fs.openSync(stdoutPath, 'w');
   const stderrFd = fs.openSync(stderrPath, 'w');
+  let stdinFd: number | undefined;
 
   try {
+    const stdinPath = options.input === undefined ? undefined : path.join(captureDir, 'stdin.txt');
+    if (stdinPath) await fs.writeFile(stdinPath, options.input);
+    stdinFd = stdinPath ? fs.openSync(stdinPath, 'r') : undefined;
+
     const child = spawnSync(command, args, {
       cwd: options.cwd,
       env: buildCleanGitEnv(options.env ?? process.env),
-      stdio: ['ignore', stdoutFd, stderrFd],
+      stdio: [stdinFd ?? 'ignore', stdoutFd, stderrFd],
       windowsHide: true,
     });
 
@@ -65,6 +71,7 @@ async function execa(
 
     return result;
   } finally {
+    if (stdinFd !== undefined) fs.closeSync(stdinFd);
     fs.closeSync(stdoutFd);
     fs.closeSync(stderrFd);
     await fs.remove(captureDir);
@@ -91,6 +98,55 @@ describe('CLI Entry Point', () => {
 
   afterEach(async () => {
     await removeTestDirectory(TEST_DIR);
+  });
+
+  describe('agent context task input', () => {
+    it('accepts a complete request on stdin without shell interpolation', async () => {
+      await fs.writeJson(path.join(TEST_DIR, 'package.json'), {
+        name: 'task-input-fixture',
+        scripts: { test: 'node -e "process.exit(0)"' },
+      });
+      const marker = path.join(TEST_DIR, 'shell-interpolation-marker');
+      const task = `Treat \`touch ${marker}\` and "$(touch ${marker})" as literal request text.`;
+      const result = await execa(
+        'node',
+        [
+          CLI_PATH,
+          'agent',
+          'context',
+          '--project',
+          TEST_DIR,
+          '--task-stdin',
+          '--for-agent',
+          'generic',
+          '--view',
+          'route',
+        ],
+        { cwd: TEST_DIR, input: task, reject: false }
+      );
+
+      expect(result.exitCode, result.stderr || result.stdout).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        schemaVersion: 'workspai.agent-task-route.v1',
+      });
+      expect(await fs.pathExists(marker)).toBe(false);
+    });
+
+    it('requires exactly one task input mode', async () => {
+      const result = await execa(
+        'node',
+        [CLI_PATH, 'agent', 'context', '--task', 'literal', '--task-stdin'],
+        { cwd: TEST_DIR, input: 'also literal', reject: false }
+      );
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        error: {
+          code: 'agent.task-context.invalid-input',
+          message: 'Supply exactly one of --task <request> or --task-stdin.',
+        },
+      });
+    });
   });
 
   describe('Version and Help', () => {
@@ -144,12 +200,14 @@ describe('CLI Entry Point', () => {
       // Known commands
       expect(stdout).toContain('workspai create workspace my-workspace');
       expect(stdout).toContain('workspai create project');
-      expect(stdout).toContain('Choose an official frontend or backend kit interactively');
+      expect(stdout).toContain('Choose a category and scaffold a supported kit');
       expect(stdout).toContain('workspai create project nextjs web --yes');
       expect(stdout).toContain('Scaffold an official kit and register the project');
       expect(stdout).toContain('workspai import <path|git-url>');
       expect(stdout).toContain('workspai adopt .');
       expect(stdout).toContain('workspai agent bootstrap --for-agent <host> --strict --json');
+      expect(stdout).toContain('workspai workspace sync --json');
+      expect(stdout).toContain('workspai agent context --project <root> --task-stdin --view route');
       expect(stdout).toContain('workspai workspace intelligence run');
       expect(stdout).toContain('workspai goal "<outcome>"');
       expect(stdout).toContain('workspai workspace graph search "<question>"');
@@ -249,6 +307,7 @@ describe('CLI Entry Point', () => {
         'emit | explain | entities | search | evidence | path | overlay | benchmark | benchmark-suite | dot | mermaid | jsonld | graphml | gexf'
       );
       expect(graph.stdout).toContain('workspai workspace graph [mode] [query|from] [to] [--json]');
+      expect(graph.stdout).toContain('--view');
     });
 
     it('should keep root help focused while preserving command discovery', async () => {
@@ -259,12 +318,17 @@ describe('CLI Entry Point', () => {
         "Find the right command
         ──────────────────────────────────────────────
 
-          npx workspai create --help                                           Creation, adoption, import, and supported kits
-          npx workspai workspace --help                                        Model, graph, evidence, operations, and governance
-          npx workspai doctor --help                                           Project and workspace diagnosis
-          npx workspai commands --json                                         Complete machine-readable command inventory
-          npx workspai mirror [status|sync|verify|rotate]                      Registry mirror management
-          npx workspai cache [status|clear|prune|repair]                       Package cache management
+          npx workspai create --help    Creation, adoption, import, and supported kits
+          npx workspai workspace --help
+              Model, graph, evidence, operations, and governance
+          npx workspai doctor --help    Project and workspace diagnosis
+          npx workspai project --help
+              Inspect project binding, entry files, and checks
+          npx workspai agent --help
+              Find task context, entry inspection, and host handoff
+          npx workspai commands --json    Complete machine-readable command inventory
+          npx workspai mirror [status|sync|verify|rotate]    Registry mirror management
+          npx workspai cache [status|clear|prune|repair]    Package cache management
 
         Flags clarification:"
       `);

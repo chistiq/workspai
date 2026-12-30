@@ -301,6 +301,62 @@ describe('workspace knowledge graph', () => {
     );
   });
 
+  it('retains declaration evidence late in a symbol-dense project', async () => {
+    const root = await fixture();
+    const denseFiles = Array.from({ length: 102 }, (_, index) =>
+      fsExtra.outputFile(
+        path.join(root, 'api', 'src', 'dense', `section-${index}.go`),
+        'package dense\n' +
+          Array.from(
+            { length: 100 },
+            (_, symbol) => `func Dense${index}Symbol${symbol}() {}\n`
+          ).join('')
+      )
+    );
+    const artifact = 'api/src/workflow/retry.go';
+    const python = 'api/src/workflow/sessions.py';
+    const members = Array.from(
+      { length: 110 },
+      (_, index) => `    def method_${index}(self): pass`
+    );
+    await Promise.all([
+      ...denseFiles,
+      fsExtra.outputFile(
+        path.join(root, artifact),
+        'package workflow\nfunc getBackoffInterval() {}\n'
+      ),
+      fsExtra.outputFile(
+        path.join(root, python),
+        ['class BaseStore:', ...members, 'class FileSessionStore(BaseStore): pass'].join('\n')
+      ),
+    ]);
+    const graph = await buildWorkspaceKnowledgeGraph({
+      workspacePath: root,
+      workspace: { name: 'platform' },
+      projects: [{ id: 'api', path: 'api', runtime: 'node' }],
+      projectTopology: topology(),
+      now: NOW,
+      source: modelSource(),
+    });
+
+    expect(graph.proofs).toContainEqual(
+      expect.objectContaining({ artifact, line: 2, detail: 'function: getBackoffInterval' })
+    );
+    expect(graph.proofs).toContainEqual(
+      expect.objectContaining({ artifact: python, line: 112, detail: 'type: FileSessionStore' })
+    );
+    const result = searchKnowledgeGraph(graph, {
+      query: 'Find getBackoffInterval in the workflow retry implementation',
+      projectId: 'api',
+      minimumTermMatches: 2,
+      matchFileSymbols: true,
+    });
+    expect(result.entities[0]?.label).toBe('getBackoffInterval');
+    expect(graph.diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'graph.provider.source_structure.symbol_limit_reached' })
+    );
+  }, 30_000);
+
   it('retrieves multilingual test sources without treating test fixtures as production', async () => {
     const root = await fixture();
     const cases = [
@@ -373,7 +429,10 @@ describe('workspace knowledge graph', () => {
         limit: 12,
         projection: 'agent',
       });
-      expect(result.proofs.some((proof) => proof.artifact === `api/${test}`)).toBe(true);
+      expect(
+        result.proofs.map((proof) => proof.artifact),
+        query
+      ).toContain(`api/${test}`);
       expect(
         graph.entities.find((entity) => entity.label === `api/${test}`)?.attributes
       ).toMatchObject({ role: 'test', referenceSemantics: 'lexical-only' });
@@ -1439,6 +1498,55 @@ describe('workspace knowledge graph', () => {
     expect(call?.trust).toBe('observed');
     expect(call?.confidence).toBe('medium');
     expect(call?.proofIds.length).toBeGreaterThan(0);
+  });
+
+  it('indexes flat destructured local names as source discovery evidence', async () => {
+    const root = await fixture();
+    const artifact = 'api/src/copy.tsx';
+    const localizedName = '\u0632\u0628\u0627\u0646';
+    await fsExtra.outputFile(
+      path.join(root, artifact),
+      [
+        'const example = `',
+        '  const { templateLiteral } = source;',
+        '`;',
+        '/*',
+        '  const { commentedOut } = source;',
+        '*/',
+        'const exampleWithContinuation = "\\',
+        '  const { stringLiteral } = source;";',
+        'const { defaultValue = "one, commaSeparatedText, two" } = copy;',
+        'const {',
+        `  language: ${localizedName},`,
+        '  flags,',
+        '  ...metadata,',
+        '} = copy;',
+        'flags();',
+      ].join('\n')
+    );
+    const graph = await buildWorkspaceKnowledgeGraph({
+      workspacePath: root,
+      workspace: { name: 'platform' },
+      projects: [{ id: 'api', path: 'api', runtime: 'node' }],
+      projectTopology: topology(),
+      now: NOW,
+      source: modelSource(),
+    });
+    const localBindings = graph.entities.filter(
+      (entity) => entity.attributes.symbolKind === 'destructured-binding'
+    );
+    expect(localBindings.map((entity) => entity.label).sort()).toEqual([
+      'flags',
+      'metadata',
+      localizedName,
+    ]);
+    const proofs = new Map(graph.proofs.map((proof) => [proof.id, proof]));
+    for (const binding of localBindings) {
+      expect(proofs.get(binding.proofIds[0])).toMatchObject({ artifact, line: 10 });
+      expect(graph.relations.some(({ to, kind }) => to === binding.id && kind === 'calls')).toBe(
+        false
+      );
+    }
   });
 
   it('records ambiguous call findings separately for each owning project', async () => {

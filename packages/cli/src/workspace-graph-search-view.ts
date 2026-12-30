@@ -9,7 +9,7 @@ import {
   knowledgeProofMatchesProjectScope,
   searchKnowledgeGraph,
   type WorkspaceKnowledgeSearchOptions,
-} from './workspace-knowledge-graph-query.js';
+} from './graph-package-query-adapter.js';
 import { hashCanonicalJson, stableStringify } from './workspace-model-hash.js';
 import { assertJsonSchemaContract } from './utils/json-schema-contract.js';
 
@@ -74,6 +74,7 @@ export type WorkspaceGraphSearchView = {
   source: { graphHash: string; modelHash: string; inputsHash: string | null; generatedAt: string };
   validation: {
     liveInputsValidated: boolean;
+    scope?: 'project-source-only';
     proofFreshness: { fresh: number; stale: number; unknown: number };
   };
   coverage: {
@@ -127,7 +128,7 @@ export type WorkspaceGraphSearchView = {
       | 'ledger-unavailable'
       | null;
   };
-  expand: { argv: string[]; idPlaceholder: '<id>'; expectedGraphHash: string };
+  expand?: { argv: string[]; idPlaceholder: '<id>'; expectedGraphHash: string };
   budget: { maxBytes: number; usedBytes: number; accounting: 'utf8-json-with-newline' };
 };
 export type WorkspaceGraphSearchBudgetFailure = {
@@ -194,6 +195,7 @@ export function buildWorkspaceGraphSearchView(
   options: Omit<WorkspaceKnowledgeSearchOptions, 'projection'> & {
     maxBytes?: number;
     liveInputsValidated?: boolean;
+    projectSourceOnly?: boolean;
     delivery?: {
       receiptId: string;
       previousReceiptId?: string;
@@ -233,11 +235,21 @@ export function buildWorkspaceGraphSearchView(
     additionalProofs += entity.proofIds.length - (primary ? 1 : 0);
     const file = primary ? byArtifact.get(primary.artifact) : undefined;
     const manifests = entity.attributes.packageManifests ?? file?.attributes.packageManifests;
-    const terms = knowledgeSearchMatchTerms(entity, options.query);
+    const terms = knowledgeSearchMatchTerms(
+      entity,
+      options.query,
+      options.matchFileSymbols && options.projectId ? graph : undefined
+    );
+    // Keep the full identity on the entity. The compact view already carries
+    // the artifact in its proof, so present the declaration name to the agent.
+    const shortName =
+      entity.kind === 'symbol' && primary?.provider === entity.projectId + ':workspai.graph.package'
+        ? /^symbol:.+:(?:function|method|type|value):([^:]+)$/u.exec(entity.label)?.[1]
+        : undefined;
     return {
       id: entity.id,
       kind: entity.kind,
-      label: entity.label,
+      label: shortName ?? entity.label,
       ...(entity.projectId ? { project: entity.projectId } : {}),
       ...(typeof entity.attributes.role === 'string' ? { role: entity.attributes.role } : {}),
       packageManifests: Array.isArray(manifests)
@@ -282,10 +294,14 @@ export function buildWorkspaceGraphSearchView(
       inputsHash: graph.source.inputs?.hash ?? null,
       generatedAt: graph.generatedAt,
     },
-    validation: { liveInputsValidated: options.liveInputsValidated === true, proofFreshness },
+    validation: {
+      liveInputsValidated: options.liveInputsValidated === true,
+      ...(options.projectSourceOnly ? { scope: 'project-source-only' as const } : {}),
+      proofFreshness,
+    },
     coverage: {
-      completeness: graph.quality.completeness ?? null,
-      unknownCount: graph.quality.unknownCount,
+      completeness: options.projectSourceOnly ? null : (graph.quality.completeness ?? null),
+      unknownCount: options.projectSourceOnly ? 0 : graph.quality.unknownCount,
       failedProviders: graph.providers
         .filter((provider) => provider.status === 'failed')
         .map((provider) => provider.id),
@@ -304,7 +320,9 @@ export function buildWorkspaceGraphSearchView(
       nextAction:
         result.totalMatches === 0
           ? 'No match is not proof of absence. Use scoped native search or an exact identifier/path.'
-          : 'Inspect cited source; expand evidence or narrow the query.',
+          : options.projectSourceOnly
+            ? 'Inspect cited local source. Cross-project evidence requires current workspace inputs.'
+            : 'Inspect cited source; expand evidence or narrow the query.',
     },
     omitted: {
       matches: result.totalMatches - matches.length,
@@ -327,20 +345,24 @@ export function buildWorkspaceGraphSearchView(
           },
         }
       : {}),
-    expand: {
-      argv: [
-        'workspace',
-        'graph',
-        'evidence',
-        '<id>',
-        '--expected-graph-hash',
-        graphHash,
-        ...(options.projectId ? ['--scope', `project:${options.projectId}`] : []),
-        '--json',
-      ],
-      idPlaceholder: '<id>',
-      expectedGraphHash: graphHash,
-    },
+    ...(!options.projectSourceOnly
+      ? {
+          expand: {
+            argv: [
+              'workspace',
+              'graph',
+              'evidence',
+              '<id>',
+              '--expected-graph-hash',
+              graphHash,
+              ...(options.projectId ? ['--scope', `project:${options.projectId}`] : []),
+              '--json',
+            ],
+            idPlaceholder: '<id>',
+            expectedGraphHash: graphHash,
+          },
+        }
+      : {}),
     budget: { maxBytes, usedBytes: 0, accounting: 'utf8-json-with-newline' },
   });
   while (view.budget.usedBytes !== graphSearchViewBytes(view))

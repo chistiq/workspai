@@ -1,6 +1,6 @@
 {
   "name": "workspai",
-  "version": "0.83.0",
+  "version": "0.86.3",
   "type": "module",
   "description": "Open-source workspace intelligence CLI for software systems: create, adopt, govern, verify, and align polyglot workspaces for humans, CI, IDEs, and AI agents.",
   "keywords": [
@@ -137,6 +137,7 @@
     "test:graph-shadow": "node --import tsx scripts/graph-shadow-qualification.ts",
     "test:graph-shadow:live": "node --import tsx scripts/graph-live-shadow-qualification.ts",
     "test:graph-shadow:real-workspace": "node --import tsx scripts/graph-real-workspace-shadow-qualification.ts",
+    "check:graph:package-primary": "node scripts/check-graph-primary-package.mjs",
     "check:english-text": "node ../../scripts/english-text-guard.mjs --all",
     "lint": "corepack npm run check:english-text && eslint src --ext .ts",
     "lint:fix": "eslint src --ext .ts --fix",

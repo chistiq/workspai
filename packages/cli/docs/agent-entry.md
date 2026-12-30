@@ -19,6 +19,92 @@ Qwen Code, Kimi Code, GitHub Copilot, Cursor, Windsurf, Amazon Q, Grok, and
 other agent harnesses each own their discovery behavior. Workspai projects one
 canonical protocol through the entry surface each host supports.
 
+## Workspace and project entry
+
+The workspace root entry identifies the task scope before choosing any runtime
+or check. Read `./.workspai/workspace.contract.json` there for project membership,
+registered paths and declared relationships. Run workspace contract verification
+from that root when those declarations are affected.
+
+For a task about one member, confirm its registered root from the workspace
+contract, read its entry, and request a route before broad source discovery.
+From the workspace root, pass the verified member path to `--project`.
+
+```bash
+cat request.txt | workspai agent context --project "<verified absolute member root>" --task-stdin --view route
+```
+
+When invoking from an agent, use the host's stdin channel for the original
+request. `--task <request>` is available only when the caller can pass it as one
+structured argument. Never interpolate arbitrary prompt text into shell syntax.
+
+If the execution tool already starts in the registered project directory, the
+CLI can resolve its workspace and member automatically. For a task started at
+the workspace root, the CLI returns `project-selection-required` and can supply
+local member candidates with paths relative to that workspace. Workspace setup
+manifests alone do not identify a source project. If the editor opened a project
+but starts commands elsewhere, pass the verified absolute project path.
+
+Reuse a current host-delivered route. Join each action's `cwd` to the canonical
+project root and set the execution tool's working directory. A project entry
+uses the `workspace:` contract locator for cross-project work.
+
+For adapters that need one task-scoped packet containing both route actions and
+their versioned capability descriptors, request `--view capabilities`:
+
+```bash
+cat request.txt | workspai agent context --project "<verified project root>" \
+  --task-stdin --view capabilities --strict
+```
+
+This composes the existing `agent-task-route.v1` result without changing that
+public contract. The packet binds each route action to its owner, scope, effect,
+approval policy, adapter binding, descriptor revision and observation state.
+The CLI emits host availability, permission, execution and model compliance as
+`not-observed`. The packet schema permits an adapter to enrich these fields
+only with an observer ID, timestamp and evidence references. Those references
+are adapter claims, not signatures; a packet hash does not authenticate them.
+The packet has its own bounded UTF-8 budget and RFC 8785 SHA-256 integrity hash.
+Check the outer `status` first. For `insufficient-budget`, follow
+`route.recovery` and use `route.budget.requiredBytes` as `--max-bytes` for the
+indicated view. A retry in the `capabilities` view includes descriptor overhead.
+A retry in the `route` view means the route itself exceeded the independent
+8 KiB limit for embedded routes. Keep the same scope, request and hints.
+For `project-selection-required`, confirm the requested project or source
+path. Smaller packets may omit some candidate names.
+
+## Shared capability contract
+
+The CLI and MCP server use the same registry. `agent context --view
+capabilities` returns only descriptors relevant to that task route; MCP clients
+can call `searchAgentCapabilities` to discover and page through the CLI
+catalog. It does not enumerate tools installed by an editor or connector.
+`includeSchemas: true` opts into the input and output schemas so default
+discovery stays small. MCP outputs use a stable result envelope; each data
+payload keeps its own artifact contract. Every MCP `tools/list` descriptor and
+runtime argument validator is projected from the registry.
+
+Capability IDs are stable names; increment `revision` when a descriptor's
+invocation contract changes. Bindings support Workspai MCP tools, route actions,
+CLI operations and host-native tools. A host or connector can contribute a
+descriptor using the same schema; the CLI only reports integrations it actually
+implements. In particular, a `host-tool` binding describes an adapter contract,
+not an assertion that the tool is installed, authenticated or available.
+
+MCP tool calls return an `agent-action-receipt.v1` with the invoked capability
+revision, binding, requested scope, observed invocation outcome, result digest
+and verification state. It contains no prompt or source payload. RFC 8785
+canonicalization makes the SHA-256 digests reproducible, but a digest is not a
+signature or proof that the model complied or completed the task. Native host
+tool calls and command exit codes remain `not-observed` until the host reports
+them through its own adapter; receipts do not infer them from model text.
+
+Schemas are published in
+[`contracts/workspace-intelligence/`](../contracts/workspace-intelligence/)
+and mirrored into the VS Code contract source during shared-contract sync.
+See the [capability contract guide](./agent-capability-contract.md) for field
+semantics, versioning and adapter contribution rules.
+
 ## Discoverable entry versus observed use
 
 Managed project entry uses one compact shared policy in `AGENTS.md`. Detailed
@@ -55,23 +141,141 @@ verified in that host's instruction references or session trace, and compliance
 requires observing the actual tool calls. Workspai does not silently enable
 editor settings, install hooks or intercept another host's native tools.
 
+## Deliver context from a trusted host
+
+A host adapter can call `workspai agent handoff` before sending a project task
+to the model. The command accepts one JSON event on stdin and returns one JSON
+response. It calls the same bounded project task route used by `agent context`.
+The input is limited to 128 KiB and the embedded route to 8 KiB.
+Prepared handoffs include the route's versioned capability descriptors and a
+separate capability hash; the existing route and route hash stay unchanged.
+The hash detects descriptor-payload changes but is not a signature.
+
+Use the host's session directory or pass an explicitly selected absolute root
+with `--project`. The CLI validates the canonical Workspai binding. From a
+workspace root, the response can include up to six live local member candidates.
+Task terms can put exact registered names first while the host confirms the
+intended project. From a general directory, an unbound event is skipped.
+Select a project explicitly to prepare its route from outside the workspace.
+The host must start in a directory
+where it discovers the configured hook, or launch the command from a trusted
+session-level integration. A project hook only helps when it actually loads.
+Prompt text is retrieved as task content. It supplies no project selection,
+workspace override or shell arguments.
+
+### Programmatic adapters
+
+`agent handoff --for-agent` selects an event format. It accepts `generic`,
+`codex`, `claude`, `gemini` and `copilot`. Other hosts can supply a generic
+event or invoke `agent context` directly. The latter also supports `qwen`,
+`kimi`, `grok`, `cursor`, `windsurf` and `amazon-q`, with `orca` as an alias
+for `grok`. Choosing a format provides no evidence of host activation.
+
+The default `--for-agent generic` accepts `cwd`, `task`, and optional
+`sessionId`, `requestId`, `path` and `hints`. The `hints` object has the same
+fields as `agent context --hints`. Pass `path` as a verified
+project-relative file or directory when the host already knows the affected
+package. Use the
+[agent handoff contract](../contracts/workspace-intelligence/agent-handoff.v1.json)
+to consume the result. For `prepared`, the local `projectRoot` is the execution
+anchor and each command `cwd` is relative to it. Resolve the command working
+directory once and pass it to the native execution API together with the
+declared argv. Keep the local absolute path within the runtime. In a workspace
+root `project-selection-required` response, each optional `candidates` entry
+provides a project name and `rootFromSessionCwd`. Resolve the selected member
+against the canonical session directory and pass it to `--project` to prepare
+its route.
+
+The receipt correlates preparation with the route hash and any available host
+identifiers. The host can record delivery and the first actual command cwd using
+its own events. A receipt from this command reports those observations as
+`not-observed`. It includes no raw prompt or raw session identifiers. Use the
+same route while the task, project and evidence stay current.
+
+### Native command hooks
+
+These are opt-in integrations. For a managed installation, run
+`workspai agent enforcement install --project "<canonical project root>"`
+after adoption. The installer merges Workspai-owned entries into the native
+configuration files and preserves other hooks and settings. It uses the
+`workspai` executable available to the host process, so ensure the CLI is
+installed and on the host's PATH. Start a new host session after installation.
+This installer currently targets one canonical adopted project; it does not
+install or enforce a multi-project workspace-root hook.
+Use `workspai agent enforcement status --project "<canonical project root>"`
+to inspect configured entries; host activation and trust cannot be inferred by
+the CLI. Use `uninstall` to remove only Workspai-owned entries.
+
+| Host        | Prompt route event      | Pre-tool event           | Gate response                                                                                            |
+| ----------- | ----------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Codex       | `UserPromptSubmit`      | `PreToolUse`             | Native `hookSpecificOutput.permissionDecision`                                                           |
+| Claude Code | `UserPromptSubmit`      | `PreToolUse`             | Native `hookSpecificOutput.permissionDecision`                                                           |
+| Gemini CLI  | `BeforeAgent`           | `BeforeTool`             | `decision: allow / deny`                                                                                 |
+| Copilot CLI | `userPromptTransformed` | Not installed by the CLI | Route injection only; invoke the handoff from a Copilot CLI hook that consumes transformed-prompt output |
+
+Each gated host receives its own documented payload and output shape. Copilot
+handoff is route injection only: Copilot CLI and VS Code differ in event and
+output support, so the CLI deliberately does not install a shared Copilot
+pre-tool gate. For gated hosts, the prompt route event invalidates the previous
+session gate, prepares the new route, and stores only a short-lived local
+receipt. The pre-tool gate allows calls only when that receipt still matches
+the canonical project and workspace. It does not restrict paths or inspect
+shell/MCP semantics after routing.
+
+For handoff-only integrations, a Codex project can declare this entry in its
+trusted `.codex/hooks.json`. This example does not install the pre-tool gate;
+use the installer above for both events. Add manual entries to an existing hook
+configuration without replacing user-authored settings.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "workspai agent handoff --for-agent codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The Copilot handoff adapter uses the transformed-prompt event because a command
+hook on `userPromptSubmitted` does not deliver modified prompt content. This
+handoff is route injection only; the CLI does not install it or a Copilot
+pre-tool gate. A mismatched event returns an empty native response. For a
+recognized event that cannot prepare a route, the hook returns a short failure
+notice without echoing the prompt or local paths.
+Consult the native event references for configuration and trust.
+[Codex](https://learn.chatgpt.com/docs/hooks#userpromptsubmit)
+· [Claude Code](https://code.claude.com/docs/en/hooks#userpromptsubmit)
+· [Gemini CLI](https://geminicli.com/docs/hooks/reference/#beforeagent)
+· [Copilot](https://docs.github.com/en/copilot/reference/hooks-reference)
+
 ## Prepare context for a task
 
 For an existing Workspai project, ask for one bounded packet tied to the
-current request:
+current request. The shell example reads the request from a UTF-8 file:
 
 ```bash
 npx workspai agent context \
   --project "<verified source root>" \
-  --task "Find why the retry policy fails for empty input and fix it" \
+  --task-stdin \
   --path src/retry.py \
-  --view route
+  --view route < request.txt
 ```
 
 ### Follow the task route
 
-Generated agent instructions ask for the route on the first call for a concrete
-task. `--view route` emits the [`workspai.agent-task-route.v1` contract](../contracts/workspace-intelligence/agent-task-route.v1.json).
+Generated agent instructions ask for the route before source discovery on the
+first call for a concrete task. This is guidance unless the host enforces it
+with lifecycle hooks or a controlled tool policy; see
+[Agent entry enforcement](./agent-entry-enforcement.md). `--view route` emits the [`workspai.agent-task-route.v1` contract](../contracts/workspace-intelligence/agent-task-route.v1.json).
 The default full view and `--view full` retain the `agent-task-context.v1`
 packet. Older CLIs that explicitly reject `--view` can retry once without it.
 
@@ -80,18 +284,86 @@ source root. Keep the absolute directory selected by the first `--project`
 in the current session and resolve `execution.projectRoot.relativePath`
 against it. The route emits no absolute path. Set the host working directory
 for each action from that root, including when the session opened its parent.
-Include `--path` in the first call when the relevant test file is already
-known. Reuse an applicable `lifecycle.test` action. Request a strict lifecycle
-lookup when a newly discovered path needs a different check. Each route
-contains at most three actions.
+Include `--path` in the first call when the relevant test or source file is
+known. Pass the original request in full to preserve its acceptance criteria.
+Keep its original language. A model or adapter that has interpreted the
+request can supply optional `--hints` as one JSON argument.
+Use a boolean for `browser`, exact declared check names for `checks`, and a
+short code identifier or query for `query`. Keep locale, viewport and other
+acceptance criteria in the original task. The CLI reports invalid hint fields
+together so the caller can correct them in one retry.
 
-- `source.inspect` points to live files inside the selected project. It can
-  prioritize a shared dependency backed by multiple scoped file relations.
+```bash
+workspai agent context --project "<verified source root>" \
+  --task-stdin --view route \
+  --hints '{"query":"RequestFlow visibleServices","checks":["package-script/check:accessibility"],"browser":true}' \
+  < request.txt
+```
+
+- `query` supplies up to 512 UTF-8 bytes of source terms, symbols or paths that
+  match the repository. The CLI uses them for lookup within the verified
+  project. With no hint, it searches the original task. A query may still
+  return no matches, in which case scoped source inspection is available.
+- `checks` supplies up to three declared names. An empty list skips extraction
+  of named references from the prompt while keeping normal lifecycle checks.
+- `browser` expresses observation intent. `true` records a requested check,
+  `false` omits it, and an omitted value lets the route offer relevant project
+  capabilities that the host evaluates against the original request.
+
+Hints are lookup inputs. Project membership, scope, command provenance and
+authorization still come from the selected project, its declarations and the
+host. Preserve the same hints when retrying a request and review the returned
+paths and argv before use.
+
+The route can plan checks from fresh direct source candidates when their
+manifest ownership agrees. Competing or unresolved owners produce
+`lifecycle.select`. Confirm the chosen source belongs to the reported manifest
+before running a check. Request a strict lifecycle lookup if it needs a
+different owner or check. Each route contains at most three actions.
+
+- `source.inspect` points to live files inside the selected project. Matches can
+  use complementary indexed definitions in the same file. Shared imports fill
+  spare slots after direct matches. Calls to the same target from multiple files
+  matching a common task term, or a direct test relation, can prioritize a
+  related file within the three-file limit.
   Graph candidates are discovery hints. `graph.evidence.args` can expand a returned
   ID against the same Graph revision and project scope. Replace its `<id>`
   placeholder with that ID. If present, fill `<approved-workspace-root>` only
   from the previously approved workspace. `source.search` uses native tools
   in the same project when there are no usable file candidates.
+- If `graph.recovery.retry` is present and the task needs the Graph, obtain
+  authorization for the indicated workspace metadata write. Repeat the
+  original invocation from the same directory with its verified project and
+  workspace selection and append `--refresh-if-stale`. The route includes
+  this option only before an eligible attempt. Scoped live source remains
+  available when the Graph is unnecessary or the retry stays blocked.
+- When `graph.coverage` is `project-source-only`, use the cited files and
+  symbols for discovery in that project. The CLI has validated the selected
+  source and omitted cross-project relations and evidence expansion. In the
+  full view this scope appears in `graph.validation.scope`.
+- A declared preview carries its own argv, working directory and manifest.
+  Start it when the task needs the observed behavior. Wait for the process
+  to report readiness, then open the repository-supported URL with an available
+  host tool. A bind address and a usable browser hostname can differ. Check the
+  effective layout viewport for mobile assertions and stop the process you
+  started when the observation is complete.
+  The CLI leaves host availability and execution unobserved.
+- `execution.preflight` lists executable blockers observed through filesystem
+  metadata in the CLI process. It does not import dependencies or run scripts.
+  Recheck a blocker in the actual execution environment. An absent blocker
+  does not establish that the check can run or that it passed.
+- For a manifest-backed Python test, `workspacePython` identifies an alternate
+  interpreter when the project and runtime unit have no local virtual
+  environment. Resolve the `workspace:` locator against the verified workspace
+  root. This can be an ancestor workspace or an external linked workspace,
+  including the managed default. Reuse an explicit workspace selection if
+  supplied. Otherwise use `workspai project workspace status --json` from the
+  selected project and take its `workspacePath`. Check the test dependencies in
+  that environment. Keep the original test arguments and the project-relative
+  `cwd`. Project setup and dependency installation remain project-owned.
+- `grounding.activeGoal.appliesToProject` identifies whether the active Goal
+  governs the selected project. When false, skip its artifacts and use the
+  project's own mutation policy and findings.
 - `lifecycle.test` identifies the manifest, working directory and runner
   preflight for the recommended check. `selectedBy` identifies an exact
   manifest match, a unique source-compatible runtime, or a single lifecycle
@@ -107,12 +379,58 @@ contains at most three actions.
   `--no-sync`; the separate locked `setup` command requires normal host and
   user authorization. `lifecycle.select` is a read-only, strict lookup using the
   original verified project root and an existing path. `lifecycle.review` means
-  there is no test suggestion from the current manifest evidence.
+  the planner has no primary test stage for the current manifest evidence.
+- `lifecycle.review.validation.checks` returns up to three alternatives when
+  the route has no primary test. These include repository-declared test aliases,
+  lint, type checks, validation tasks, and manifest-backed builds. Workspai
+  recognizes conventional package scripts and literal Make targets. A strict
+  `project lifecycle plan` returns the same optional `validation` object once
+  you select the source path, including in deeply nested packages.
+  When a workspace declares member packages and the source path is unknown,
+  `lifecycle.select` defers selection until the affected path is known.
+  Substitute the verified root and source path in its argv. Keep its
+  `--check` and `--observe` arguments so the planner retains the intended
+  checks and observation in the owning unit.
+  Review the manifest and use `argvSequence` from the declared `cwd` when
+  present. Treat a bare `command` as a display preview. `hookScripts` names
+  lifecycle hooks declared by the project. Check the package manager's hook
+  behavior before inferring coverage or running a hook independently.
+- A named check can take precedence over a conventional test. Supply it in
+  `hints.checks` or use an explicit command reference such as `npm run lint`,
+  inline code for `make audit`, or `package-script/audit:catalog`. Review
+  `validation.requestedChecks` before using its commands. A name can be
+  unresolved, ambiguous, or require a source path. Use the runner, manifest,
+  and project-relative `cwd` from the returned check. The command comes from
+  the repository declaration. Review that declaration and any lifecycle hooks
+  before execution.
+- A `lifecycle.test` or `lifecycle.review` action can include
+  `validation.behavior`. `when: "requested"` reflects explicit browser intent.
+  `when: "relevant-to-task"` marks a capability for the host to use when the
+  user's task needs it. A unique lifecycle owner can supply its declared
+  preview even before a source path is known. In that case `behavior.source`
+  names the manifest that supplies the command. Use the actual host's
+  tools to observe the behavior requested by the user. When `preview` is
+  present, inspect its declaration, prerequisites, and port requirements
+  before starting it. Reuse an existing preview when available. Use the local
+  URL reported by the running server after it is ready. Host tool
+  access and command execution remain `not-observed` until the host reports
+  them. Static checks do not prove interactive behavior.
 - `graph.access` applies only if Graph evidence is needed. `host-read` requests
   access to the existing binding and retries the same command. The
   `canonical-workspace-selection` branch requires the indicated user-approved
   workspace option and revalidates project membership. Continue with native
-  tools if access is declined. A completed `no-matches` search needs no retry.
+  tools if access is declined. The scoped task query can reuse its ranked
+  candidates with a relaxed lexical threshold when the initial result is
+  empty, with fresh proof and exact file evidence. A reported `no-matches`
+  outcome is final for that query.
+- `graph.recovery` describes a withheld snapshot. It carries a reason code and,
+  when available, a short list of input findings scoped to the selected
+  project, another project, or the workspace. Use its live-source fallback for
+  ordinary local changes. For stale inputs confined to the selected project,
+  `graph.reason` can offer one retry of the original task with
+  `--refresh-if-stale`. If a workspace refresh is provided, resolve the
+  canonical workspace and run it from that root. Both paths require permission
+  to write workspace metadata and apply only when the task needs the Graph.
 
 Honor repository instructions, `grounding.sourceMutation`, and applicable Goal
 evidence. Follow governed changes and workspace validation when required by
@@ -148,7 +466,9 @@ An empty `.git` directory or invalid worktree pointer is not root evidence.
 The command does not scan or adopt child projects to guess intent. Explicitly
 selected directories remain supported for arbitrary languages and structures.
 A missing `--path` target or a nested Git/Workspai project boundary also returns
-selection recovery instead of substituting parent evidence. Ordinary monorepo
+selection recovery. This check covers the supplied path and its physical
+destination in all views, including a symlink into a nested repository.
+An oversized refusal can omit the echoed path. Ordinary monorepo
 package manifests remain eligible for closest-unit selection. For a new file,
 omit `--path` until an existing source or manifest can be selected.
 
@@ -170,7 +490,7 @@ or repeatedly requesting the same context. Keep unresolved findings visible.
 ### Packet contents and budget
 
 The command returns one project-grounding receipt, scoped Graph matches and
-lifecycle checks for the nearest manifest. It is read-only.
+lifecycle checks for the nearest manifest. It is read-only by default.
 Always pass the verified source root using `--project` in generated agent flows.
 Opening or reading a source file does not select that directory
 for the terminal. Each lifecycle stage includes `cwd`, relative to the canonical
@@ -210,12 +530,28 @@ commands never recreate the workspace themselves.
 Read component statuses independently: a `partial` task packet can contain
 usable `graph.status: "results"`. An empty completed query has
 `graph.retrieval.status: "no-matches"`; it does not use a different top-level
-Graph status. In either case the bounded query is complete; do not repeat it through MCP or CLI. If an IDE Graph tool
+Graph status. A direct Graph command with an unknown project instead returns
+`workspace.graph.scope.unknown-project`. Check the workspace binding and project
+name before retrying. In either result case the bounded query is complete; do
+not repeat it through MCP or CLI. If an IDE Graph tool
 cannot select the project folder, use the packet's CLI result or command
 pointer. If the packet itself reports Graph unavailable, use its `nextAction`
 and native source/tests; missing Graph evidence does not prove source is absent.
 A workspace intelligence refresh is workspace-wide and should run only when
 Graph evidence is necessary and that wider refresh is authorized.
+
+With permission to write canonical workspace evidence, add
+`--refresh-if-stale` when the task needs the Graph. The CLI can make one
+incremental repair for a validated snapshot whose input changes belong
+entirely to the selected project. It reuses compatible evidence for the
+other projects and checks the binding and live inputs before publishing the
+canonical Model, Graph and their project references as one transaction. A
+fresh snapshot is used directly. Missing, inaccessible or wider stale evidence
+keeps the existing recovery path. The default task route is read-only.
+
+The filesystem and Git inventories both exclude Python `__pycache__`
+directories. Running a test that writes only these caches preserves Graph
+freshness. Adding or editing a test source still changes the project inputs.
 
 If `graph.userAction.kind` is `request-project-graph-access`, first decide
 whether Graph evidence is necessary for this task. If it is, ask the user once
@@ -224,9 +560,9 @@ not guess workspace paths or scan other projects. After the user approves the
 managed central workspace, retry the same command with `--workspace-default`.
 For another workspace, use `--workspace <path>` only with the exact canonical
 root the user provides. The CLI validates that the selected workspace contract
-contains the exact project before reading its project-scoped Graph; it does
-not adopt, relink, refresh, change the selected source, or expose the absolute
-workspace path in the packet. If membership is unverified or the host denies
+contains the exact project before requesting its project-scoped Graph. The
+read still requires host access. The packet keeps the absolute
+workspace path local. If membership is unverified or the host denies
 filesystem access, do not try other roots: ask for the missing choice or host
 read permission once, then fall back to native project tools if access remains
 unavailable. Declining Graph access does not block the original project task.
@@ -266,6 +602,9 @@ API rather than joining it into shell code. `request-project-directory` means
 the original `--project` directory, or the original invocation cwd when omitted.
 Retries preserve task, host, project and known source selection. Canonical
 parent and nested-project retries rebase paths relative to that directory.
+When the retry uses `--task-stdin`, send the original task on stdin again.
+This keeps stdin requests off the process command line and avoids expanding
+large escaped task strings inside a refusal.
 No machine-local absolute path is persisted in the packet.
 Actions needing an unknown project or source identify `requiredOption` instead
 of inventing an executable placeholder. Resolve that input from the existing
@@ -375,8 +714,10 @@ and extracted-function assertions do not prove that package tests ran.
 
 New project lenses use the task command in `agentRouting.mandatoryPreflight`
 and defer remaining reads to the packet. The entry manifest's optional
-`protocol.taskContextCommand` selects this route; its original bootstrap read
-order remains available for standalone inspection and legacy consumers.
+`protocol.taskReadOrder` uses `protocol.taskContextCommand` and continues with
+the route's actions. `protocol.requiredReadOrder` remains the standalone
+bootstrap sequence for inspection and legacy consumers. For a concrete task,
+prefer the task read order when present and reuse its results.
 
 The default whole-packet budget is 32,768 UTF-8 bytes; `--max-bytes` accepts
 8,192–131,072 bytes. Components share this budget rather than fixed percentage
@@ -441,6 +782,54 @@ units. The default output budget is 8,192 UTF-8 bytes; `--max-bytes` accepts
 `insufficient-budget` and exit 2 with the required size or package-selection
 guidance; no lifecycle unit is silently dropped. An unmapped `--path` returns
 `path-not-mapped` rather than guessing a runtime or command.
+
+After the last edit, report the actual exit code and structured verdict for
+each executed check. When formatting JSON, preserve the producing command's
+exit code as well as its verdict. For browser verification, record the observed
+behavior or assertion result at the requested locale and viewport.
+
+Lifecycle units retain their own runtime and, for JavaScript packages, the
+package manager selected at the package or its declared workspace owner. When a
+supported framework probe recognizes that package, its framework key includes
+confidence and evidence type. A deeper recognized but unsupported manifest,
+such as `pubspec.yaml` for a Dart file, is reported with
+`finding.code: "unsupported-manifest"`. Review that package's native checks
+or select a check it declares explicitly.
+
+Inspect a named check directly with a verified project path and source file.
+Use `make/<name>` or `package-script/<name>` to disambiguate a native target.
+`--check` is repeatable up to three times. With `--strict`, unresolved checks
+cause exit status 2 while the JSON output retains their individual statuses.
+
+```bash
+workspai project lifecycle plan --path services/worker/main.go --check make/audit-integration --strict --json
+```
+
+For tools that lack a supported manifest adapter, commit a
+[`workspai.checks.json` catalog](../contracts/project-lifecycle-context.v1.json#/%24defs/checkCatalog)
+in the package that owns the check. The catalog is only read for requested
+names. For a known package, place it beside that package's manifest.
+
+```json
+{
+  "schemaVersion": "workspai.project-checks.v1",
+  "checks": {
+    "check-mobile": {
+      "kind": "test",
+      "executable": "flutter",
+      "args": ["test"],
+      "inputs": ["pubspec.yaml"]
+    }
+  }
+}
+```
+
+Use an executable name on the host's PATH and literal arguments. The optional
+`inputs` list names paths relative to the package and must stay within its
+boundary. Keep credentials and environment values out of the declaration.
+Planning reads the catalog without running the check or testing host
+permissions. The host resolves the executable, reviews arguments and inputs,
+and decides whether to execute for the current request.
 
 For standalone entry inspection without a concrete task, issue a receipt from
 the project directory. This is an alternative to task context, not an extra
@@ -800,20 +1189,20 @@ authored Skill files remain untouched.
 
 IDEs and agent runtimes should:
 
-1. discover the host-native instruction file;
-2. run `workspai agent bootstrap --for-agent <host> --json`;
-3. validate the receipt schema from the installed CLI contract catalog;
-4. if the receipt is degraded or blocked, disclose it and continue native
-   project work; avoid unsupported architecture or verification claims;
-5. read an active Goal handoff when it exists and applies to this project and task;
-6. use the bounded Graph query returned by `nextActions`;
-7. open only returned proofs and target source files;
-8. use governed CLI transactions where project policy or change scope requires
-   them, and report only checks that actually ran. If Graph context is absent,
-   continue with bounded native search and live source.
+1. Discover the host-native instruction file and bind the user-selected source root.
+2. For a concrete task, run the task route from the entry instructions and
+   validate it against the installed CLI contract catalog. Use standalone
+   `agent bootstrap --view agent --json` for entry inspection without a task.
+3. Check project scope, Graph status and mutation policy. Reuse scoped Graph
+   matches, applicable Goal handoffs and supplied lifecycle evidence.
+4. Follow the route's project-local actions. When Graph is unavailable, state
+   the limitation and inspect live source. Use governed changes when policy
+   or the request requires them.
+5. Run relevant checks and observe requested behavior using the actual host's
+   tools. Report results obtained after the final change.
 
 Do not infer support from the package version alone. Discover
-`projectAgentEntry` and `agentBootstrapReceipt` through
+`projectAgentEntry`, `agentTaskRoute` and `agentBootstrapReceipt` through
 `contracts/published-contract-catalog.v1.json`.
 
 ## Package boundary

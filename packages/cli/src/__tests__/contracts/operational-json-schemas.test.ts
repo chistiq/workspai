@@ -35,12 +35,40 @@ describe('operational JSON producer contracts', () => {
       },
     });
 
-    expectValid('workspace-sync.v1.json', {
+    const sync = {
       schemaVersion: 'rapidkit-workspace-sync-v1',
       workspacePath: '/work/team',
       registry: { workspacePath: '/work/team', workspaceFound: true, added: [], skipped: 1 },
       contractSynced: true,
       registrySummary: { schemaVersion: 'workspace-registry.v1', projectCount: 1 },
+    };
+    expectValid('workspace-sync.v1.json', {
+      ...sync,
+      projectLenses: { synced: 1, skipped: [] },
+    });
+    const partialSync = {
+      ...sync,
+      status: 'partial',
+      exitCode: 2,
+      projectLenses: {
+        mode: 'managed',
+        synced: 1,
+        skipped: [],
+        blockedHosts: [{ project: 'api', host: 'copilot' }],
+      },
+      consumerArtifacts: {
+        projectCount: 1,
+        baselineCreated: false,
+        freshnessSealed: true,
+        reconciledAfterGrounding: true,
+        warnings: [],
+      },
+    };
+    expectValid('workspace-sync.v1.json', partialSync);
+    expectInvalid('workspace-sync.v1.json', { ...partialSync, exitCode: 1 });
+    expectInvalid('workspace-sync.v1.json', {
+      ...partialSync,
+      consumerArtifacts: { ...partialSync.consumerArtifacts, freshnessSealed: false },
     });
   });
 

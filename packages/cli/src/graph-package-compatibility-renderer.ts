@@ -30,6 +30,17 @@ export { GRAPH_PACKAGE_COMPATIBILITY_RENDERER_VERSION } from './workspace-knowle
 const WORKSPACE_ENTITY_KIND_SET = new Set<string>(WORKSPACE_KNOWLEDGE_ENTITY_KINDS);
 const WORKSPACE_RELATION_KIND_SET = new Set<string>(WORKSPACE_KNOWLEDGE_RELATION_KINDS);
 const MAX_CANONICAL_QUALITY_DETAIL_BYTES = 8 * 1024 * 1024;
+const NPM_LIFECYCLE_STAGE = new Map([
+  ['build', 'build'],
+  ['check', 'verify'],
+  ['deploy', 'deploy'],
+  ['lint', 'lint'],
+  ['release', 'release'],
+  ['test', 'test'],
+  ['test:coverage', 'test'],
+  ['typecheck', 'typecheck'],
+  ['verify', 'verify'],
+]);
 
 const PACKAGE_KIND_TO_WORKSPACE: Readonly<Record<string, WorkspaceKnowledgeEntityKind>> =
   Object.freeze({
@@ -415,7 +426,12 @@ export function renderCanonicalGraphAsWorkspaceKnowledgeGraph(
   };
 
   for (const node of request.package.graph.nodes) {
-    let kind = workspaceEntityKind(node.kind);
+    const rendered = request.package.identityRenderings?.[node.id] ?? node.id;
+    const portable = parseRenderedPackageIdentity(rendered);
+    const scriptAt = portable?.namespace === 'npm-script' ? portable.locator.indexOf(':') : -1;
+    const script = scriptAt >= 0 ? portable?.locator.slice(scriptAt + 1) : undefined;
+    const stage = script ? NPM_LIFECYCLE_STAGE.get(script) : undefined;
+    let kind = stage ? ('lifecycle-stage' as const) : workspaceEntityKind(node.kind);
     if (!kind) {
       omittedOntology = true;
       diagnostics.push({
@@ -425,7 +441,6 @@ export function renderCanonicalGraphAsWorkspaceKnowledgeGraph(
       });
       continue;
     }
-    const rendered = request.package.identityRenderings?.[node.id] ?? node.id;
     const projected = projectPackageIdentity(rendered, node.kind, request.projectId);
     if (projected.status !== 'comparable') {
       omittedOntology = true;
@@ -437,15 +452,16 @@ export function renderCanonicalGraphAsWorkspaceKnowledgeGraph(
       continue;
     }
     if (projected.kind) kind = workspaceEntityKind(projected.kind) ?? kind;
-    const portable = parseRenderedPackageIdentity(rendered);
     const externalDependency = kind === 'package' && portable?.locator.startsWith('dependency:');
     if (externalDependency) kind = 'module';
     const entityId = node.id;
     const language = kind === 'language' ? projected.identity.split(':').at(-1) : undefined;
     const label =
-      kind === 'project'
-        ? request.projectId
-        : projected.identity.replace(/^(?:package:npm:|module:|file:|document:)/u, '');
+      stage && script
+        ? script
+        : kind === 'project'
+          ? request.projectId
+          : projected.identity.replace(/^(?:package:npm:|module:|file:|document:)/u, '');
     entityIds.set(node.id, entities.length);
     entities.push({
       id: entityId,
@@ -462,6 +478,7 @@ export function renderCanonicalGraphAsWorkspaceKnowledgeGraph(
         packageKind: node.kind,
         renderer: GRAPH_PACKAGE_COMPATIBILITY_RENDERER_VERSION,
         ...(language ? { language } : {}),
+        ...(stage ? { stage, mechanism: 'npm-script' } : {}),
         ...(kind === 'module' ? { specifier: label } : {}),
         ...(externalDependency ? { external: true } : {}),
         ...(kind === 'package' ? { name: label } : {}),
@@ -496,7 +513,11 @@ export function renderCanonicalGraphAsWorkspaceKnowledgeGraph(
     },
     (appendProofLinks) => {
       for (const edge of request.package.graph.edges) {
-        const kind = workspaceRelationKind(edge.relation);
+        const target = entitiesById.get(edge.to);
+        const kind =
+          edge.relation === 'declares' && target?.attributes.mechanism === 'npm-script'
+            ? 'contains'
+            : workspaceRelationKind(edge.relation);
         if (!kind) {
           omittedOntology = true;
           diagnostics.push({
@@ -558,6 +579,20 @@ export function renderCanonicalGraphAsWorkspaceKnowledgeGraph(
 
   const packageInputsDigest = request.package.graph.generation.inputsDigest.value;
   for (const relation of relations) {
+    if (relation.kind === 'defines') {
+      const artifact = entitiesById.get(relation.from)?.attributes.artifact;
+      const symbol = entitiesById.get(relation.to);
+      if (
+        symbol?.kind === 'symbol' &&
+        typeof artifact === 'string' &&
+        relation.proofIds.some((id) => {
+          const ordinal = proofOrdinals.get(id);
+          return ordinal !== undefined && proofs[ordinal].artifact === artifact;
+        })
+      ) {
+        symbol.attributes.artifact = artifact;
+      }
+    }
     if (relation.kind !== 'uses-language') continue;
     const language = entitiesById.get(relation.to)?.attributes.language;
     const subject = entitiesById.get(relation.from);

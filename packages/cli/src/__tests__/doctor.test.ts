@@ -65,7 +65,17 @@ describe('Doctor Command', () => {
         const payload = log.mock.calls
           .map((call) => call[0])
           .find((value) => typeof value === 'string' && value.trim().startsWith('{')) as string;
-        expect(JSON.parse(payload).project.depsInstalled).toBe(expected);
+        const { project } = JSON.parse(payload);
+        expect(project.depsInstalled).toBe(expected);
+        if (expected) {
+          expect(project.probes).toContainEqual(
+            expect.objectContaining({
+              id: 'runtime-dependency-materialization',
+              applicability: 'not-applicable',
+              reason: expect.stringContaining('package.json'),
+            })
+          );
+        }
       } finally {
         process.chdir(originalCwd);
         log.mockRestore();
@@ -73,11 +83,141 @@ describe('Doctor Command', () => {
       }
     }
   );
+  it.each([
+    { scenario: 'plain manifest', extra: '', expected: true },
+    { scenario: 'empty dependencies', extra: 'dependencies = []', expected: true },
+    { scenario: 'required package', extra: 'dependencies = ["requests"]', expected: false },
+    { scenario: 'dynamic metadata', extra: 'dynamic = ["dependencies"]', expected: false },
+    {
+      scenario: 'optional extras',
+      extra: '[project.optional-dependencies]\ntest = ["pytest"]',
+      expected: false,
+    },
+    {
+      scenario: 'dependency groups',
+      extra: '[dependency-groups]\ndev = ["ruff"]',
+      expected: false,
+    },
+    {
+      scenario: 'workspace owner',
+      extra: '[tool.uv.workspace]\nmembers = ["packages/*"]',
+      expected: false,
+    },
+    { scenario: 'malformed TOML', extra: 'dependencies = [', expected: false },
+    { scenario: 'malformed dependencies', extra: 'dependencies = {}', expected: false },
+    { scenario: 'external requirements', extra: '', file: 'requirements-dev.txt', expected: false },
+    { scenario: 'unverified interpreter', extra: '', broken: true, expected: false },
+    { scenario: 'kit layout', extra: '', kit: true, expected: false },
+  ])('checks Python dependency and layout ownership for $scenario', async (input) => {
+    const root = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'doctor-python-layout-'));
+    const originalCwd = process.cwd();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      await fsExtra.outputJson(path.join(root, '.workspai/project.json'), {
+        name: 'native-tool',
+        runtime: 'python',
+        ...(input.kit
+          ? { kit_name: 'fastapi.standard', module_support: true }
+          : { adoption: { managed_by: 'workspai', mode: 'linked' }, module_support: false }),
+      });
+      await fsExtra.outputFile(
+        path.join(root, 'pyproject.toml'),
+        '[project]\nname = "native-tool"\nversion = "1.0.0"\n' + input.extra
+      );
+      if (input.file) await fsExtra.outputFile(path.join(root, input.file), 'pytest\n');
+      await fsExtra.outputFile(path.join(root, 'src/tools/example.py'), 'value = 1\n');
+      await fsExtra.outputFile(path.join(root, 'modules/local/example.py'), 'value = 2\n');
+      await fsExtra.outputFile(path.join(root, '.venv/bin/python'), '');
+      mockedExeca.mockImplementation(async (_command: string, args?: string[]) => ({
+        stdout: args?.[0] === '--version' ? 'Python 3.13.5' : '',
+        stderr: '',
+        exitCode: args?.[0] === '--version' && !input.broken ? 0 : 1,
+      }));
+      process.chdir(root);
+      const { runDoctor } = await import('../doctor.js');
+      await runDoctor({ project: true, json: true, fresh: true });
+      const raw = log.mock.calls
+        .map((call) => call[0])
+        .find((value) => typeof value === 'string' && value.trim().startsWith('{')) as string;
+      const { project } = JSON.parse(raw);
+      expect(project.depsInstalled).toBe(input.expected);
+      if (input.kit) {
+        expect(project.missingModules).toEqual(['src/__init__.py', 'modules/local/__init__.py']);
+      } else {
+        expect(project.issues).not.toContainEqual(expect.stringContaining('Missing module init'));
+      }
+      if (input.expected) {
+        expect(project.issues).not.toContain('Dependencies not installed');
+        expect(project.probes).toContainEqual(
+          expect.objectContaining({
+            id: 'runtime-dependency-materialization',
+            status: 'pass',
+            applicability: 'not-applicable',
+            reason: expect.stringContaining('pyproject.toml'),
+          })
+        );
+      }
+    } finally {
+      process.chdir(originalCwd);
+      log.mockRestore();
+      await fsExtra.remove(root);
+    }
+  });
+
   it('rejects conflicting programmatic scopes before collecting evidence', async () => {
     const { runDoctor } = await import('../doctor.js');
     await expect(runDoctor({ workspace: true, project: true })).rejects.toThrow(
       'scopes are mutually exclusive'
     );
+  });
+
+  it('distinguishes a local Go version mismatch from a missing toolchain', async () => {
+    const root = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'doctor-go-toolchain-'));
+    const originalCwd = process.cwd();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      vi.stubEnv('GOTOOLCHAIN', 'local');
+      await fsExtra.outputFile(
+        path.join(root, 'go.mod'),
+        'module example.net/retry\n\ngo 1.27.4\n'
+      );
+      mockedExeca.mockImplementation(async (command: string) => ({
+        stdout: command === 'go' ? 'go version go1.26.2 linux/amd64' : '',
+        stderr: '',
+        exitCode: 0,
+      }));
+      process.chdir(root);
+      const { runDoctor } = await import('../doctor.js');
+      await runDoctor({ project: true, json: true, fresh: true });
+
+      expect(mockedExeca).toHaveBeenCalledWith(
+        'go',
+        ['version'],
+        expect.objectContaining({
+          cwd: process.cwd(),
+          env: { GOTOOLCHAIN: 'local', GOWORK: 'off' },
+        })
+      );
+      const payload = JSON.parse(
+        log.mock.calls
+          .map(([value]) => value)
+          .find((value) => typeof value === 'string' && value.trim().startsWith('{'))
+      );
+      expect(payload.project.probes).toContainEqual(
+        expect.objectContaining({
+          id: 'adapter-go-toolchain',
+          status: 'fail',
+          scope: 'project-scoped',
+          reason: 'Local Go 1.26.2 is below go.mod minimum 1.27.4.',
+        })
+      );
+      expect(payload.summary.verdict).toBe('blocked');
+    } finally {
+      process.chdir(originalCwd);
+      log.mockRestore();
+      vi.unstubAllEnvs();
+      await fsExtra.remove(root);
+    }
   });
   beforeEach(() => {
     vi.clearAllMocks();
@@ -2939,7 +3079,7 @@ describe('Doctor Command', () => {
         return { stdout: 'RapidKit Version: 0.3.9', stderr: '', exitCode: 0 } as any;
       }
       if (cmd === 'go' && args?.[0] === 'version') {
-        throw new Error('go not found');
+        throw Object.assign(new Error('go not found'), { code: 'ENOENT' });
       }
       return { stdout: '', stderr: '', exitCode: 0 } as any;
     });
@@ -2971,7 +3111,13 @@ describe('Doctor Command', () => {
       expect(jsonLine).toBeDefined();
       const payload = JSON.parse(jsonLine as string);
       const project = payload.projects.find((item: { name?: string }) => item.name === 'go-api');
-      expect(project.issues).toContain('Go toolchain not found — install from https://go.dev/dl/');
+      expect(project.probes).toContainEqual(
+        expect.objectContaining({
+          id: 'adapter-go-toolchain',
+          status: 'fail',
+          reason: 'Go is missing from PATH.',
+        })
+      );
       expect(project.fixCommands).not.toContain('https://go.dev/dl/');
       expect(
         payload.remediationPlan.steps.some(

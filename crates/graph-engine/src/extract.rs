@@ -157,12 +157,12 @@ impl ExtractError {
     }
 }
 
-/// Line-oriented declaration scan matching the TypeScript matrix extractor.
+/// Bounded declaration scan sharing local bindings with the source pipeline.
 pub fn matrix_structural_code_view(source: &str, language: Language) -> String {
     mask_non_code(source, language)
 }
 
-/// Line-oriented declaration scan matching the TypeScript matrix extractor.
+/// Bounded declaration scan sharing local bindings with the source pipeline.
 pub fn extract_declarations(
     source: &str,
     language: Language,
@@ -194,7 +194,93 @@ pub fn extract_declarations(
             return Err(ExtractError::TooManyDeclarations);
         }
     }
+    if language == Language::Node {
+        append_flat_bindings(&masked, &mut findings)?;
+        findings.sort_by_key(|item| item.line);
+    }
     Ok(findings)
+}
+
+/// Extend discovery from the already masked syntax channel. These local
+/// values carry no visibility or callable flags. Reject the entire binding
+/// when any field is a default expression, a nested pattern or computed.
+pub(crate) fn append_flat_bindings(
+    code: &str,
+    declarations: &mut Vec<Declaration>,
+) -> Result<(), ExtractError> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    if !code.contains('{') {
+        return Ok(());
+    }
+    static START: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^[\t ]*(?:export[\t ]+)?(?:const|let|var)[\t ]+\{")
+            .expect("flat declaration start")
+    });
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[$_\p{ID_Start}][$\x{200c}\x{200d}\p{ID_Continue}]*$")
+            .expect("ECMAScript identifier")
+    });
+    let identifier =
+        |value: &str| value.len() <= 320 && NAME.is_match(value) && value.chars().count() <= 80;
+    let mut line = 1u32;
+    let mut offset = 0;
+    for start in START.find_iter(code) {
+        let rest = &code[start.end()..];
+        let Some(end) = rest
+            .as_bytes()
+            .iter()
+            .take(4097)
+            .position(|b| matches!(b, b'{' | b'}'))
+        else {
+            continue;
+        };
+        if rest.as_bytes()[end] != b'}' {
+            continue;
+        }
+        let Some(rhs) = rest[end + 1..].trim_start().strip_prefix('=') else {
+            continue;
+        };
+        if rhs.starts_with(['=', '>']) {
+            continue;
+        }
+        let fields = rest[..end].trim_end();
+        let fields = fields.strip_suffix(',').unwrap_or(fields);
+        let names = fields
+            .split(',')
+            .map(|field| {
+                let field = field.trim();
+                let local = if let Some((key, value)) = field.split_once(':') {
+                    if !identifier(key.trim()) {
+                        return None;
+                    }
+                    value.trim()
+                } else {
+                    field.strip_prefix("...").unwrap_or(field).trim()
+                };
+                identifier(local).then_some(local)
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(names) = names else {
+            continue;
+        };
+        line += code[offset..start.start()]
+            .bytes()
+            .filter(|b| *b == b'\n')
+            .count() as u32;
+        offset = start.start();
+        for name in names {
+            if declarations.len() >= MAX_DECLARATIONS {
+                return Err(ExtractError::TooManyDeclarations);
+            }
+            declarations.push(Declaration {
+                name: name.to_owned(),
+                line,
+                kind: DeclarationKind::Value,
+            });
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn match_line_declaration(
@@ -828,6 +914,21 @@ mod tests {
             .into_iter()
             .map(|item| item.name)
             .collect()
+    }
+
+    #[test]
+    fn declaration_locations_agree_with_the_pipeline_for_local_bindings() {
+        let declarations = extract_declarations(
+            "/* const {hidden} = fake; */\nconst { original: alias, value } = source;\nconst tail = value;",
+            Language::Node,
+        ).unwrap();
+        assert_eq!(
+            declarations
+                .iter()
+                .map(|d| (d.name.as_str(), d.line))
+                .collect::<Vec<_>>(),
+            [("alias", 2), ("value", 2), ("tail", 3)]
+        );
     }
 
     #[test]

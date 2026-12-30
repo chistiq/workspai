@@ -162,9 +162,10 @@ describe('project workspace binding', () => {
     expect(first).toContain('--for-agent copilot');
     expect(first).toContain('--project "<verified source root>" --view route');
     expect(first).toContain('`execution.projectRoot.relativePath`');
-    expect(first).toContain("use each action's cwd explicitly");
-    expect(first).toContain('Include `--path` for a known relevant test file.');
-    expect(first).toContain('Reuse candidates and applicable test actions.');
+    expect(first).toContain("set the tool's working directory before running");
+    expect(first).toContain('Include `--path` for a known test or source file.');
+    expect(first).toContain('Reuse candidates and checks in `actions`.');
+    expect(first).toContain('Confirm the source belongs to the reported manifest.');
     expect(result.hostCoverage?.find((host) => host.id === 'copilot')).toMatchObject({
       discovery: 'native',
       status: 'ready',
@@ -1143,7 +1144,7 @@ describe('project workspace binding', () => {
     expect(context.agentRouting).toMatchObject({
       enforcement: 'required',
       mandatoryPreflight: {
-        command: 'workspai agent context --task "<user request>" --for-agent generic --project .',
+        command: 'workspai agent context --task-stdin --for-agent generic --project . --view route',
         successCondition: 'ready-or-disclosed-partial',
       },
       workspaceLocator: {
@@ -1194,13 +1195,14 @@ describe('project workspace binding', () => {
     expect(agents).toContain('Workspace identity: `workspace` (logical name');
     expect(agents).toContain('workspai agent context --task');
     expect(agents).toContain('--project "<verified source root>" --view route');
-    expect(agents).toContain('Before source search or implementation/test reads');
+    expect(agents).toContain('never interpolate it into shell syntax.');
+    expect(agents).toContain('Before source discovery');
     expect(agents).not.toContain("JSON.parse(fs.readFileSync(file, 'utf8'))");
     expect(agents.toLowerCase()).toContain(
       'do not repeat bootstrap, membership lookup or graph retrieval'
     );
     expect(agents).toContain('--project "<verified source root>"');
-    expect(agents).toContain('Compare `scope` with the user target');
+    expect(agents).toContain('Check `status` and `scope`; follow `recovery` once.');
     expect(agents).not.toContain("Follow the receipt's `requiredReadOrder` exactly");
     expect(agents).toContain('`workspace:` paths belong to the canonical workspace');
     expect(agents.startsWith('<!-- WORKSPAI:PROJECT-GROUNDING:START -->')).toBe(true);
@@ -1238,7 +1240,7 @@ describe('project workspace binding', () => {
       schemaVersion: 'workspai.agent-entry.v1',
       protocol: {
         taskContextCommand:
-          'workspai agent context --task "<user request>" --for-agent generic --project . --view route',
+          'workspai agent context --task-stdin --for-agent generic --project . --view route',
       },
       workspace: {
         identityIsFilesystemPath: false,

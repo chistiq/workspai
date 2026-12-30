@@ -16,7 +16,8 @@ function isIgnorableFsyncError(error: unknown): boolean {
  */
 export async function replaceExistingPathWithTemporary(
   temporaryPath: string,
-  targetPath: string
+  targetPath: string,
+  markChanged?: () => void
 ): Promise<void> {
   try {
     await fsExtra.rename(temporaryPath, targetPath);
@@ -25,8 +26,12 @@ export async function replaceExistingPathWithTemporary(
     if (code !== 'EEXIST' && code !== 'EPERM') {
       throw error;
     }
+    // Overwrite can remove the destination even when the move fails.
+    markChanged?.();
     await fsExtra.move(temporaryPath, targetPath, { overwrite: true });
+    return;
   }
+  markChanged?.();
 }
 
 export async function replaceFileAtomically(targetPath: string, contents: string): Promise<void> {

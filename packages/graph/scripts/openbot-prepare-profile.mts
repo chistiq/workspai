@@ -5,9 +5,7 @@ import { buildNodeRepoGraph, createGraphProductBuildSession } from '../src/adapt
 import { disposeResidentSessions } from '../src/application/native-partition-session.ts';
 import { resolveComposeBinary } from '../src/application/owned-composition.ts';
 
-const openBotRoot =
-  process.env.WORKSPAI_GRAPH_OPENBOT_ROOT ??
-  '/home/opendesxi/Documents/InWork/Reference/OpenBot';
+const openBotRoot = process.env.WORKSPAI_GRAPH_OPENBOT_ROOT ?? '';
 if (!resolveComposeBinary() || !existsSync(openBotRoot)) {
   console.error('skip');
   process.exit(0);

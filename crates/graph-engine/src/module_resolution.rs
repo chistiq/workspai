@@ -2,7 +2,8 @@
 //! Specifier→inventory binding only; identity admission stays on the host.
 
 use crate::extract::Language;
-use std::collections::HashSet;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModuleSpecifierClass {
@@ -110,6 +111,10 @@ pub fn resolve_ecmascript_module_locator(
     }
     let candidate =
         resolve_relative_portable_locator(directory_of_locator(from_locator), specifier)?;
+    resolve_ecmascript_candidate(candidate, available)
+}
+
+fn resolve_ecmascript_candidate(candidate: String, available: &HashSet<String>) -> Option<String> {
     if available.contains(&candidate) {
         return Some(candidate);
     }
@@ -137,6 +142,137 @@ pub fn resolve_ecmascript_module_locator(
         }
     }
     None
+}
+
+#[derive(Default)]
+pub(crate) struct CompilerAliases(HashMap<String, Vec<CompilerAlias>>);
+
+struct CompilerAlias {
+    prefix: String,
+    suffix: Option<String>,
+    targets: Vec<String>,
+    base: String,
+}
+
+fn local_compiler_path(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('/')
+        && !value
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || matches!(byte, b'\\' | b':'))
+}
+
+impl CompilerAliases {
+    pub(crate) fn from_configs(configs: Vec<(String, Value)>) -> Self {
+        let mut directories = HashMap::new();
+        for (locator, config) in configs {
+            let directory = directory_of_locator(&locator);
+            // Host sends tsconfig before jsconfig when both exist.
+            directories.entry(directory.to_owned()).or_insert_with(|| {
+                let options = &config["compilerOptions"];
+                let base = match options.get("baseUrl") {
+                    Some(Value::String(value)) if local_compiler_path(value) => value.as_str(),
+                    None if config.get("extends").is_none() => ".",
+                    _ => return Vec::new(),
+                };
+                let Some(base) =
+                    join_portable_locator_path(directory, &format!("{base}/.workspai-base"))
+                else {
+                    return Vec::new();
+                };
+                let base = directory_of_locator(&base);
+                let Some(paths) = options["paths"]
+                    .as_object()
+                    .filter(|paths| paths.len() <= 512)
+                else {
+                    return Vec::new();
+                };
+                let mut mappings = Vec::new();
+                for (key, values) in paths {
+                    if !local_compiler_path(key) || key.len() > 256 {
+                        continue;
+                    }
+                    let (prefix, suffix) = key
+                        .split_once('*')
+                        .map_or((key.as_str(), None), |(p, s)| (p, Some(s)));
+                    if suffix.is_some_and(|s| s.contains('*')) {
+                        continue;
+                    }
+                    let Some(values) = values.as_array().filter(|values| values.len() <= 16) else {
+                        continue;
+                    };
+                    let targets: Vec<_> = values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|target| {
+                            target.len() <= 1024
+                                && local_compiler_path(target)
+                                && target.matches('*').count() <= 1
+                        })
+                        .map(str::to_owned)
+                        .collect();
+                    if !targets.is_empty() {
+                        mappings.push(CompilerAlias {
+                            prefix: prefix.to_owned(),
+                            suffix: suffix.map(str::to_owned),
+                            targets,
+                            base: base.to_owned(),
+                        });
+                    }
+                }
+                mappings.sort_by_key(|mapping| {
+                    (
+                        mapping.suffix.is_some(),
+                        std::cmp::Reverse(mapping.prefix.len()),
+                    )
+                });
+                mappings
+            });
+        }
+        Self(directories)
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        importer: &str,
+        specifier: &str,
+        language: Language,
+        available: &HashSet<String>,
+    ) -> Option<String> {
+        let direct = resolve_local_specifier(importer, specifier, language, available);
+        if direct.is_some()
+            || language != Language::Node
+            || self.0.is_empty()
+            || classify_module_specifier(specifier) != ModuleSpecifierClass::Package
+            || !local_compiler_path(specifier)
+        {
+            return direct;
+        }
+        let mut directory = directory_of_locator(importer);
+        let mappings = loop {
+            if let Some(mappings) = self.0.get(directory) {
+                break mappings;
+            }
+            if directory.is_empty() {
+                return None;
+            }
+            directory = directory_of_locator(directory);
+        };
+        let (mapping, matched) = mappings.iter().find_map(|mapping| {
+            let rest = specifier.strip_prefix(&mapping.prefix)?;
+            let matched = match &mapping.suffix {
+                Some(suffix) => rest.strip_suffix(suffix)?,
+                None if rest.is_empty() => "",
+                None => return None,
+            };
+            Some((mapping, matched))
+        })?;
+        mapping.targets.iter().find_map(|target| {
+            let expanded = target.replacen('*', matched, 1);
+            let locator = join_portable_locator_path(&mapping.base, &expanded)?;
+            resolve_ecmascript_candidate(locator, available)
+        })
+    }
 }
 
 pub fn resolve_python_module_locator<'a>(
@@ -254,6 +390,45 @@ pub fn resolve_local_specifier(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compiler_paths_resolve_only_owned_inventory_with_nearest_config() {
+        let configs = vec![
+            (
+                "tsconfig.json".into(),
+                serde_json::json!({
+                    "compilerOptions": { "paths": {
+                        "@/*": ["./src/*"],
+                        "@/direct": ["./src/direct.ts"],
+                        "@/escape": ["../foreign"]
+                    } }
+                }),
+            ),
+            (
+                "nested/tsconfig.json".into(),
+                serde_json::json!({"extends":"external"}),
+            ),
+        ];
+        let aliases = CompilerAliases::from_configs(configs);
+        let available = ["src/format.ts", "src/direct.ts", "foreign.ts"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let resolve =
+            |from, specifier| aliases.resolve(from, specifier, Language::Node, &available);
+        assert_eq!(
+            resolve("src/entry.ts", "@/format.js").as_deref(),
+            Some("src/format.ts")
+        );
+        assert_eq!(
+            resolve("src/entry.ts", "@/direct").as_deref(),
+            Some("src/direct.ts")
+        );
+        assert_eq!(resolve("nested/entry.ts", "@/format"), None);
+        assert_eq!(resolve("src/entry.ts", "@/escape"), None);
+        assert_eq!(resolve("src/entry.ts", "@/../../foreign"), None);
+        assert_eq!(resolve("src/entry.ts", "external"), None);
+    }
 
     #[test]
     fn literal_matrix_imports_bind_inventory_and_reject_missing_or_escape() {

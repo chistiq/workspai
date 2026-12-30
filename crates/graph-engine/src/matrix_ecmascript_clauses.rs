@@ -51,6 +51,12 @@ fn node_language(language: Language) -> bool {
     matches!(language, Language::Node | Language::Unspecified)
 }
 
+fn compiler_alias_candidate(specifier: &str) -> bool {
+    use crate::module_resolution::{classify_module_specifier, ModuleSpecifierClass};
+    classify_module_specifier(specifier) == ModuleSpecifierClass::Package
+        && !specifier.contains(':')
+}
+
 pub fn ecmascript_reexport_clauses(
     source: &str,
     language: Language,
@@ -73,12 +79,13 @@ pub fn ecmascript_reexport_clauses_with_code_view(
     let Some(channel) = ValidatedCodeChannel::new(source, code_view) else {
         return Vec::new();
     };
-    ecmascript_reexport_clauses_with_channel(language, &channel)
+    ecmascript_reexport_clauses_with_channel(language, &channel, false)
 }
 
 pub(crate) fn ecmascript_reexport_clauses_with_channel(
     language: Language,
     channel: &ValidatedCodeChannel<'_>,
+    include_compiler_aliases: bool,
 ) -> Vec<EcmascriptReexportClause> {
     let source = channel.source();
     if !node_language(language) {
@@ -98,7 +105,9 @@ pub(crate) fn ecmascript_reexport_clauses_with_channel(
                 return;
             }
             let specifier = star_spec.as_str();
-            if !specifier.starts_with('.') {
+            if !specifier.starts_with('.')
+                && (!include_compiler_aliases || !compiler_alias_candidate(specifier))
+            {
                 return;
             }
             star_clauses.push(EcmascriptReexportClause {
@@ -115,7 +124,9 @@ pub(crate) fn ecmascript_reexport_clauses_with_channel(
         }
         let body = caps.get(2).map(|x| x.as_str()).unwrap_or("");
         let specifier = caps.get(3).map(|x| x.as_str()).unwrap_or("");
-        if !specifier.starts_with('.') {
+        if !specifier.starts_with('.')
+            && (!include_compiler_aliases || !compiler_alias_candidate(specifier))
+        {
             return;
         }
         let names = parse_reexport_name_list(body);
@@ -152,12 +163,13 @@ pub fn ecmascript_import_clauses_with_code_view(
     let Some(channel) = ValidatedCodeChannel::new(source, code_view) else {
         return Vec::new();
     };
-    ecmascript_import_clauses_with_channel(language, &channel)
+    ecmascript_import_clauses_with_channel(language, &channel, false)
 }
 
 pub(crate) fn ecmascript_import_clauses_with_channel(
     language: Language,
     channel: &ValidatedCodeChannel<'_>,
+    include_compiler_aliases: bool,
 ) -> Vec<EcmascriptImportClause> {
     let source = channel.source();
     if !node_language(language) {
@@ -181,7 +193,9 @@ pub(crate) fn ecmascript_import_clauses_with_channel(
             return;
         }
         let specifier = caps.get(2).map(|x| x.as_str()).unwrap_or("");
-        if !specifier.starts_with('.') {
+        if !specifier.starts_with('.')
+            && (!include_compiler_aliases || !compiler_alias_candidate(specifier))
+        {
             return;
         }
         let names = parse_import_clause_names(clause).unwrap_or_default();
@@ -641,8 +655,8 @@ mod tests {
             if shared {
                 let channel = ValidatedCodeChannel::new(&source, &view).unwrap();
                 (
-                    ecmascript_import_clauses_with_channel(Language::Node, &channel),
-                    ecmascript_reexport_clauses_with_channel(Language::Node, &channel),
+                    ecmascript_import_clauses_with_channel(Language::Node, &channel, false),
+                    ecmascript_reexport_clauses_with_channel(Language::Node, &channel, false),
                     ecmascript_module_specifiers_with_channel(Language::Node, &channel, 4096),
                     has_computed_module_call_with_channel(&channel),
                 )
@@ -687,11 +701,11 @@ mod tests {
         let view = matrix_structural_code_view(source, Language::Node);
         let channel = ValidatedCodeChannel::new(source, &view).unwrap();
         assert_eq!(
-            ecmascript_import_clauses_with_channel(Language::Node, &channel),
+            ecmascript_import_clauses_with_channel(Language::Node, &channel, false),
             ecmascript_import_clauses_with_code_view(source, Language::Node, &view)
         );
         assert_eq!(
-            ecmascript_reexport_clauses_with_channel(Language::Node, &channel),
+            ecmascript_reexport_clauses_with_channel(Language::Node, &channel, false),
             ecmascript_reexport_clauses_with_code_view(source, Language::Node, &view)
         );
         assert_eq!(

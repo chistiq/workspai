@@ -60,10 +60,12 @@ import {
 const packageRoot = fileURLToPath(new URL('..', import.meta.url));
 const repositoryRoot = join(packageRoot, '../..');
 const requireFromPackage = createRequire(join(packageRoot, 'package.json'));
-const openBotRoot =
-  process.env.WORKSPAI_GRAPH_OPENBOT_ROOT ?? '/tmp/workspai-openbot-clean-ba3ab6e4';
+const openBotRoot = process.env.WORKSPAI_GRAPH_OPENBOT_ROOT ?? '';
+if (!openBotRoot || !existsSync(openBotRoot)) {
+  throw new Error('Set WORKSPAI_GRAPH_OPENBOT_ROOT to an existing reference checkout.');
+}
 const OUT =
-  process.env.WORKSPAI_GRAPH_SAFE_PATH_OUT ?? '/tmp/workspai-openbot-safe-path-measure.json';
+  process.env.WORKSPAI_GRAPH_SAFE_PATH_OUT ?? join(tmpdir(), 'workspai-openbot-safe-path-measure.json');
 const MODE = (process.env.WORKSPAI_GRAPH_SAFE_PATH_MODE ?? 'baseline').trim();
 if (MODE === 'structural' || MODE === 'call-graph') {
   throw new Error(

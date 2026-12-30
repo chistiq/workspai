@@ -109,7 +109,7 @@ export const SOURCE_DECLARATIONS_PROVIDER_ID = 'workspai.graph.provider.source-d
  * manifest, so an unversioned implementation change would otherwise reuse
  * stale facts.
  */
-export const GRAPH_SOURCE_DECLARATIONS_PROVIDER_VERSION = '0.1.3-candidate' as const;
+export const GRAPH_SOURCE_DECLARATIONS_PROVIDER_VERSION = '0.1.4-candidate' as const;
 
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
 const MAX_FACTS = 500_000;

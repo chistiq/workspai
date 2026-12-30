@@ -7,6 +7,7 @@ import {
   GRAPH_WORKSPACE_SNAPSHOT_MAX_BYTES,
   hashNodeWorkspaceSnapshot,
   readNodeWorkspaceSnapshot,
+  snapshotLimitForHeap,
 } from '../../src/adapters/node/workspace-snapshot-hash.js';
 
 function oracle(raw: string): string {
@@ -27,6 +28,13 @@ function oracle(raw: string): string {
 }
 
 describe('native persisted snapshot integrity', () => {
+  it('only admits larger streamed files with a large heap and keeps the upper bound', () => {
+    const gib = 1024 ** 3;
+    for (const heap of [0, NaN, Infinity, 4 * gib, 8 * gib - 1])
+      expect(snapshotLimitForHeap(heap)).toBe(gib);
+    for (const heap of [8 * gib, 32 * gib]) expect(snapshotLimitForHeap(heap)).toBe(2 * gib);
+  });
+
   const roots: string[] = [];
   afterEach(async () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -117,6 +125,11 @@ describe('native persisted snapshot integrity', () => {
     expect(await readNodeWorkspaceSnapshot(file)).toEqual({
       value: JSON.parse(raw),
       bodyDigest: oracle(raw),
+    });
+    expect(await readNodeWorkspaceSnapshot(file, { includeFileDigest: true })).toEqual({
+      value: JSON.parse(raw),
+      bodyDigest: oracle(raw),
+      fileDigest: createHash('sha256').update(raw).digest('hex'),
     });
     await writeFile(file, '{"bad":01}');
     expect(await readNodeWorkspaceSnapshot(file)).toBeNull();

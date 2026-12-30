@@ -1,0 +1,290 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://workspai.dev/schemas/workspace-intelligence/agent-capability-catalog.v1.json",
+  "title": "Workspai agent capability catalog",
+  "description": "Versioned, model-neutral declarations for Workspai CLI, task routes, and host-contributed tools. Support declarations never imply host availability, authorization, invocation, or verification.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "catalogVersion",
+    "capabilityCount",
+    "offset",
+    "limit",
+    "returnedCount",
+    "capabilities"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "workspai.agent-capability-catalog.v1"
+    },
+    "catalogVersion": {
+      "const": 1
+    },
+    "capabilityCount": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Total number of descriptors matching the filters, before pagination."
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100000
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 25
+    },
+    "returnedCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25,
+      "description": "Number of descriptors returned on this page."
+    },
+    "nextOffset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100000
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/capability"
+      }
+    }
+  },
+  "$defs": {
+    "binding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "server",
+            "name"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "mcp"
+            },
+            "server": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "actionId",
+            "schemaRef"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "agent-task-route"
+            },
+            "actionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "schemaRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "executable",
+            "argv",
+            "cwdAnchor"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "cli"
+            },
+            "executable": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "argv": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "maxItems": 64
+            },
+            "cwdAnchor": {
+              "enum": [
+                "project-root",
+                "workspace-root",
+                "resource-root"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "protocol",
+            "host",
+            "name"
+          ],
+          "properties": {
+            "protocol": {
+              "const": "host-tool"
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          }
+        }
+      ]
+    },
+    "capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "revision",
+        "title",
+        "description",
+        "owner",
+        "scopes",
+        "effects",
+        "support",
+        "approval",
+        "bindings",
+        "verification"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "owner": {
+          "enum": [
+            "workspai-cli",
+            "project-runtime",
+            "agent-host",
+            "external-service"
+          ]
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "cli",
+              "workspace",
+              "project",
+              "resource",
+              "external"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "effects": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "read",
+              "workspace-metadata-write",
+              "source-write",
+              "execute-project-check",
+              "execute-command",
+              "external-read",
+              "external-write",
+              "verify-evidence"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "support": {
+          "enum": [
+            "supported",
+            "host-dependent",
+            "runtime-detected"
+          ]
+        },
+        "approval": {
+          "enum": [
+            "host-policy",
+            "policy-dependent",
+            "governed-cli-approval"
+          ]
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/binding"
+          },
+          "minItems": 1
+        },
+        "inputSchema": {
+          "type": "object"
+        },
+        "outputSchema": {
+          "type": "object"
+        },
+        "outputSchemaRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "verification": {
+          "enum": [
+            "not-applicable",
+            "result-evidence",
+            "independent-check-required"
+          ]
+        }
+      }
+    }
+  }
+}

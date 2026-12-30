@@ -811,6 +811,9 @@ pub fn execute(input: &[u8]) -> Result<Vec<u8>, ()> {
         return crate::workspace_search::score(&request);
     }
     match request.get("operation").and_then(Value::as_str) {
+        Some("workspace-test-source-references") => {
+            return crate::source_language::test_references(&request);
+        }
         Some("workspace-proof-links-begin") => {
             return crate::workspace_proof_links::begin(&request)
         }

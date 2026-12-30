@@ -2016,12 +2016,18 @@ async function inferModelDependencyGraph(
   }
 }
 
+type WorkspaceModelWriteOptions = {
+  refreshKnowledgeGraph?: boolean;
+  beforePublish?: (graph: WorkspaceKnowledgeGraph) => Promise<void>;
+  removeLegacyProjectGraphs?: boolean;
+};
+
 export async function writeWorkspaceModel(
   model: WorkspaceModel,
   workspacePath: string,
-  _options: { refreshKnowledgeGraph?: boolean } = {}
+  options: WorkspaceModelWriteOptions = {}
 ): Promise<string> {
-  const written = await writeWorkspaceModelWithGraph(model, workspacePath, _options);
+  const written = await writeWorkspaceModelWithGraph(model, workspacePath, options);
   return written.modelPath;
 }
 
@@ -2029,7 +2035,7 @@ export async function writeWorkspaceModel(
 export async function writeWorkspaceModelWithGraph(
   model: WorkspaceModel,
   workspacePath: string,
-  _options: { refreshKnowledgeGraph?: boolean } = {}
+  options: WorkspaceModelWriteOptions = {}
 ): Promise<{ modelPath: string; knowledgeGraph: WorkspaceKnowledgeGraph }> {
   const contract = model.contracts.exists ? await loadWorkspaceContractSafely(workspacePath) : null;
   const { resolveWorkspaceKnowledgeGraphForConsumer } =
@@ -2116,6 +2122,7 @@ export async function writeWorkspaceModelWithGraph(
       payload: projectReferences[index]!,
     });
   }
+  const { beforePublish } = options;
   const publishedPaths = await writeWorkspaceArtifactJsonSetAcrossRoots(
     workspacePath,
     WORKSPACE_MODEL_REPORT_PATH,
@@ -2131,9 +2138,10 @@ export async function writeWorkspaceModelWithGraph(
         payload: persistedModel,
       },
       ...projectGraphArtifacts,
-    ]
+    ],
+    beforePublish ? () => beforePublish(knowledgeGraph) : undefined
   );
-  for (const artifact of projectGraphArtifacts) {
+  for (const artifact of options.removeLegacyProjectGraphs === false ? [] : projectGraphArtifacts) {
     const legacyPath = path.join(
       artifact.rootPath,
       WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph

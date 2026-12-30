@@ -73,12 +73,13 @@ export function packSourcePipelinePut(
   handle: number,
   contentDigestHex: string,
   language: GraphStructuralLanguage | null,
-  source: string
+  source: string,
+  includeCompilerAliases = false
 ): Uint8Array {
   const lang = languageCode(language);
   const digestBytes = Buffer.byteLength(contentDigestHex, 'utf8');
   const sourceBytes = Buffer.byteLength(source, 'utf8');
-  const length = 16 + 4 + digestBytes + 4 + 4 + sourceBytes;
+  const length = 16 + 4 + digestBytes + 4 + 4 + sourceBytes + (includeCompilerAliases ? 4 : 0);
   if (length > MAX_BYTES) throw new Error('source-pipeline-request-budget');
   const out = Buffer.allocUnsafe(length);
   out.write(SOURCE_PIPELINE_REQUEST_MAGIC, 0, 4, 'utf8');
@@ -90,6 +91,7 @@ export function packSourcePipelinePut(
   out.writeUInt32LE(lang, 20 + digestBytes);
   out.writeUInt32LE(sourceBytes, 24 + digestBytes);
   out.write(source, 28 + digestBytes, sourceBytes, 'utf8');
+  if (includeCompilerAliases) out.writeUInt32LE(1, 28 + digestBytes + sourceBytes);
   return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }
 
@@ -153,12 +155,22 @@ export function packSourcePipelineBind(
   return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }
 
-export function packSourcePipelineFinalize(handle: number): Uint8Array {
-  const out = Buffer.allocUnsafe(16);
+export function packSourcePipelineFinalize(
+  handle: number,
+  configs: readonly (readonly [string, unknown])[] = []
+): Uint8Array {
+  const payload = configs.length ? Buffer.from(JSON.stringify(configs)) : undefined;
+  if (payload && payload.byteLength + 4 > 2 * 1024 * 1024)
+    throw new Error('source-pipeline-compiler-config-budget');
+  const out = Buffer.allocUnsafe(payload ? 20 + payload.byteLength : 16);
   out.write(SOURCE_PIPELINE_REQUEST_MAGIC, 0, 4, 'utf8');
   out.writeUInt32LE(SOURCE_PIPELINE_REQUEST_VERSION, 4);
   out.writeUInt32LE(OP_FINALIZE, 8);
   out.writeUInt32LE(handle >>> 0, 12);
+  if (payload) {
+    out.writeUInt32LE(payload.byteLength, 16);
+    payload.copy(out, 20);
+  }
   return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }
 
@@ -176,9 +188,14 @@ export function packSourcePipelineProject(handle: number, locator: string): Uint
 
 export type SourcePipelineSession = {
   readonly handle: number;
-  put(contentDigestHex: string, language: GraphStructuralLanguage | null, source: string): void;
+  put(
+    contentDigestHex: string,
+    language: GraphStructuralLanguage | null,
+    source: string,
+    includeCompilerAliases?: boolean
+  ): void;
   bind(locator: string, binding: Parameters<typeof packSourcePipelineBind>[2]): void;
-  finalize(): void;
+  finalize(configs?: readonly (readonly [string, unknown])[]): void;
   project(locator: string): SourcePipelineProjectResult;
   release(): void;
 };
@@ -374,9 +391,15 @@ export function openSourcePipelineSession(
   };
   return {
     handle,
-    put(contentDigestHex, language, source) {
+    put(contentDigestHex, language, source, includeCompilerAliases) {
       notePhase?.('pack');
-      const request = packSourcePipelinePut(handle, contentDigestHex, language, source);
+      const request = packSourcePipelinePut(
+        handle,
+        contentDigestHex,
+        language,
+        source,
+        includeCompilerAliases
+      );
       command(request, false, 'put');
       const wire = new DataView(request.buffer, request.byteOffset, request.byteLength);
       submittedBytes += wire.getUint32(24 + wire.getUint32(16, true), true);
@@ -386,9 +409,9 @@ export function openSourcePipelineSession(
       notePhase?.('pack');
       command(packSourcePipelineBind(handle, locator, binding), false, 'bind');
     },
-    finalize() {
+    finalize(configs) {
       notePhase?.('pack');
-      command(packSourcePipelineFinalize(handle), false, 'finalize');
+      command(packSourcePipelineFinalize(handle, configs), false, 'finalize');
     },
     project(locator) {
       notePhase?.('pack');

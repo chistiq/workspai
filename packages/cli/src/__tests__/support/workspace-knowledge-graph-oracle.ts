@@ -1,4 +1,4 @@
-// Published CLI 0.83.0 producer oracle. Test-only; never a runtime fallback.
+// CLI 0.86.3 producer oracle. Test-only; never a runtime fallback.
 import path from 'path';
 import { isFilesystemReadDenied } from '../../utils/filesystem-read-errors.js';
 import { createProjectImportAliasResolver } from '../../utils/project-import-aliases.js';
@@ -243,6 +243,7 @@ const IGNORED_DIRECTORIES = new Set([
   '.cache',
   '.vscode-test',
   'graphify-out',
+  '__pycache__',
   '.pytest_cache',
   '.mypy_cache',
   '.ruff_cache',
@@ -807,11 +808,13 @@ function adaptiveGraphScanBudget(input: {
 function captureSourceFindings(
   contents: string,
   patterns: readonly { pattern: RegExp; detail: string }[],
-  limit: number
+  limit: number,
+  acceptLine?: (line: string) => boolean
 ): SourceFinding[] {
   const findings: SourceFinding[] = [];
   const lines = contents.split(/\r?\n/);
   for (let index = 0; index < lines.length && findings.length < limit; index += 1) {
+    if (acceptLine && !acceptLine(lines[index])) continue;
     for (const candidate of patterns) {
       const match = lines[index].match(candidate.pattern);
       const name = match?.[1]?.trim();
@@ -869,6 +872,29 @@ const JAVASCRIPT_IMPORT_PATTERNS = [
   { pattern: /^\s*import(?:.+?from\s*)?["']([^"']+)["']/, detail: 'import' },
   { pattern: /require\(["']([^"']+)["']\)/, detail: 'require' },
 ] as const;
+
+function captureSourceSymbols(file: string, contents: string, limit: number): SourceFinding[] {
+  if (path.extname(file).toLowerCase() === '.py') {
+    // Preserve module-level bindings throughout the file before indexing
+    // members of dense classes.
+    const topLevel = (line: string) => /^[^\s]/u.test(line);
+    const moduleSymbols = captureSourceFindings(contents, SYMBOL_PATTERNS, limit, topLevel);
+    return [
+      ...moduleSymbols,
+      ...captureSourceFindings(
+        contents,
+        SYMBOL_PATTERNS,
+        limit - moduleSymbols.length,
+        (line) => !topLevel(line)
+      ),
+    ];
+  }
+  const symbols = captureSourceFindings(contents, SYMBOL_PATTERNS, limit);
+  if (ECMASCRIPT_SOURCE_EXTENSION.test(file)) {
+    symbols.push(...captureJavaScriptObjectBindings(contents, limit - symbols.length));
+  }
+  return symbols;
+}
 
 const PYTHON_IMPORT_PATTERNS = [
   { pattern: /^\s*from\s+([A-Za-z0-9_.]+)\s+import\s+/, detail: 'import' },
@@ -1045,17 +1071,20 @@ function maskPythonCommentsAndDocstrings(filePath: string, contents: string): st
     .join('\n');
 }
 
+const ECMASCRIPT_SOURCE_EXTENSION = /\.(?:[cm]?[jt]s|[jt]sx)$/iu;
+
 function maskJavaScriptCommentsAndTemplates(filePath: string, contents: string): string {
-  if (!['.js', '.jsx', '.mjs', '.ts', '.tsx'].includes(path.extname(filePath).toLowerCase())) {
-    return contents;
-  }
+  if (!ECMASCRIPT_SOURCE_EXTENSION.test(filePath)) return contents;
   let blockComment = false;
   let template = false;
+  let continuedQuote: "'" | '"' | null = null;
   return contents
     .split(/\r?\n/)
     .map((line) => {
       let output = '';
-      let quote: "'" | '"' | null = null;
+      let quote = continuedQuote;
+      let maskContinuedString = quote !== null;
+      continuedQuote = null;
       let escaped = false;
       for (let index = 0; index < line.length; index += 1) {
         const character = line[index];
@@ -1077,8 +1106,11 @@ function maskJavaScriptCommentsAndTemplates(filePath: string, contents: string):
           continue;
         }
         if (quote) {
-          output += character;
-          if (character === quote && !escaped) quote = null;
+          output += maskContinuedString ? ' ' : character;
+          if (character === quote && !escaped) {
+            quote = null;
+            maskContinuedString = false;
+          }
           escaped = character === '\\' && !escaped;
           if (character !== '\\') escaped = false;
           continue;
@@ -1101,6 +1133,7 @@ function maskJavaScriptCommentsAndTemplates(filePath: string, contents: string):
         if (character === "'" || character === '"') quote = character;
         output += character;
       }
+      if (escaped) continuedQuote = quote;
       return output;
     })
     .join('\n');
@@ -1111,6 +1144,42 @@ function sourceCodeForExtraction(filePath: string, contents: string): string {
     filePath,
     maskPythonCommentsAndDocstrings(filePath, contents)
   );
+}
+
+const DESTRUCTURED_BINDING_KIND = 'destructured-binding';
+const JAVASCRIPT_IDENTIFIER = String.raw`[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]{0,79}`;
+const FLAT_OBJECT_BINDING = new RegExp(
+  String.raw`^\s*(?:${JAVASCRIPT_IDENTIFIER}\s*:\s*|\.\.\.\s*)?(${JAVASCRIPT_IDENTIFIER})\s*$`,
+  'u'
+);
+
+/** Index local names from flat declarations using the existing source symbol budget. */
+function captureJavaScriptObjectBindings(contents: string, limit: number): SourceFinding[] {
+  if (limit <= 0) return [];
+  const bindings: SourceFinding[] = [];
+  let line = 1;
+  let lineOffset = 0;
+  for (const match of contents.matchAll(
+    /^[\t ]*(?:export[\t ]+)?(?:const|let|var)[\t ]+\{([^{}]{1,4096})\}\s*=(?!=|>)/gmu
+  )) {
+    const fields = match[1].split(',');
+    if (fields.at(-1)?.trim() === '') fields.pop();
+    const names = fields.map((field) => FLAT_OBJECT_BINDING.exec(field)?.[1]);
+    // A partial split can turn text or identifiers inside a default expression
+    // into apparent bindings. Accept a declaration only when every field matches.
+    if (!names.every((name) => name !== undefined)) continue;
+    let newline = contents.indexOf('\n', lineOffset);
+    while (newline >= 0 && newline < match.index) {
+      line += 1;
+      lineOffset = newline + 1;
+      newline = contents.indexOf('\n', lineOffset);
+    }
+    for (const name of names) {
+      bindings.push({ name, line, detail: DESTRUCTURED_BINDING_KIND });
+      if (bindings.length === limit) return bindings;
+    }
+  }
+  return bindings;
 }
 
 function testReferenceIdentifiers(filePath: string, contents: string): string[] {
@@ -4080,7 +4149,7 @@ const testSourceProvider: Provider = {
 
 const sourceStructureProvider: Provider = {
   id: 'source-structure',
-  version: '1.5.2',
+  version: '1.5.5',
   scanTier: 'adaptive-deep',
   applicable(context) {
     return context.projects.some((project) =>
@@ -4137,8 +4206,13 @@ const sourceStructureProvider: Provider = {
         })
       );
       let symbolCount = 0;
+      let symbolCoverageBounded = false;
       let unresolvedLocalImports = 0;
-      for (const file of files) {
+      // Reserve a baseline for every sampled file before allowing dense files
+      // to use the remaining budget. A dense subtree cannot starve the rest
+      // of the project merely because it sorts first.
+      const symbolsReservedPerFile = Math.min(8, Math.floor(symbolBudget / files.length));
+      for (const [index, file] of files.entries()) {
         let contents: string;
         try {
           const stats = await fsExtra.stat(file);
@@ -4296,44 +4370,44 @@ const sourceStructureProvider: Provider = {
           }
         }
 
-        if (symbolCount < symbolBudget) {
-          const symbols = captureSourceFindings(
-            sourceContents,
-            SYMBOL_PATTERNS,
-            Math.min(100, symbolBudget - symbolCount)
-          );
-          symbolCount += symbols.length;
-          for (const symbol of symbols) {
-            const proof = await context.state.addProof({
-              provider: this.id,
-              artifact,
-              absolutePath: file,
-              line: symbol.line,
-              derivation: 'extracted',
-              trust: 'observed',
-              confidence: 'medium',
-              detail: `${symbol.detail}: ${symbol.name}`,
-            });
-            const entity = context.state.addEntity({
-              kind: 'symbol',
-              key: `symbol:${project.id}:${artifact}:${symbol.detail}:${symbol.name}`,
-              label: symbol.name,
-              projectId: project.id,
-              attributes: {
-                symbolKind: symbol.detail,
-                language: sourceLanguage(file, project.runtime),
-                ...(generated ? { generated: true } : {}),
-              },
-              proofIds: [proof],
-            });
-            context.state.addRelation({
-              from: fileEntity,
-              to: entity,
-              kind: 'defines',
-              confidence: 'medium',
-              proofIds: [proof],
-            });
-          }
+        const remainingReserve = (files.length - index - 1) * symbolsReservedPerFile;
+        const limit = Math.min(100, symbolBudget - symbolCount - remainingReserve);
+        const symbols = captureSourceSymbols(file, sourceContents, limit + 1);
+        if (symbols.length > limit) {
+          symbolCoverageBounded = true;
+          symbols.length = limit;
+        }
+        symbolCount += symbols.length;
+        for (const symbol of symbols) {
+          const proof = await context.state.addProof({
+            provider: this.id,
+            artifact,
+            absolutePath: file,
+            line: symbol.line,
+            derivation: 'extracted',
+            trust: 'observed',
+            confidence: 'medium',
+            detail: `${symbol.detail}: ${symbol.name}`,
+          });
+          const entity = context.state.addEntity({
+            kind: 'symbol',
+            key: `symbol:${project.id}:${artifact}:${symbol.detail}:${symbol.name}`,
+            label: symbol.name,
+            projectId: project.id,
+            attributes: {
+              symbolKind: symbol.detail,
+              language: sourceLanguage(file, project.runtime),
+              ...(generated ? { generated: true } : {}),
+            },
+            proofIds: [proof],
+          });
+          context.state.addRelation({
+            from: fileEntity,
+            to: entity,
+            kind: 'defines',
+            confidence: 'medium',
+            proofIds: [proof],
+          });
         }
 
         const extractsHttpRoutes =
@@ -4382,12 +4456,12 @@ const sourceStructureProvider: Provider = {
             'Use bounded graph search, evidence, and path queries for proof-backed retrieval; do not treat the sampled symbol inventory as exhaustive.',
         });
       }
-      if (symbolCount >= symbolBudget) {
+      if (symbolCoverageBounded) {
         context.state.diagnostics.push({
           code: 'graph.provider.source_structure.symbol_limit_reached',
           severity: 'info',
           entityIds: [stableId('project', `project:${project.id}`)],
-          message: `Symbol extraction for ${project.id} reached its adaptive ${symbolBudget}-symbol budget across ${files.length} selected source file(s).`,
+          message: `Symbol extraction for ${project.id} was bounded by its per-file or adaptive ${symbolBudget}-symbol budget across ${files.length} selected source file(s).`,
           recommendation:
             'Increase graphSourceBudget when a more exhaustive symbol inventory is worth the additional graph size and extraction cost.',
         });
@@ -4406,6 +4480,10 @@ const sourceStructureProvider: Provider = {
   },
 };
 
+function isSourceCallTarget(entity: WorkspaceKnowledgeEntity): boolean {
+  return entity.kind === 'symbol' && entity.attributes.symbolKind !== DESTRUCTURED_BINDING_KIND;
+}
+
 /**
  * Binds executable call sites only across relationships already proven by the
  * source-structure provider. This is deliberately stricter than a repository-
@@ -4418,7 +4496,7 @@ const sourceSymbolBindingProvider: Provider = {
   version: '1.1.0',
   scanTier: 'derived',
   applicable(context) {
-    return [...context.state.entities.values()].some((entity) => entity.kind === 'symbol');
+    return [...context.state.entities.values()].some(isSourceCallTarget);
   },
   async run(context) {
     for (const project of context.projects) {
@@ -4434,7 +4512,7 @@ const sourceSymbolBindingProvider: Provider = {
         (entity) => entity.kind === 'file' && entity.attributes.role !== 'test'
       );
       const symbols = new Map(
-        entities.filter((entity) => entity.kind === 'symbol').map((entity) => [entity.id, entity])
+        entities.filter(isSourceCallTarget).map((entity) => [entity.id, entity])
       );
       const symbolsByFile = new Map<string, WorkspaceKnowledgeEntity[]>();
       const importedFilesByFile = new Map<string, Set<string>>();
@@ -7194,9 +7272,7 @@ export async function buildWorkspaceKnowledgeGraph(
       return {
         ...project,
         root,
-        artifactPrefix: outsideWorkspace
-          ? `external/${project.id}`
-          : toPosix(workspaceRelative || project.id),
+        artifactPrefix: outsideWorkspace ? `external/${project.id}` : toPosix(workspaceRelative),
       };
     })
     .sort((a, b) => a.id.localeCompare(b.id));

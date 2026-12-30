@@ -21,7 +21,7 @@ import { collectSourceDeclarationsViaPipeline } from './source-declarations-pipe
 import { selectImportInventoryNative } from './import-inventory-native.js';
 export const SOURCE_DECLARATIONS_PROVIDER_ID = 'workspai.graph.provider.source-declarations';
 // Bump: mandatory native execution, request-bound sampling and read admission.
-export const GRAPH_SOURCE_DECLARATIONS_PROVIDER_VERSION = '0.1.3-candidate' as const;
+export const GRAPH_SOURCE_DECLARATIONS_PROVIDER_VERSION = '0.1.4-candidate' as const;
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
 const MAX_FACTS = 500_000;
 export const MAX_SYMBOLS_PER_FILE = SOURCE_DECLARATIONS_PRODUCT_SYMBOL_LIMIT;

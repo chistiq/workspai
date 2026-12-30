@@ -20,8 +20,7 @@ import {
 import { resolveComposeBinary } from '../../src/application/owned-composition.js';
 import type { NativeComposeDiagnosticRecord } from '../../src/application/native-compose-diagnostic.js';
 
-const openBotRoot =
-  process.env.WORKSPAI_GRAPH_OPENBOT_ROOT ?? '/home/opendesxi/Documents/InWork/Reference/OpenBot';
+const openBotRoot = process.env.WORKSPAI_GRAPH_OPENBOT_ROOT ?? '';
 const OUT =
   process.env.WORKSPAI_GRAPH_OPENBOT_DIAG_OUT ??
   join(tmpdir(), 'workspai-openbot-cold-warm-diag.json');

@@ -8,6 +8,9 @@
 export {
   WORKSPACE_KNOWLEDGE_SEARCH_SCHEMA_VERSION,
   entityMatchesProjectScope,
+  knowledgeProofMatchesProjectScope,
+  knowledgeSearchMatchTerms,
+  projectRouteRelationHint,
   queryKnowledgeEntities,
   queryKnowledgeEvidence,
   queryKnowledgePath,
@@ -16,9 +19,11 @@ export {
 } from './workspace-knowledge-graph-query.js';
 
 export type {
+  ProjectRouteRelationAnchor,
   WorkspaceKnowledgeEvidenceQuery,
   WorkspaceKnowledgePathHop,
   WorkspaceKnowledgePathQuery,
   WorkspaceKnowledgeResolvedTarget,
+  WorkspaceKnowledgeSearchOptions,
   WorkspaceKnowledgeSearchResult,
 } from './workspace-knowledge-graph-query.js';

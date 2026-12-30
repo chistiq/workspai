@@ -370,7 +370,7 @@
           "required": ["reason", "source"],
           "properties": {
             "reason": {
-              "enum": ["unverified-working-directory", "path-not-found", "nested-project-boundary"]
+              "enum": ["workspace-root", "unverified-working-directory", "path-not-found", "nested-project-boundary"]
             },
             "source": {
               "enum": ["explicit-project", "working-directory"]
@@ -392,6 +392,7 @@
             "minLength": 1
           }
         },
+        "candidates": { "$ref": "#/$defs/workspaceProjectCandidates" },
         "recovery": {
           "$ref": "#/$defs/recovery"
         }
@@ -399,6 +400,21 @@
     }
   ],
   "$defs": {
+    "workspaceProjectCandidates": {
+      "description": "Live local members of the selected workspace. Resolve each path against that workspace root.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project", "rootFromWorkspace"],
+        "properties": {
+          "project": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "rootFromWorkspace": { "type": "string", "minLength": 1, "maxLength": 240 }
+        }
+      }
+    },
     "unavailable": {
       "type": "object",
       "additionalProperties": false,

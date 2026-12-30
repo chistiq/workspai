@@ -72,6 +72,15 @@
               },
               "uniqueItems": true
             },
+            "activeGoal": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["appliesToProject", "status"],
+              "properties": {
+                "appliesToProject": { "type": "boolean" },
+                "status": { "enum": ["ready", "stale", "invalid"] }
+              }
+            },
             "goalEvidence": {
               "type": "array",
               "items": {
@@ -91,9 +100,13 @@
             "status": {
               "enum": ["candidates", "no-matches", "unavailable", "insufficient-budget"]
             },
+            "coverage": { "const": "project-source-only" },
             "reason": {
               "type": "string",
               "minLength": 1
+            },
+            "recovery": {
+              "$ref": "#/$defs/graphRecovery"
             },
             "evidence": {
               "type": "object",
@@ -196,6 +209,29 @@
                   "minLength": 1
                 }
               }
+            },
+            "preflight": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["environment", "blockers"],
+              "properties": {
+                "environment": { "const": "cli-process" },
+                "blockers": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 4,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["cwd", "executable", "reason"],
+                    "properties": {
+                      "cwd": { "type": "string", "minLength": 1 },
+                      "executable": { "type": "string", "minLength": 1, "maxLength": 160 },
+                      "reason": { "enum": ["missing-executable", "not-executable"] }
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -213,8 +249,9 @@
           "const": "project-selection-required"
         },
         "reason": {
-          "enum": ["unverified-working-directory", "path-not-found", "nested-project-boundary"]
+          "enum": ["workspace-root", "unverified-working-directory", "path-not-found", "nested-project-boundary"]
         },
+        "candidates": { "$ref": "agent-task-context.v1.json#/$defs/workspaceProjectCandidates" },
         "recovery": {
           "$ref": "#/$defs/recovery"
         },
@@ -283,6 +320,127 @@
     }
   ],
   "$defs": {
+    "graphRecovery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "fallback"],
+      "properties": {
+        "code": {
+          "enum": [
+            "permission-denied",
+            "missing-model",
+            "missing-graph",
+            "invalid-model",
+            "invalid-graph",
+            "missing-input-fingerprint",
+            "invalid-input-fingerprint",
+            "live-input-mismatch",
+            "input-scan-failed",
+            "stale-proof",
+            "provider-mismatch",
+            "source-mismatch"
+          ]
+        },
+        "fallback": {
+          "const": "inspect-live-source"
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["findings", "omittedFindings"],
+          "properties": {
+            "findings": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["scope", "reason"],
+                "properties": {
+                  "scope": {
+                    "enum": ["workspace", "selected-project", "other-project"]
+                  },
+                  "reason": {
+                    "enum": [
+                      "aggregate-mismatch",
+                      "membership-mismatch",
+                      "content-changed",
+                      "inventory-changed",
+                      "scan-failed"
+                    ]
+                  }
+                }
+              }
+            },
+            "omittedFindings": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "refresh": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scope", "when", "authorization", "effect", "executable", "args", "cwdBase"],
+          "properties": {
+            "scope": {
+              "const": "workspace"
+            },
+            "when": {
+              "const": "graph-required"
+            },
+            "authorization": {
+              "const": "required"
+            },
+            "effect": {
+              "const": "write-workspace-metadata"
+            },
+            "executable": {
+              "const": "workspai"
+            },
+            "args": {
+              "const": [
+                "workspace",
+                "intelligence",
+                "run",
+                "--for-agent",
+                "generic",
+                "--strict",
+                "--json"
+              ]
+            },
+            "cwdBase": {
+              "const": "canonical-workspace-root"
+            }
+          }
+        },
+        "retry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scope", "when", "authorization", "effect", "strategy", "appendArgs"],
+          "properties": {
+            "scope": {
+              "const": "project"
+            },
+            "when": {
+              "const": "graph-required"
+            },
+            "authorization": {
+              "const": "required"
+            },
+            "effect": {
+              "const": "write-workspace-metadata"
+            },
+            "strategy": {
+              "const": "repeat-original-invocation"
+            },
+            "appendArgs": {
+              "const": ["--refresh-if-stale"]
+            }
+          }
+        }
+      }
+    },
     "inspect": {
       "type": "object",
       "additionalProperties": false,
@@ -486,6 +644,9 @@
         "preflight": {
           "enum": ["executable-and-inputs", "executable"]
         },
+        "workspacePython": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/workspacePython"
+        },
         "confidence": {
           "enum": ["high", "medium"]
         },
@@ -537,6 +698,12 @@
         "focus": {
           "type": "string",
           "minLength": 1
+        },
+        "validation": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/taskValidation"
+        },
+        "stack": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/stack"
         }
       }
     },
@@ -545,38 +712,172 @@
       "additionalProperties": false,
       "required": ["id", "scope", "effect", "when", "cwd", "executable", "args"],
       "properties": {
-        "id": {
-          "const": "lifecycle.select"
-        },
-        "scope": {
-          "const": "project"
-        },
-        "effect": {
-          "const": "read"
-        },
-        "when": {
-          "const": "source-path-known"
-        },
-        "cwd": {
-          "const": "."
-        },
-        "executable": {
-          "const": "workspai"
-        },
+        "id": { "const": "lifecycle.select" },
+        "scope": { "const": "project" },
+        "effect": { "const": "read" },
+        "when": { "const": "source-path-known" },
+        "cwd": { "const": "." },
+        "executable": { "const": "workspai" },
         "args": {
-          "const": [
-            "project",
-            "lifecycle",
-            "plan",
-            "--project",
-            "<verified-source-root>",
-            "--path",
-            "<verified-source-path>",
-            "--strict",
-            "--json"
+          "type": "array",
+          "oneOf": [
+            {
+              "const": [
+                "project",
+                "lifecycle",
+                "plan",
+                "--project",
+                "<verified-source-root>",
+                "--path",
+                "<verified-source-path>",
+                "--strict",
+                "--json"
+              ]
+            },
+            {
+              "minItems": 11,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
+              ],
+              "items": false
+            },
+            {
+              "minItems": 13,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
+              ],
+              "items": false
+            },
+            {
+              "minItems": 15,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
+              ],
+              "items": false
+            },
+            {
+              "minItems": 11,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--observe"},
+                {"enum": ["browser", "off"]}
+              ],
+              "items": false
+            },
+            {
+              "minItems": 13,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--observe"},
+                {"enum": ["browser", "off"]},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
+              ],
+              "items": false
+            },
+            {
+              "minItems": 15,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--observe"},
+                {"enum": ["browser", "off"]},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
+              ],
+              "items": false
+            },
+            {
+              "minItems": 17,
+              "prefixItems": [
+                {"const": "project"},
+                {"const": "lifecycle"},
+                {"const": "plan"},
+                {"const": "--project"},
+                {"const": "<verified-source-root>"},
+                {"const": "--path"},
+                {"const": "<verified-source-path>"},
+                {"const": "--strict"},
+                {"const": "--json"},
+                {"const": "--observe"},
+                {"enum": ["browser", "off"]},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"},
+                {"const": "--check"},
+                {"$ref": "#/$defs/checkRequestName"}
+              ],
+              "items": false
+            }
           ]
         }
       }
+    },
+    "checkRequestName": {
+      "type": "string",
+      "pattern": "^(?:(?:make|package-script)/)?[A-Za-z0-9][A-Za-z0-9:_-]{0,79}$"
     },
     "recovery": {
       "type": "array",
@@ -618,11 +919,20 @@
           "const": "after-source-change"
         },
         "reason": {
-          "const": "no-suggested-test"
+          "enum": ["no-suggested-test", "requested-checks"]
         },
         "manifest": {
           "type": "string",
           "minLength": 1
+        },
+        "validation": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/taskValidation"
+        },
+        "finding": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/finding"
+        },
+        "stack": {
+          "$ref": "https://workspai.dev/contracts/project-lifecycle-context.v1.json#/$defs/stack"
         }
       }
     }

@@ -3,6 +3,13 @@ import fsExtra from 'fs-extra';
 
 import chalk from 'chalk';
 
+import type { AgentEntryHostId } from '../project-agent-entry.js';
+import type {
+  ProjectGroundingMode,
+  SyncWorkspaceProjectLensesResult,
+} from '../project-intelligence-lens.js';
+import { writeWorkspaceArtifactJson } from './artifact-path-compat.js';
+
 export interface FinalizeWorkspaceOnboardingOptions {
   workspaceName?: string;
   silent?: boolean;
@@ -14,6 +21,12 @@ export interface WorkspaceConsumerArtifactSyncResult {
   baselineCreated: boolean;
   freshnessSealed: boolean;
   reconciledAfterGrounding: boolean;
+  projectLenses: {
+    mode: ProjectGroundingMode;
+    synced: number;
+    skipped: SyncWorkspaceProjectLensesResult['skipped'];
+    blockedHosts: Array<{ project: string; host: AgentEntryHostId; reason?: string }>;
+  };
   writtenFiles: string[];
   warnings: string[];
 }
@@ -31,12 +44,13 @@ export async function syncWorkspaceConsumerArtifacts(
   workspacePath: string,
   options: {
     silent?: boolean;
-    projectGrounding?: 'managed' | 'local' | 'off';
+    projectGrounding?: ProjectGroundingMode;
   } = {}
 ): Promise<WorkspaceConsumerArtifactSyncResult> {
   const resolvedPath = path.resolve(workspacePath);
   const {
     WORKSPACE_CONTRACT_PATH,
+    WorkspaceContractVerificationError,
     syncWorkspaceContract,
     verifyWorkspaceContract,
     writeWorkspaceContractVerifyEvidence,
@@ -71,7 +85,9 @@ export async function syncWorkspaceConsumerArtifacts(
   } = await import('../workspace-intelligence.js');
   const { WORKSPACE_INTELLIGENCE_ARTIFACTS } =
     await import('../contracts/workspace-intelligence-runtime-registry.js');
-  const { syncWorkspaceAgentGrounding } = await import('../workspace-agent-sync.js');
+  const { AGENT_REPORTS_INDEX_PATH, buildWorkspaceAgentReportsIndex, syncWorkspaceAgentGrounding } =
+    await import('../workspace-agent-sync.js');
+  const projectGrounding = options.projectGrounding ?? 'managed';
   const firstAgentSync = await syncWorkspaceAgentGrounding({
     workspacePath: resolvedPath,
     model,
@@ -80,12 +96,12 @@ export async function syncWorkspaceConsumerArtifacts(
     strict: false,
     preset: 'enterprise',
     targets: ['all'],
-    projectGrounding: options.projectGrounding ?? 'managed',
+    projectGrounding,
   });
+  let projectLenses = firstAgentSync.projectLenses;
   const groundingFiles = new Set(firstAgentSync.writtenFiles);
   const groundingWarnings = new Set(
-    firstAgentSync.projectLenses?.skipped.map((project) => `${project.name}: ${project.reason}`) ??
-      []
+    projectLenses?.skipped.map((project) => `${project.name}: ${project.reason}`)
   );
 
   // Grounding is part of the observable project input. The first projection
@@ -124,8 +140,9 @@ export async function syncWorkspaceConsumerArtifacts(
       strict: false,
       preset: 'enterprise',
       targets: ['all'],
-      projectGrounding: options.projectGrounding ?? 'managed',
+      projectGrounding,
     });
+    projectLenses = secondAgentSync.projectLenses;
     for (const file of secondAgentSync.writtenFiles) groundingFiles.add(file);
     for (const project of secondAgentSync.projectLenses?.skipped ?? []) {
       groundingWarnings.add(`${project.name}: ${project.reason}`);
@@ -137,6 +154,26 @@ export async function syncWorkspaceConsumerArtifacts(
       );
     }
     reconciledAfterGrounding = true;
+  }
+  if (!projectLenses) {
+    throw new Error('Workspace consumer sync did not report project grounding results.');
+  }
+  const blockedHosts =
+    projectGrounding === 'managed'
+      ? projectLenses.projects.flatMap((project) =>
+          (project.hostCoverage ?? [])
+            .filter((host) => host.status === 'blocked')
+            .map((host) => ({
+              project: path.basename(project.projectPath),
+              host: host.id,
+              ...(host.reason ? { reason: host.reason } : {}),
+            }))
+        )
+      : [];
+  for (const host of blockedHosts) {
+    groundingWarnings.add(
+      `${host.project} (${host.host}): ${host.reason ?? 'Project entry artifact could not be generated.'}`
+    );
   }
 
   // Diff and impact must bind to the final sealed model, not the pre-grounding
@@ -172,6 +209,14 @@ export async function syncWorkspaceConsumerArtifacts(
     workspacePath: resolvedPath,
     result: verification,
   });
+  if (verification.status === 'failed') {
+    throw new WorkspaceContractVerificationError(verification);
+  }
+  await writeWorkspaceArtifactJson(
+    resolvedPath,
+    AGENT_REPORTS_INDEX_PATH,
+    await buildWorkspaceAgentReportsIndex({ workspacePath: resolvedPath })
+  );
 
   const truncatedScopes = (sealedSnapshot.graph.source.inputs?.scopes ?? []).filter(
     (scope) => scope.truncated
@@ -215,6 +260,12 @@ export async function syncWorkspaceConsumerArtifacts(
     baselineCreated,
     freshnessSealed: true,
     reconciledAfterGrounding,
+    projectLenses: {
+      mode: projectLenses.mode,
+      synced: projectLenses.projects.length,
+      skipped: projectLenses.skipped,
+      blockedHosts,
+    },
     writtenFiles,
     warnings: [...groundingWarnings].sort(),
   };

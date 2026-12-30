@@ -5,9 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { createNodeGraphFileSource } from '../src/adapters/node/repository-file-source.ts';
 import { GRAPH_STANDARD_REPO_BUILD_POLICY } from '../src/application/index.ts';
 
-const openBotRoot =
-  process.env.WORKSPAI_GRAPH_OPENBOT_ROOT ??
-  '/home/opendesxi/Documents/InWork/Reference/OpenBot';
+const openBotRoot = process.env.WORKSPAI_GRAPH_OPENBOT_ROOT ?? '';
 if (!existsSync(openBotRoot)) process.exit(0);
 
 const policy = GRAPH_STANDARD_REPO_BUILD_POLICY;

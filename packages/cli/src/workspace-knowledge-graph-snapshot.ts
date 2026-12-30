@@ -5,6 +5,8 @@ import { readNodeWorkspaceSnapshot } from './graph-package-runtime.js';
 import { assignStableGraphProjectIdentities } from './graph-project-identity.js';
 import { isAdmissibleWorkspaceKnowledgeGraph } from './workspace-knowledge-graph-admission.js';
 import fsExtra from 'fs-extra';
+import path from 'node:path';
+import { realpathSync } from 'node:fs';
 
 import {
   WORKSPACE_INTELLIGENCE_ARTIFACTS,
@@ -20,17 +22,30 @@ import {
 import type { WorkspaceGraphInputValidation } from './workspace-knowledge-graph.js';
 import { firstExistingWorkspaceArtifactPath } from './utils/artifact-path-compat.js';
 import { isFilesystemReadDenied } from './utils/filesystem-read-errors.js';
+import { resolveWorkspaceProjectFilesystemPath } from './utils/workspace-project-paths.js';
+
+type WorkspaceKnowledgeGraphSnapshot = {
+  model: WorkspaceModel;
+  graph: WorkspaceKnowledgeGraph;
+  modelPath: string;
+  graphPath: string;
+  graphFileDigest?: string;
+};
+
+type SnapshotReadOptions = {
+  includeInputDiagnostics?: boolean;
+  /** Expose a source-bound predecessor for incremental rebuild or scoped source discovery. */
+  includeRefreshBase?: boolean;
+  /** Capture the exact predecessor for the write-side compare-and-swap. */
+  includeFileDigest?: boolean;
+};
 
 export type WorkspaceKnowledgeGraphSnapshotResult =
-  | {
+  | ({
       status: 'hit';
       integrityAuthority: 'rust';
       liveInputsVerified: boolean;
-      model: WorkspaceModel;
-      graph: WorkspaceKnowledgeGraph;
-      modelPath: string;
-      graphPath: string;
-    }
+    } & WorkspaceKnowledgeGraphSnapshot)
   | {
       status: 'miss';
       reason:
@@ -48,6 +63,7 @@ export type WorkspaceKnowledgeGraphSnapshotResult =
         | 'integrity-mismatch'
         | 'incompatible-generation';
       inputValidation?: WorkspaceGraphInputValidation;
+      refreshBase?: WorkspaceKnowledgeGraphSnapshot;
     };
 
 type CompatibleWorkspaceGraphSnapshot = Extract<
@@ -55,12 +71,106 @@ type CompatibleWorkspaceGraphSnapshot = Extract<
   { status: 'hit' }
 >;
 
-type WorkspaceKnowledgeGraphSnapshotOptions = {
+type WorkspaceKnowledgeGraphSnapshotOptions = SnapshotReadOptions & {
   expectedModel?: WorkspaceModel;
   validateLiveInputs?: boolean;
-  includeInputDiagnostics?: boolean;
   onCompatibleSnapshot?: (snapshot: CompatibleWorkspaceGraphSnapshot) => void;
 };
+/** Use the incremental path for input changes belonging wholly to the selected project. */
+export function isAgentTaskGraphRefreshEligible(
+  snapshot: WorkspaceKnowledgeGraphSnapshotResult,
+  project: string
+): boolean {
+  if (snapshot.status !== 'miss' || snapshot.reason !== 'live-input-mismatch') return false;
+  const validation = snapshot.inputValidation;
+  return (
+    validation !== undefined &&
+    validation.omittedFindings === 0 &&
+    validation.findings.length > 0 &&
+    validation.findings.every(
+      ({ scope, reason }) =>
+        scope.kind === 'project' &&
+        scope.id === project &&
+        (reason === 'content-changed' || reason === 'inventory-changed')
+    )
+  );
+}
+
+/** Retain only directly extracted local source when an unrelated member has changed. */
+export function projectSourceGraphAfterPeerDrift(
+  snapshot: WorkspaceKnowledgeGraphSnapshotResult,
+  project: string,
+  projectPath: string,
+  workspacePath: string
+): WorkspaceKnowledgeGraph | undefined {
+  if (snapshot.status !== 'miss' || snapshot.reason !== 'live-input-mismatch') return;
+  const validation = snapshot.inputValidation;
+  const bound = snapshot.refreshBase;
+  if (
+    !bound ||
+    !validation ||
+    validation.omittedFindings ||
+    !validation.findings.length ||
+    !validation.findings.every(
+      ({ scope, reason }) =>
+        scope.kind === 'project' &&
+        scope.id !== project &&
+        (reason === 'content-changed' || reason === 'inventory-changed')
+    )
+  )
+    return;
+
+  const members = bound.model.projects.filter(({ name }) => name === project);
+  if (members.length !== 1) return;
+  const [member] = members;
+  const sourceProvider = project + ':workspai.graph.package';
+  const graph = bound.graph;
+  const inputs = graph.source.inputs?.scopes.find(
+    ({ kind, id }) => kind === 'project' && id === project
+  );
+  if (!member || !inputs || inputs.truncated) return;
+  try {
+    const root = realpathSync(
+      resolveWorkspaceProjectFilesystemPath(workspacePath, member.path, {
+        absolutePath: member.absolutePath,
+      })
+    );
+    if (path.relative(root, realpathSync(projectPath))) return;
+  } catch {
+    return;
+  }
+  const prefix = member.path.replace(/\\/gu, '/').replace(/^\.\/|\/$/gu, '');
+  if (!prefix || prefix === '.' || prefix.split('/').some((part) => part === '..')) return;
+  const proofs = new Map(
+    graph.proofs
+      .filter(
+        ({ artifact, provider, freshness, contentHash }) =>
+          provider === sourceProvider &&
+          freshness === 'fresh' &&
+          Boolean(contentHash) &&
+          artifact.startsWith(`${prefix}/`) &&
+          path.posix.normalize(artifact) === artifact
+      )
+      .map((proof) => [proof.id, proof])
+  );
+  const retainedProofs = new Set<string>();
+  const entities = graph.entities.flatMap((entity) => {
+    if (entity.projectId !== project || (entity.kind !== 'file' && entity.kind !== 'symbol'))
+      return [];
+    const proofIds = entity.proofIds.filter((id) => proofs.has(id));
+    proofIds.forEach((id) => retainedProofs.add(id));
+    return proofIds.length ? [{ ...entity, proofIds }] : [];
+  });
+  if (!entities.length) return;
+  return freezeOwnedGraph({
+    ...graph,
+    entities,
+    relations: [],
+    proofs: graph.proofs.filter(({ id }) => retainedProofs.has(id)),
+    providers: graph.providers.filter(({ id }) => id === sourceProvider),
+    diagnostics: [],
+  });
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -142,7 +252,7 @@ async function readSnapshot(
 
   const [modelCandidate, graphDocument] = await Promise.all([
     readJson(modelPath),
-    readNodeWorkspaceSnapshot(graphPath),
+    readNodeWorkspaceSnapshot(graphPath, { includeFileDigest: options.includeFileDigest }),
   ]);
   const graphCandidate = graphDocument?.value;
   if (!isWorkspaceModel(modelCandidate)) return { status: 'miss', reason: 'invalid-model' };
@@ -224,11 +334,23 @@ async function readSnapshot(
       return { status: 'miss', reason: 'input-scan-failed' };
     }
     if (!inputValidation.matches) {
+      const scanFailed = inputValidation.findings.some(
+        (finding) => finding.reason === 'scan-failed'
+      );
       return {
         status: 'miss',
-        reason: inputValidation.findings.some((finding) => finding.reason === 'scan-failed')
-          ? 'input-scan-failed'
-          : 'live-input-mismatch',
+        reason: scanFailed ? 'input-scan-failed' : 'live-input-mismatch',
+        ...(options.includeRefreshBase && !scanFailed
+          ? {
+              refreshBase: {
+                model: modelCandidate,
+                graph: compatibleSnapshot.graph,
+                modelPath,
+                graphPath,
+                ...(graphDocument.fileDigest ? { graphFileDigest: graphDocument.fileDigest } : {}),
+              },
+            }
+          : {}),
         ...(options.includeInputDiagnostics ? { inputValidation } : {}),
       };
     }

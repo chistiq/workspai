@@ -322,17 +322,7 @@ pub fn select(request: &Value) -> Result<Vec<u8>, ()> {
             if agent {
                 related.truncate(12);
             }
-            let proof_rows = if agent {
-                let (mut files, other): (Vec<_>, Vec<_>) =
-                    selected_rows.iter().copied().partition(|&row| {
-                        request.get("fileKind").and_then(Value::as_u64) == Some(index.kinds[row])
-                    });
-                files.extend(other);
-                files
-            } else {
-                selected_rows.clone()
-            };
-            let proof_lists: Vec<&[u64]> = proof_rows
+            let proof_lists: Vec<&[u64]> = selected_rows
                 .iter()
                 .map(|&row| index.entity_proofs[row].as_slice())
                 .chain(
@@ -353,8 +343,17 @@ pub fn select(request: &Value) -> Result<Vec<u8>, ()> {
             let mut included = Vec::new();
             let mut included_set = HashSet::new();
             if agent {
+                let file_kind = request.get("fileKind").and_then(Value::as_u64);
+                let (mut priority, remaining): (Vec<_>, Vec<_>) =
+                    (0..proof_lists.len()).partition(|&position| {
+                        selected_rows
+                            .get(position)
+                            .is_some_and(|&row| Some(index.kinds[row]) == file_kind)
+                    });
+                priority.extend(remaining);
                 'rounds: for offset in 0..4 {
-                    for proofs in &proof_lists {
+                    for &position in &priority {
+                        let proofs = proof_lists[position];
                         if let Some(&id) = proofs.get(offset) {
                             if included_set.insert(id) {
                                 included.push(id);

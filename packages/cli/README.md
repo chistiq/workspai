@@ -83,6 +83,10 @@ npx workspai agent context --project . --for-agent generic \
   --task "Find the main entry points and available project checks" --view route
 ```
 
+When a host passes task text through stdin, use `--task-stdin` instead of
+embedding the prompt in a shell command. Native host integrations should use
+`agent handoff` and reuse its prepared route.
+
 | The JSON route contains                  | Why it matters                                       |
 | ---------------------------------------- | ---------------------------------------------------- |
 | Selected project and workspace identity  | Check that the context belongs to your target        |
@@ -120,13 +124,13 @@ Use `npx workspai doctor workspace` for workspace-wide diagnostics.
 
 ## Everyday workflows
 
-| You want to                   | Start with                                                             |
-| ----------------------------- | ---------------------------------------------------------------------- |
-| Prepare task context          | `npx workspai agent context --project . --task "Explain this project" --view route` |
-| Run a new-project wizard      | `npx workspai create`                                                  |
-| Inspect project membership    | `npx workspai project workspace status --json`                         |
-| Refresh generated entry files | `npx workspai workspace agent-sync --write --refresh-context --json`   |
-| Connect an MCP client         | `npx workspai workspace mcp serve`                                     |
+| You want to                   | Start with                                                           |
+| ----------------------------- | -------------------------------------------------------------------- |
+| Prepare task context          | `npx workspai agent context --project . --task-stdin --view route < request.txt` |
+| Run a new-project wizard      | `npx workspai create`                                                |
+| Inspect project membership    | `npx workspai project workspace status --json`                       |
+| Refresh generated entry files | `npx workspai workspace agent-sync --write --refresh-context --json` |
+| Connect an MCP client         | `npx workspai workspace mcp serve`                                   |
 
 <details>
 <summary>Search graph evidence for one project</summary>
@@ -159,6 +163,18 @@ npx workspai goal "Add retry with exponential backoff" --for-agent generic
 Workspai prepares scope, acceptance criteria, and an agent handoff.
 The command does not edit source or claim completion. Your agent implements the
 change under the project's applicable policy.
+
+For explicit task acceptance, bind each outcome to a declared project check
+that directly asserts it:
+
+```bash
+npx workspai workspace goal plan task --scope project:api --criteria task-criteria.json --json
+npx workspai workspace goal verify <goal-id> --json
+```
+
+Planning does not run checks. Verification records a status for every criterion
+and a receipt when a declared check runs; agent prose is not proof. See
+[task acceptance](docs/workspace-intelligence-runner.md#verify-task-acceptance-one-criterion-at-a-time).
 
 **Proof-Carrying Change** connects governed work to recorded effects and independent
 verification:

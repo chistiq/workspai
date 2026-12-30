@@ -1,8 +1,15 @@
 import fs from 'fs';
 import path from 'path';
+import { parse as parseToml } from 'smol-toml';
 import { isPythonVirtualEnvironmentDirectory } from './workspace-scan-policy.js';
 
 import { detectFrontendFrameworkFromProject } from './frontend-framework-contract.js';
+import { bunMarkers, detectNodeRuntime, hasBunMarkers } from './node-package-manager.js';
+import {
+  findNodeWorkspaceOwner,
+  nodeWorkspaceBoundaries,
+} from './manifest-workspace-boundaries.js';
+import { hasProjectBoundaryMarker } from './scoped-project-path.js';
 
 export type BackendConfidence = 'high' | 'medium' | 'low';
 export type BackendSupportTier = 'first-class' | 'extended' | 'observed';
@@ -695,12 +702,13 @@ function listNestedRuntimeFiles(dirPath: string, maxDepth: number): string[] {
     if (entry.isDirectory()) {
       if (
         NESTED_RUNTIME_DISCOVERY_IGNORED_DIRECTORIES.has(entry.name) ||
-        isPythonVirtualEnvironmentDirectory(entry.name)
+        isPythonVirtualEnvironmentDirectory(entry.name) ||
+        hasProjectBoundaryMarker(nextPath)
       ) {
         continue;
       }
       results.push(...listNestedRuntimeFiles(nextPath, maxDepth - 1));
-    } else {
+    } else if (entry.isFile()) {
       results.push(nextPath);
     }
   }
@@ -953,26 +961,88 @@ function detectNodeApplicationFromProject(projectPath: string): BackendFramework
 }
 
 function detectPythonBackendFromProject(projectPath: string): BackendFrameworkDetection {
-  const merged = [
-    readTextIfExists(path.join(projectPath, 'pyproject.toml')),
+  const pyproject = readTextIfExists(path.join(projectPath, 'pyproject.toml'));
+  const requirements = [
     readTextIfExists(path.join(projectPath, 'requirements.txt')),
     readTextIfExists(path.join(projectPath, 'requirements.in')),
-  ].join('\n');
+  ];
+  const declaredDependencies = new Set<string>();
+  const addRequirement = (value: unknown): void => {
+    if (typeof value !== 'string' || value.length > 4096) return;
+    const line = value.trim();
+    if (!line || line.startsWith('#') || line.startsWith('-')) {
+      const editable = /^-e\s+.*#egg=([A-Za-z0-9][A-Za-z0-9._-]*)/iu.exec(line);
+      if (editable?.[1]) declaredDependencies.add(normalizePythonDistributionName(editable[1]));
+      return;
+    }
+    const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]\r\n]*\])?(?=\s|[<>=!~@;]|$)/u.exec(line);
+    if (match?.[1]) declaredDependencies.add(normalizePythonDistributionName(match[1]));
+  };
+  const addRequirementList = (value: unknown): void => {
+    if (Array.isArray(value)) value.forEach(addRequirement);
+  };
+  const asTable = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
 
-  if (merged.includes('fastapi')) {
+  if (pyproject) {
+    try {
+      const document = asTable(parseToml(pyproject));
+      const project = asTable(document?.project);
+      addRequirementList(project?.dependencies);
+      const optionalDependencies = asTable(project?.['optional-dependencies']);
+      Object.values(optionalDependencies ?? {}).forEach(addRequirementList);
+
+      const dependencyGroups = asTable(document?.['dependency-groups']);
+      Object.values(dependencyGroups ?? {}).forEach(addRequirementList);
+
+      const tool = asTable(document?.tool);
+      const poetry = asTable(tool?.poetry);
+      const poetryDependencies = asTable(poetry?.dependencies);
+      Object.keys(poetryDependencies ?? {})
+        .filter((name) => name.toLowerCase() !== 'python')
+        .forEach(addRequirement);
+      const poetryGroups = asTable(poetry?.group);
+      for (const group of Object.values(poetryGroups ?? {})) {
+        const groupDependencies = asTable(asTable(group)?.dependencies);
+        Object.keys(groupDependencies ?? {}).forEach(addRequirement);
+      }
+
+      const pdm = asTable(tool?.pdm);
+      const pdmGroups = asTable(pdm?.['dev-dependencies']);
+      Object.values(pdmGroups ?? {}).forEach(addRequirementList);
+      addRequirementList(pdm?.['dev-dependencies']);
+
+      const uv = asTable(tool?.uv);
+      addRequirementList(uv?.['dev-dependencies']);
+    } catch {
+      // Invalid TOML cannot provide dependency evidence. Keep only the generic
+      // Python marker below rather than guessing from comments or prose.
+    }
+  }
+  for (const manifest of requirements) {
+    for (const line of manifest.split(/\r?\n/u)) addRequirement(line);
+  }
+
+  if (declaredDependencies.has('fastapi')) {
     return buildDetection('fastapi', 'high', 'manifest');
   }
-  if (merged.includes('django')) {
+  if (declaredDependencies.has('django')) {
     return buildDetection('django', 'high', 'manifest');
   }
-  if (merged.includes('flask')) {
+  if (declaredDependencies.has('flask')) {
     return buildDetection('flask', 'high', 'manifest');
   }
-  if (merged.trim()) {
+  if (pyproject.trim() || requirements.some((manifest) => manifest.trim())) {
     return buildDetection('python', 'medium', 'marker');
   }
 
   return buildDetection('unknown', 'low', 'unknown');
+}
+
+function normalizePythonDistributionName(name: string): string {
+  return name.toLowerCase().replace(/[-_.]+/gu, '-');
 }
 
 function detectGoBackendFromProject(projectPath: string): BackendFrameworkDetection {
@@ -1131,6 +1201,41 @@ function detectElixirBackendFromProject(projectPath: string): BackendFrameworkDe
   return buildDetection('unknown', 'low', 'unknown');
 }
 
+const packageFrameworkDetectors: Partial<
+  Record<BackendRuntimeFamily, (root: string) => BackendFrameworkDetection>
+> = {
+  python: detectPythonBackendFromProject,
+  go: detectGoBackendFromProject,
+  java: detectJavaBackendFromProject,
+  kotlin: detectJavaBackendFromProject,
+  php: detectPhpBackendFromProject,
+  ruby: detectRubyBackendFromProject,
+  rust: detectRustBackendFromProject,
+  elixir: detectElixirBackendFromProject,
+};
+
+/** Reuse framework probes for a known package owner without selecting a new runtime. */
+export function detectPackageFramework(projectPath: string, runtime: BackendRuntimeFamily) {
+  let detection: BackendFrameworkDetection | undefined;
+  if (runtime === 'node' || runtime === 'bun') {
+    detection = detectNodeApplicationFromProject(projectPath);
+    if (detection.key === 'unknown') detection = detectNodeBackendFromProject(projectPath);
+    if (detection.key === 'node' || detection.key === 'unknown') {
+      detection = detectFrontendFrameworkFromProject(projectPath);
+    }
+  } else {
+    detection = packageFrameworkDetectors[runtime]?.(projectPath);
+  }
+  if (!detection || detection.key === 'unknown' || detection.key === detection.runtime) {
+    return undefined;
+  }
+  return {
+    key: detection.key,
+    confidence: detection.confidence,
+    source: detection.source,
+  };
+}
+
 export function detectRuntimeCandidatesFromProject(projectPath: string): BackendRuntimeFamily[] {
   const candidates: BackendRuntimeFamily[] = [];
 
@@ -1159,7 +1264,8 @@ export function detectRuntimeCandidatesFromProject(projectPath: string): Backend
   if (hasFileWithSuffix(projectPath, '.csproj') || hasFileWithSuffix(projectPath, '.sln')) {
     push('dotnet');
   }
-  if (fs.existsSync(path.join(projectPath, 'package.json'))) push('node');
+  const nodeRuntime = detectNodeRuntime(projectPath);
+  if (nodeRuntime === 'node' && fs.existsSync(path.join(projectPath, 'package.json'))) push('node');
   if (
     fs.existsSync(path.join(projectPath, 'Gemfile')) ||
     hasFileWithSuffix(projectPath, '.gemspec', 0)
@@ -1186,14 +1292,7 @@ export function detectRuntimeCandidatesFromProject(projectPath: string): Backend
   ) {
     push('deno');
   }
-  if (
-    fs.existsSync(path.join(projectPath, 'bun.lockb')) ||
-    fs.existsSync(path.join(projectPath, 'bun.lock')) ||
-    fs.existsSync(path.join(projectPath, 'bunfig.toml')) ||
-    fs.existsSync(path.join(projectPath, '.bunfig.toml'))
-  ) {
-    push('bun');
-  }
+  if (nodeRuntime === 'bun' || hasBunMarkers(projectPath)) push('bun');
   if (
     fs.existsSync(path.join(projectPath, 'CMakeLists.txt')) ||
     fs.existsSync(path.join(projectPath, 'meson.build')) ||
@@ -1247,13 +1346,21 @@ export function detectNestedRuntimeCandidatesFromProject(
   if (hasName('mix.exs')) push('elixir');
   if (hasName('composer.json')) push('php');
   if (hasSuffix('.csproj', '.sln')) push('dotnet');
-  if (hasName('package.json')) push('node');
+  const packageManifests = files.filter((file) => path.basename(file) === 'package.json');
+  const boundaries = nodeWorkspaceBoundaries(packageManifests);
+  const jsRuntimes = new Set(
+    packageManifests.map((manifest) => {
+      const directory = path.dirname(manifest);
+      return detectNodeRuntime(findNodeWorkspaceOwner(boundaries, directory)?.root ?? directory);
+    })
+  );
+  if (jsRuntimes.has('node')) push('node');
   if (hasName('Gemfile') || hasSuffix('.gemspec')) push('ruby');
   if (hasName('pyproject.toml', 'setup.py', 'requirements.txt', 'requirements.in')) push('python');
   if (hasName('deps.edn', 'project.clj')) push('clojure');
   if (hasName('build.sbt')) push('scala');
   if (hasName('deno.json', 'deno.jsonc')) push('deno');
-  if (hasName('bun.lockb', 'bun.lock', 'bunfig.toml', '.bunfig.toml')) push('bun');
+  if (jsRuntimes.has('bun') || hasName(...bunMarkers)) push('bun');
   if (
     hasName('CMakeLists.txt', 'meson.build') ||
     hasSuffix('.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx')
@@ -1423,7 +1530,7 @@ export function detectBackendFrameworkFromProject(
   // runtimes. Bun projects also carry package.json and Kotlin projects often
   // carry Gradle markers; resolving Node/Java first would erase the more
   // precise runtime contract.
-  if (runtimeCandidates.includes('bun')) {
+  if (runtimeCandidates.includes('bun') && detectNodeRuntime(projectPath) === 'bun') {
     return buildDetection('bun', 'high', 'marker');
   }
   if (runtimeCandidates.includes('deno')) {

@@ -26,6 +26,11 @@ import {
   inspectWorkspaceKnowledgeGraphInputs,
 } from '../workspace-knowledge-graph.js';
 import { buildCleanGitEnv } from '../utils/git-worktree.js';
+import {
+  writeWorkspaceArtifactJson,
+  writeWorkspaceArtifactJsonSetAcrossRoots,
+} from '../utils/artifact-path-compat.js';
+import * as frames from '../utils/write-json-frames.js';
 import { isAdmissibleWorkspaceKnowledgeGraph } from '../workspace-knowledge-graph-admission.js';
 
 describe('workspace knowledge graph snapshot', () => {
@@ -180,6 +185,41 @@ describe('workspace knowledge graph snapshot', () => {
     expect(Object.isFrozen(result.graph)).toBe(true);
     expect(Object.isFrozen(result.graph.entities)).toBe(true);
     expect(Object.isFrozen(result.graph.generation?.scopes)).toBe(true);
+  });
+
+  it('keeps graph writes compact and rolls back a set that exceeds the reader budget', async () => {
+    const { root, graph } = await fixture();
+    const relativePath = WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph;
+    const sealed = sealWorkspaceKnowledgeGraph(graph);
+    const file = await writeWorkspaceArtifactJson(root, relativePath, sealed);
+    const expected = JSON.stringify(sealed) + '\n';
+    expect(await fsExtra.readFile(file, 'utf8')).toBe(expected);
+    const peer = '.workspai/cache/transaction-peer.json';
+    await writeWorkspaceArtifactJson(root, peer, { revision: 1 });
+    const write = frames.writeJsonFrames;
+    const spy = vi
+      .spyOn(frames, 'writeJsonFrames')
+      .mockImplementation((target, payload, options) => {
+        if (payload !== sealed) return write(target, payload, options);
+        expect(options).toEqual({
+          compact: true,
+          maxBytes: graphPackageRuntime.GRAPH_WORKSPACE_SNAPSHOT_MAX_BYTES,
+        });
+        return write(target, payload, { ...options, maxBytes: Buffer.byteLength(expected) - 1 });
+      });
+    try {
+      await expect(
+        writeWorkspaceArtifactJsonSetAcrossRoots(root, peer, [
+          { rootPath: root, relativePath: peer, payload: { revision: 2 } },
+          { rootPath: root, relativePath, payload: sealed },
+        ])
+      ).rejects.toThrow('Workspace graph snapshot exceeds');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fsExtra.readJson(path.join(root, peer))).toEqual({ revision: 1 });
+    expect(await fsExtra.readFile(file, 'utf8')).toBe(expected);
+    expect(await readWorkspaceKnowledgeGraphSnapshot(root)).toMatchObject({ status: 'hit' });
   });
 
   it('uses Rust integrity and has no legacy integrity checker in the product module', async () => {
@@ -466,6 +506,25 @@ describe('workspace knowledge graph snapshot', () => {
     expect(validation.omittedFindings).toBe(2);
     expect(validation.findings.every((finding) => finding.scope.kind === 'project')).toBe(true);
   });
+
+  it.each(['filesystem', 'git'] as const)(
+    'ignores Python bytecode caches but detects new test sources in a %s inventory',
+    async (inventory) => {
+      const { root } = await fixture({ git: inventory === 'git' });
+      const cache = 'tests/__pycache__/test_parser.cpython-313.pyc';
+      await fsExtra.outputFile(path.join(root, cache), Buffer.from([0, 1, 2]));
+      if (inventory === 'git') await git(root, ['add', '--force', cache]);
+      await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toMatchObject({
+        status: 'hit',
+      });
+
+      await fsExtra.outputFile(path.join(root, 'tests/test_parser.py'), 'def test_parse(): pass\n');
+      await expect(readWorkspaceKnowledgeGraphSnapshot(root)).resolves.toMatchObject({
+        status: 'miss',
+        reason: 'live-input-mismatch',
+      });
+    }
+  );
 
   it('does not invalidate Git-backed graph evidence when managed outputs change', async () => {
     const { root } = await fixture({ git: true });

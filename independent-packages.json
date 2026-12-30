@@ -51,6 +51,11 @@
       "qualityPlanRef": "workspai-docs:Packages/graph/QUALITY_AND_STAGE_GATES.md",
       "approvedExternalRuntimeDependencies": [
         {
+          "name": "jsonc-parser",
+          "version": "3.3.1",
+          "purpose": "Read local TypeScript and JavaScript compiler path mappings from admitted JSONC files"
+        },
+        {
           "name": "yaml",
           "version": "2.9.0",
           "purpose": "Bounded safe-core parsing of Docker Compose declarations"

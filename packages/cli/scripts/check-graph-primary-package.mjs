@@ -1,3 +1,4 @@
+import { verifyPackedGraph } from './graph-packed-evidence.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -177,9 +178,27 @@ function run(command, args, options = {}) {
   return result.stdout;
 }
 try {
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const npmEntrypoint = process.env.npm_execpath;
+  const useEntrypoint = npmEntrypoint && fs.existsSync(npmEntrypoint);
+  if (!useEntrypoint && process.platform === 'win32')
+    throw new Error('Run check:graph:package-primary through npm on Windows.');
+  const npm = useEntrypoint ? process.execPath : 'npm';
   const packed = JSON.parse(
-    run(npm, ['pack', '--json', '--ignore-scripts', '--pack-destination', root], { cwd: cliRoot })
+    run(
+      npm,
+      [
+        ...(useEntrypoint ? [npmEntrypoint] : []),
+        'pack',
+        '--json',
+        '--offline',
+        '--ignore-scripts',
+        '--pack-destination',
+        root,
+        '--cache',
+        path.join(root, 'npm-cache'),
+      ],
+      { cwd: cliRoot }
+    )
   );
   const packageSha256 = createHash('sha256')
     .update(fs.readFileSync(path.join(root, packed[0].filename)))
@@ -200,7 +219,7 @@ try {
   ]) {
     if (!fs.existsSync(dependencyRoot)) continue;
     for (const name of fs.readdirSync(dependencyRoot)) {
-      if (['@workspai', 'workspai', 'wspai', '.bin'].includes(name)) continue;
+      if (name.startsWith('.') || ['@workspai', 'workspai', 'wspai'].includes(name)) continue;
       const destination = path.join(modules, name);
       if (!fs.existsSync(destination))
         fs.symlinkSync(path.join(dependencyRoot, name), destination, 'junction');
@@ -210,9 +229,20 @@ try {
   fs.mkdirSync(fixture);
   fs.writeFileSync(path.join(fixture, 'package.json'), '{"name":"installed-primary"}\n');
   fs.writeFileSync(
-    path.join(fixture, 'index.ts'),
-    'export function ready() { return 1; }\nready();\n'
+    path.join(fixture, 'tsconfig.json'),
+    '{ /* fixture compiler paths */ "compilerOptions": { "paths": { "@/*": ["./src/*"] } } }\n'
   );
+  fs.mkdirSync(path.join(fixture, 'src'));
+  fs.writeFileSync(
+    path.join(fixture, 'src/readiness.ts'),
+    'export function ready() { return 1; }\n'
+  );
+  fs.writeFileSync(
+    path.join(fixture, 'index.ts'),
+    'import { ready } from "@/readiness";\nready();\n'
+  );
+  fs.mkdirSync(path.join(fixture, 'tests'));
+  fs.writeFileSync(path.join(fixture, 'tests/readiness.test.ts'), 'ready();\n');
   fs.writeFileSync(path.join(root, 'package.json'), '{"private":true,"type":"module"}');
   fs.mkdirSync(path.join(root, 'empty-path'));
   const probe = `
@@ -235,6 +265,13 @@ try {
       throw new Error('package-not-primary');
     if (!graph.proofs.some((proof) => proof.artifact === 'index.ts')) throw new Error('source-proof-missing');
     if (graph.relations.some((relation) => !relation.proofIds.length)) throw new Error('unproven-relation');
+    const index = graph.entities.find((entity) => entity.attributes.artifact === 'index.ts');
+    const target = graph.entities.find((entity) => entity.kind === 'symbol' && entity.label.includes('ready'));
+    if (!index || !target || !graph.relations.some((edge) => edge.kind === 'calls' && edge.from === index.id && edge.to === target.id))
+      throw new Error('compiler-path-call-missing');
+    if (!graph.entities.some((entity) => entity.attributes.artifact === 'tests/readiness.test.ts' &&
+        entity.attributes.referenceSemantics === 'lexical-only' && entity.attributes.referencedIdentifiers?.includes('ready')))
+      throw new Error('lexical-test-proof-missing');
     await disposeResidentSessions();
     console.log(JSON.stringify({ status: 'passed', privateGraphInstalled: false,
       producer: 'independent-rust-graph', rendererVersion: GRAPH_PACKAGE_COMPATIBILITY_RENDERER_VERSION,
@@ -394,11 +431,18 @@ try {
       references: referenceReports,
     };
     fs.writeFileSync(
-      '/tmp/workspai-installed-graph-references.json',
+      path.join(os.tmpdir(), 'workspai-installed-graph-references.json'),
       `${JSON.stringify(report, null, 2)}\n`
     );
     process.stdout.write(`${JSON.stringify(referenceReports.at(-1))}\n`);
   }
+  verifyPackedGraph({
+    installed,
+    packageSha256,
+    primaryProof,
+    symbolCount: cliResult.entities.length,
+    retain: process.env.WORKSPAI_PACKED_GRAPH_EVIDENCE === '1',
+  });
   passed = true;
 } finally {
   if (passed) fs.rmSync(root, { recursive: true, force: true });

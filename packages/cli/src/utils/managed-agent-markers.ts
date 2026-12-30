@@ -15,17 +15,16 @@ export function upsertManagedAgentSection(
   generated: string
 ): string {
   const block = `${RAPIDKIT_AGENT_GROUNDING_START}\n${generated.trim()}\n${RAPIDKIT_AGENT_GROUNDING_END}`;
-  const trimmedExisting = typeof existing === 'string' ? existing.trimEnd() : '';
-
-  if (!trimmedExisting) {
+  if (!existing) {
     return `${block}\n`;
   }
 
-  if (MANAGED_BLOCK_PATTERN.test(trimmedExisting)) {
-    return `${trimmedExisting.replace(MANAGED_BLOCK_PATTERN, block).trimEnd()}\n`;
+  if (MANAGED_BLOCK_PATTERN.test(existing)) {
+    return existing.replace(MANAGED_BLOCK_PATTERN, () => block);
   }
 
-  return `${trimmedExisting}\n\n${block}\n`;
+  const separator = existing.endsWith('\n') ? '\n' : '\n\n';
+  return `${existing}${separator}${block}\n`;
 }
 
 export function extractManagedAgentSection(content: string | null | undefined): string | null {

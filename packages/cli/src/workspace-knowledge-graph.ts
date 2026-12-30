@@ -93,6 +93,7 @@ const IGNORED_DIRECTORIES = new Set([
   '.cache',
   '.vscode-test',
   'graphify-out',
+  '__pycache__',
   '.pytest_cache',
   '.mypy_cache',
   '.ruff_cache',

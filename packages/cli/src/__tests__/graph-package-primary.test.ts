@@ -1,4 +1,8 @@
+import { searchKnowledgeGraph, knowledgeSearchMatchTerms } from '../graph-package-query-adapter.js';
+import { freezeOwnedGraph } from '../graph-owned-immutability.js';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { projectDeclarationLine } from '../graph-package-workspace-algorithms.js';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -51,6 +55,74 @@ function options(root: string, ids: string[]): BuildWorkspaceKnowledgeGraphOptio
 }
 
 describe('independent package production cutover', () => {
+  it('only locates unambiguous declarations with a current scoped file digest', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'graph-line-'));
+    roots.push(root);
+    const digest = (source: string) => createHash('sha256').update(source).digest('hex');
+    const locate = (source: string) =>
+      projectDeclarationLine(root, 'entry.ts', 'price', digest(source));
+    const valid = '// const { price } = fake;\nconst { total: price } = input;\n';
+    await writeFile(path.join(root, 'entry.ts'), valid);
+    expect(locate(valid)).toBe(2);
+    expect(locate(valid + ' ')).toBeUndefined();
+    expect(projectDeclarationLine(root, '../entry.ts', 'price', digest(valid))).toBeUndefined();
+    for (const source of [
+      valid.repeat(2),
+      valid + ' '.repeat(256 * 1024),
+      '// const { price } = fake;',
+    ]) {
+      await writeFile(path.join(root, 'entry.ts'), source);
+      expect(locate(source)).toBeUndefined();
+    }
+  });
+
+  it('makes scoped declaration evidence available to task routes without polluting general searches', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'graph-task-declarations-'));
+    roots.push(root);
+    for (const id of ['api', 'peer']) {
+      await mkdir(path.join(root, id));
+      await writeFile(path.join(root, id, 'package.json'), JSON.stringify({ name: id }));
+      await writeFile(
+        path.join(root, id, 'entry.ts'),
+        [
+          'const {',
+          '  subtotal: calculateSubtotal,',
+          '  computeDiscount,',
+          '  ...metadata',
+          '} = pricing;',
+          '/* const { privateComment } = ignored; */',
+          'const { skipped = "no, fakeName" } = other;',
+        ].join('\n')
+      );
+    }
+    const graph = freezeOwnedGraph(
+      await buildWorkspaceKnowledgeGraph(options(root, ['api', 'peer']))
+    );
+    const labels = graph.entities.filter(({ kind }) => kind === 'symbol').map(({ label }) => label);
+    expect(labels).toContainEqual(expect.stringMatching(/:calculateSubtotal$/u));
+    expect(labels).not.toContainEqual(expect.stringMatching(/:privateComment$/u));
+    expect(labels).not.toContainEqual(expect.stringMatching(/:fakeName$/u));
+    const request = { projectId: 'api', query: 'subtotal discount', kind: 'file' as const };
+    const task = searchKnowledgeGraph(graph, { ...request, matchFileSymbols: true });
+    expect(task.entities).toHaveLength(1);
+    expect(task.entities[0]).toMatchObject({
+      projectId: 'api',
+      attributes: { artifact: 'api/entry.ts' },
+    });
+    expect(knowledgeSearchMatchTerms(task.entities[0], request.query, graph)).toEqual([
+      'subtotal',
+      'discount',
+    ]);
+    expect(searchKnowledgeGraph(graph, request).entities).toEqual([]);
+    expect(
+      searchKnowledgeGraph(graph, { ...request, query: 'subtotal', matchFileSymbols: true })
+        .entities
+    ).toEqual([]);
+    expect(searchKnowledgeGraph(graph, { ...request, matchFileSymbols: true }).entities).toEqual(
+      task.entities
+    );
+  });
+
   it('builds multiple projects and workspace files using Rust without running the previous composer', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'graph-primary-'));
     roots.push(root);
@@ -98,8 +170,7 @@ describe('independent package production cutover', () => {
     expect(result.quality.relationCount).toBe(result.relations.length);
     expect(result.quality.proofCount).toBe(result.proofs.length);
     expect(result.quality.entityProofCoverageRatio).toBe(
-      result.entities.filter((entity) => entity.proofIds.length > 0).length /
-        result.entities.length
+      result.entities.filter((entity) => entity.proofIds.length > 0).length / result.entities.length
     );
     expect(result.quality.relationProofCoverageRatio).toBe(
       result.relations.filter((relation) => relation.proofIds.length > 0).length /

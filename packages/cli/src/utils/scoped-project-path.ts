@@ -6,6 +6,12 @@ export function isInsideProject(root: string, target: string): boolean {
   return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
+export function hasProjectBoundaryMarker(directory: string): boolean {
+  return ['.git', '.workspai/project.json'].some((marker) =>
+    fs.existsSync(path.join(directory, marker))
+  );
+}
+
 /** Resolve a live path without crossing a different Git or Workspai project. */
 export function scopedProjectPath(root: string, relative: string): string | undefined {
   if (
@@ -25,11 +31,7 @@ export function scopedProjectPath(root: string, relative: string): string | unde
       let current = stat.isDirectory() ? target : path.dirname(target);
       while (path.relative(canonical, current)) {
         if (!isInsideProject(canonical, current)) return undefined;
-        if (
-          ['.git', '.workspai/project.json'].some((marker) =>
-            fs.existsSync(path.join(current, marker))
-          )
-        ) {
+        if (hasProjectBoundaryMarker(current)) {
           return undefined;
         }
         current = path.dirname(current);

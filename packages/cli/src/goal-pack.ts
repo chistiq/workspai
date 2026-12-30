@@ -24,7 +24,10 @@ import { buildGoalPack } from './goals/goal-pack-kernel.js';
 import { compileGoalIntent, retrievalQueriesForGoal } from './goals/intent-compiler.js';
 import { inspectProjectTestCoverageCapability } from './project-test-coverage.js';
 import type { ProjectCoverageRuntime } from './project-test-coverage.js';
-import { searchKnowledgeGraph } from './graph-package-query-adapter.js';
+import {
+  knowledgeProofMatchesProjectScope,
+  searchKnowledgeGraph,
+} from './graph-package-query-adapter.js';
 import { resolveProjectWorkspaceSync } from './project-workspace-link.js';
 import {
   WORKSPACE_INTELLIGENCE_ARTIFACTS,
@@ -715,15 +718,36 @@ async function buildGoalPreflight(input: {
     label: entity.label,
     proofIds: entity.proofIds.slice(0, 12),
   }));
-  const objectiveAnchorCount = queryMatches[0]?.length ?? 0;
+  // Unrelated missing providers can bound the graph as a whole. Judge the
+  // objective by the fresh scoped evidence its own candidates carry.
+  const objectiveProofIds = new Set(primaryMatches.flatMap((entity) => entity.proofIds));
+  const objectiveProofs = new Map(
+    input.graph.proofs
+      .filter(
+        (proof) =>
+          objectiveProofIds.has(proof.id) &&
+          proof.freshness === 'fresh' &&
+          proof.trust !== 'ambiguous' &&
+          proof.confidence !== 'low'
+      )
+      .map((proof) => [proof.id, proof])
+  );
+  const objectiveAnchorCount = primaryMatches.filter((entity) =>
+    entity.proofIds.some((id) => {
+      const proof = objectiveProofs.get(id);
+      return (
+        proof &&
+        (!entity.projectId ||
+          knowledgeProofMatchesProjectScope(input.graph, proof, entity.projectId))
+      );
+    })
+  ).length;
   return {
     workspaceIntelligence,
     measurement,
     retrieval: {
       status:
-        objectiveSearchable &&
-        objectiveAnchorCount >= 3 &&
-        input.graph.quality.completeness?.status !== 'bounded'
+        objectiveSearchable && objectiveAnchorCount >= 3
           ? 'grounded'
           : anchors.length > 0
             ? 'partial'

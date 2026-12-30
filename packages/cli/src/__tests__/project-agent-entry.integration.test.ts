@@ -410,6 +410,21 @@ describe('canonical-first project agent entry', () => {
       workspaceModel: 'workspace:.workspai/reports/workspace-model.json',
       knowledgeGraph: 'workspace:.workspai/reports/workspace-knowledge-graph.json',
     });
+    expect(agentEntry.protocol.taskReadOrder).toEqual([
+      `command:${agentEntry.protocol.taskContextCommand}`,
+      'continuation:actions',
+      'source:targeted-live-files',
+    ]);
+    expect(agentEntry.protocol.taskContextCommand).toContain('--view route');
+    expect(agentEntry.protocol.requiredReadOrder[1]).toBe(
+      'command:workspai agent bootstrap --for-agent generic --strict --json'
+    );
+    expect(projectContext.agentRouting.mandatoryPreflight.command).toBe(
+      agentEntry.protocol.taskContextCommand
+    );
+    expect(projectContext.agentRouting.requiredReadOrder.slice(1)).toEqual(
+      agentEntry.protocol.taskReadOrder
+    );
 
     const projectGraphPath = path.join(
       projectPath,

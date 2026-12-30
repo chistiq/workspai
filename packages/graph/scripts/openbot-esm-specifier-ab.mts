@@ -24,10 +24,12 @@ import { resolveComposeBinary } from '../src/application/owned-composition.ts';
 
 const packageRoot = fileURLToPath(new URL('..', import.meta.url));
 const requireFromPackage = createRequire(join(packageRoot, 'package.json'));
-const openBotRoot =
-  process.env.WORKSPAI_GRAPH_OPENBOT_ROOT ?? '/tmp/workspai-openbot-clean-ba3ab6e4';
+const openBotRoot = process.env.WORKSPAI_GRAPH_OPENBOT_ROOT ?? '';
+if (!openBotRoot || !existsSync(openBotRoot)) {
+  throw new Error('Set WORKSPAI_GRAPH_OPENBOT_ROOT to an existing reference checkout.');
+}
 const OUT =
-  process.env.WORKSPAI_GRAPH_ESM_AB_OUT ?? '/tmp/workspai-openbot-esm-specifier-ab.json';
+  process.env.WORKSPAI_GRAPH_ESM_AB_OUT ?? join(tmpdir(), 'workspai-openbot-esm-specifier-ab.json');
 
 type RunRow = {
   readonly label: string;

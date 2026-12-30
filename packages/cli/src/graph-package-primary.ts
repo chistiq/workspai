@@ -21,11 +21,124 @@ import { buildPreparedProjectPackageGraph } from './graph-package-project-build.
 import { renderCanonicalGraphAsWorkspaceKnowledgeGraph } from './graph-package-compatibility-renderer.js';
 import { hashCanonicalJson } from './workspace-model-hash.js';
 import { resolveWorkspaceProjectFilesystemPath } from './utils/workspace-project-paths.js';
-import { mergeWorkspaceKnowledgeRecords } from './graph-package-workspace-algorithms.js';
+import {
+  executeWorkspaceAlgorithm,
+  mergeWorkspaceKnowledgeRecords,
+} from './graph-package-workspace-algorithms.js';
+import { createNodeGraphFileSource } from './graph-package-runtime.js';
+import { scopedProjectPath } from './utils/scoped-project-path.js';
 import { recordGraphConsumerExecution } from './graph-consumer-execution.js';
 export { GRAPH_PACKAGE_COMPATIBILITY_RENDERER_VERSION } from './workspace-knowledge-graph-generation.js';
 
-function fileMetadataProjection(entities: readonly WorkspaceKnowledgeEntity[], prefix: string) {
+const TEST_SOURCE_LIMIT = 2 * 1024 * 1024;
+const TEST_SOURCE_DIRECTORIES = new Set([
+  'test',
+  'tests',
+  'spec',
+  'specs',
+  'e2e',
+  'integration',
+  'integration-tests',
+  'integration_tests',
+  '__tests__',
+]);
+const NON_TEST_SOURCE_DIRECTORIES = new Set([
+  'fixture',
+  'fixtures',
+  '__fixtures__',
+  'testdata',
+  'examples',
+  'samples',
+  'worked',
+]);
+type TestSourceReferences = {
+  language: string | null;
+  identifiers: string[];
+  truncated: boolean;
+};
+
+function isTestSource(artifact: string): boolean {
+  const segments = artifact.toLowerCase().split('/');
+  const name = segments.pop()!;
+  if (segments.some((segment) => NON_TEST_SOURCE_DIRECTORIES.has(segment))) return false;
+  if (
+    !/\.(?:[cm]?[jt]sx?|py|go|rs|[ch]|cc|cpp|cxx|hh|hpp|hxx|m|mm|java|cs|kt|kts|php|rb|swift|exs?)$/u.test(
+      name
+    )
+  )
+    return false;
+  return (
+    segments.some((segment) => TEST_SOURCE_DIRECTORIES.has(segment)) ||
+    /(?:\.test|\.spec|_test)\.[a-z0-9]+$/u.test(name) ||
+    /^(?:test_.+|tests?|specs?)\.[a-z0-9]+$/u.test(name) ||
+    /(?:tests?|specs?)\.(?:cs|java|kts?)$/u.test(name)
+  );
+}
+
+async function readTestSourceReferences(graph: WorkspaceKnowledgeGraph, root: string) {
+  const candidates = graph.entities.filter(
+    ({ kind, attributes }) =>
+      kind === 'file' &&
+      typeof attributes.artifact === 'string' &&
+      isTestSource(attributes.artifact)
+  );
+  const locators = new Set(candidates.map(({ attributes }) => attributes.artifact as string));
+  const digests = new Map<string, string>();
+  for (const { artifact, contentHash } of graph.proofs) {
+    if (locators.has(artifact) && contentHash && /^[a-f0-9]{64}$/u.test(contentHash))
+      digests.set(artifact, contentHash);
+  }
+  const source = createNodeGraphFileSource();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const results = new Map<string, TestSourceReferences>();
+  let remainingBytes = 32 * 1024 * 1024;
+  let truncated = 0;
+  const ordered = [...locators].sort();
+  for (const locator of ordered.slice(0, 2000)) {
+    const digest = digests.get(locator);
+    const physical = digest && scopedProjectPath(root, locator);
+    if (!digest || !physical) continue;
+
+    let text: string;
+    try {
+      const info = await stat(physical);
+      if (!info.isFile() || info.size > Math.min(TEST_SOURCE_LIMIT, remainingBytes)) continue;
+      remainingBytes -= info.size;
+      text = decoder.decode(
+        await source.read(
+          root,
+          {
+            locator,
+            mediaType: 'text/plain',
+            byteLength: info.size,
+            digest: { algorithm: 'sha256', value: digest },
+          },
+          { maxBytes: TEST_SOURCE_LIMIT }
+        )
+      );
+    } catch {
+      // The file remains discoverable, but there is no current lexical evidence.
+      continue;
+    }
+    const result = executeWorkspaceAlgorithm({
+      operation: 'workspace-test-source-references',
+      locator,
+      source: text,
+    }) as TestSourceReferences;
+    if (result.language !== null) {
+      results.set(locator, result);
+      if (result.truncated) truncated += 1;
+    }
+  }
+  const omitted = locators.size - results.size;
+  return { results, omitted, truncated };
+}
+
+function fileMetadataProjection(
+  entities: readonly WorkspaceKnowledgeEntity[],
+  prefix: string,
+  testReferences: ReadonlyMap<string, TestSourceReferences>
+) {
   const manifestsByDirectory = new Map<string, string[]>();
   for (const entity of entities) {
     const artifact = entity.attributes.artifact;
@@ -49,14 +162,20 @@ function fileMetadataProjection(entities: readonly WorkspaceKnowledgeEntity[], p
       directory = parent;
     }
     const manifests = manifestsByDirectory.get(directory);
-    const basename = path.posix.basename(artifact);
-    const testFile =
-      /(?:\.test|\.spec|_test)\.[a-z0-9]+$/iu.test(basename) || /^test_.+\.py$/iu.test(basename);
+    const test = entity.kind === 'file' ? testReferences.get(artifact) : undefined;
+    const testFile = entity.kind === 'file' && isTestSource(artifact);
     return {
       ...attributes,
       artifact: location,
       ...(typeof attributes.path === 'string' ? { path: location } : {}),
-      ...(entity.kind === 'file' && testFile ? { role: 'test' } : {}),
+      ...(testFile ? { role: 'test' } : {}),
+      ...(test
+        ? {
+            language: test.language!,
+            referencedIdentifiers: test.identifiers,
+            referenceSemantics: 'lexical-only',
+          }
+        : {}),
       ...(manifests?.length ? { packageManifests: [...manifests].sort() } : {}),
     };
   };
@@ -96,6 +215,7 @@ export async function buildPackagePrimaryWorkspaceKnowledgeGraph(
   const graphs: WorkspaceKnowledgeGraph[] = [];
   const builtScopeIds: string[] = [];
   const missingScopes: string[] = [];
+  let boundedTestEvidence = false;
   const workspaceFiles = before.scopes.find((scope) => scope.kind === 'workspace')?.fileCount ?? 0;
   const extractionScopes = [...projects];
   if (
@@ -176,15 +296,33 @@ export async function buildPackagePrimaryWorkspaceKnowledgeGraph(
       : knowledgeEntityId('project', `project:${project.id}`);
     graph.diagnostics = graph.diagnostics.map((diagnostic) => ({
       ...diagnostic,
+      // Keep the v1 consumer code for a structurally unresolved local import.
+      ...(diagnostic.code === 'graph.ecmascript-local-import-unresolved'
+        ? { code: 'graph.provider.source_structure.unresolved_local_imports' }
+        : {}),
       ...(scopedProjectEntity ? { entityIds: [scopedProjectEntity] } : {}),
     }));
+    const testReferences = await readTestSourceReferences(graph, project.absolutePath);
+    if (testReferences.omitted || testReferences.truncated) {
+      boundedTestEvidence = true;
+      graph.diagnostics.push({
+        code: 'graph.package.test_source_evidence_bounded',
+        severity: 'info',
+        message: `Lexical test evidence is incomplete for ${testReferences.omitted} file(s) and truncated for ${testReferences.truncated} file(s).`,
+        ...(scopedProjectEntity ? { entityIds: [scopedProjectEntity] } : {}),
+      });
+    }
     graph.proofs = graph.proofs.map((proof) => ({
       ...proof,
       id: proofIds.get(proof.id)!,
       provider: `${project.id}:${proof.provider}`,
       artifact: path.posix.join(prefix, proof.artifact),
     }));
-    const projectFileMetadata = fileMetadataProjection(graph.entities, prefix);
+    const projectFileMetadata = fileMetadataProjection(
+      graph.entities,
+      prefix,
+      testReferences.results
+    );
     graph.entities = graph.entities
       .filter((entity) => entity.kind !== 'workspace' && entity.kind !== 'project')
       .map((entity) => {
@@ -247,6 +385,7 @@ export async function buildPackagePrimaryWorkspaceKnowledgeGraph(
       message: `Project ${id} is declared but its root is missing; repository extraction was not run.`,
     });
   const bounded =
+    boundedTestEvidence ||
     missingScopes.length > 0 ||
     projects.some((project) => project.duplicateName === true) ||
     inputs.scopes.some((scope) => scope.truncated) ||

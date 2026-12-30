@@ -106,6 +106,14 @@ versioned archive operation result instead.
 
 ### Automatic consumer sync
 
+Run `workspai workspace sync --json` from an existing workspace after updating
+the CLI. This refreshes Workspai's generated workspace and project artifacts,
+including agent entry files. The default grounding mode is `managed`. Pass
+`--project-grounding local` or `--project-grounding off` for a sync with that
+policy. A `partial` result lists skipped project lenses and blocked managed host
+entries and exits with status 2. A failed stage
+exits with status 1 and reports the phase that failed.
+
 Workspace creation publishes the initial contract, canonical model, Knowledge
 Graph, structural baseline, context, report index, profile-aware `README.md`,
 `AGENTS.md`, applicable operational skills, and supported IDE/agent surfaces—even before

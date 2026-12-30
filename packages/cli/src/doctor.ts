@@ -4,6 +4,7 @@ import { execa } from 'execa';
 import fsExtra from 'fs-extra';
 import type { Dirent } from 'fs';
 import path from 'path';
+import { parse as parseToml } from 'smol-toml';
 import { logger } from './logger.js';
 import { emitActivityBlock } from './activity/activity-runtime.js';
 import { prompt } from './cli-ui/prompts.js';
@@ -30,6 +31,7 @@ import {
   type BackendRuntimeFamily,
 } from './utils/backend-framework-contract.js';
 import { detectFrontendFrameworkFromProject } from './utils/frontend-framework-contract.js';
+import { detectNodeRuntime } from './utils/node-package-manager.js';
 import {
   assessFrontendSourceTree,
   buildFrontendDoctorProbes,
@@ -734,7 +736,7 @@ const DOCTOR_PROJECT_SCAN_SCHEMA = 'doctor-project-scan-v2';
 // Bump whenever project diagnosis or executable-remediation semantics change.
 // This keeps unchanged source trees from reusing evidence produced by an older
 // Doctor policy after a CLI upgrade.
-const DOCTOR_PROJECT_SCAN_POLICY_VERSION = 'doctor-project-scan-policy-v6';
+const DOCTOR_PROJECT_SCAN_POLICY_VERSION = 'doctor-project-scan-policy-v8';
 const DOCTOR_WORKSPACE_CACHE_SCHEMA =
   WORKSPACE_SUPPLEMENTAL_ARTIFACT_CONTRACTS.doctorWorkspaceCache.schemaVersion;
 const DOCTOR_CONTRACT_METADATA: DoctorContractMetadata = Object.freeze({
@@ -1457,6 +1459,7 @@ async function detectPythonInterpreterVersion(interpreter?: string): Promise<str
     try {
       const args = executable === 'py' ? ['-3', '--version'] : ['--version'];
       const result = await execa(executable, args, { timeout: 3000, reject: false });
+      if (result.exitCode !== 0) continue;
       const match = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.match(
         /Python\s+(\d+\.\d+(?:\.\d+)?)/i
       );
@@ -2149,7 +2152,8 @@ async function collectWorkspaceProjectPaths(workspacePath: string): Promise<stri
 
 async function buildWorkspaceProjectSignature(
   workspacePath: string,
-  projectPaths: string[]
+  projectPaths: string[],
+  hostGo: HealthCheckResult
 ): Promise<string> {
   const workspacePaths = [
     path.join(workspacePath, '.workspai-workspace'),
@@ -2210,6 +2214,7 @@ async function buildWorkspaceProjectSignature(
   return [
     DOCTOR_PROJECT_SCAN_SCHEMA,
     DOCTOR_PROJECT_SCAN_POLICY_VERSION,
+    JSON.stringify([hostGo.status, hostGo.message, process.env.GOTOOLCHAIN]),
     ...workspaceSignature,
     ...projectSignatures,
   ].join('||');
@@ -2574,27 +2579,121 @@ async function checkPipx(): Promise<HealthCheckResult> {
   }
 }
 
-async function checkGo(): Promise<HealthCheckResult> {
+const goVersionPattern = /^(\d+)\.(\d+)(?:\.(\d+)|(beta|rc)(\d+))?$/u;
+
+function goVersionParts(version: string): number[] | undefined {
+  const match = goVersionPattern.exec(version);
+  if (!match) return undefined;
+  const [, major, minor, patch, prerelease, sequence] = match;
+  const stage =
+    patch !== undefined || (!prerelease && major === '1' && Number(minor) < 21)
+      ? 3
+      : prerelease === 'rc'
+        ? 2
+        : prerelease === 'beta'
+          ? 1
+          : 0;
+  return [Number(major), Number(minor), stage, Number(patch ?? sequence ?? 0)];
+}
+
+function isOlderGoVersion(installed: string, required: string): boolean {
+  const current = goVersionParts(installed);
+  const minimum = goVersionParts(required);
+  if (!current || !minimum) return false;
+  const index = current.findIndex((part, position) => part !== minimum[position]);
+  return index >= 0 && current[index] < minimum[index];
+}
+
+async function probeLocalGo(
+  cwd?: string
+): Promise<{ status: 'available'; version?: string } | { status: 'missing' | 'unverified' }> {
   try {
-    const { stdout } = await execa('go', ['version'], { timeout: 3000 });
-    // e.g. "go version go1.24.0 linux/amd64"
-    const match = stdout.match(/go version go(\d+\.\d+(?:\.\d+)?)/);
-    if (match) {
-      return {
-        status: 'ok',
-        message: `Go ${match[1]}`,
-        details: 'Available for Go/Fiber and Go/Gin projects',
-      };
-    }
-    return { status: 'ok', message: 'Go (version unknown)', details: 'go found in PATH' };
-  } catch {
+    const { stdout } = await execa('go', ['version'], {
+      cwd,
+      env: { GOTOOLCHAIN: 'local', GOWORK: 'off' },
+      timeout: 3000,
+    });
+    const version = /^go version go([^\s-]+)/u.exec(stdout)?.[1];
+    return version && goVersionParts(version)
+      ? { status: 'available', version }
+      : { status: 'available' };
+  } catch (error) {
     return {
-      status: 'warn',
-      message: 'Go not installed',
-      details:
-        'Optional: Required only for gofiber.standard / gogin.standard projects — https://go.dev/dl/',
+      status: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unverified',
     };
   }
+}
+
+async function checkGo(): Promise<HealthCheckResult> {
+  const go = await probeLocalGo();
+  if (go.status === 'available') {
+    return {
+      status: 'ok',
+      message: go.version ? `Go ${go.version}` : 'Go (version unknown)',
+      details: 'Local Go toolchain found in PATH',
+    };
+  }
+  return {
+    status: 'warn',
+    message: go.status === 'missing' ? 'Go not installed' : 'Go version probe did not complete',
+  };
+}
+
+async function appendGoToolchainProbe(projectPath: string, health: ProjectHealth): Promise<void> {
+  const go = await probeLocalGo(projectPath);
+  const probe = {
+    id: 'adapter-go-toolchain',
+    label: 'Local Go toolchain',
+    scope: 'project-scoped',
+    issueClass: 'runtime',
+  } as const;
+  if (go.status === 'missing') {
+    pushProjectProbe(health, {
+      ...probe,
+      status: 'fail',
+      severity: 'error',
+      reason: 'Go is missing from PATH.',
+      recommendation: 'Install a Go toolchain that meets the project minimum in go.mod.',
+    });
+    return;
+  }
+  const version = go.status === 'available' ? go.version : undefined;
+  const contents = await fsExtra
+    .readFile(path.join(projectPath, 'go.mod'), 'utf8')
+    .catch(() => null);
+  const minimum = contents && /^[\t ]*go[\t ]+(\S+)/mu.exec(contents)?.[1];
+  if (!version || contents === null || (minimum && !goVersionParts(minimum))) {
+    pushProjectProbe(health, {
+      ...probe,
+      status: 'warn',
+      severity: 'warn',
+      applicability: 'unknown',
+      reason: 'Could not verify the local Go version against go.mod.',
+      recommendation: 'Check the project go.mod and run GOTOOLCHAIN=local go version in a shell.',
+    });
+    return;
+  }
+  if (minimum && isOlderGoVersion(version, minimum)) {
+    const localOnly = process.env.GOTOOLCHAIN === 'local';
+    pushProjectProbe(health, {
+      ...probe,
+      status: localOnly ? 'fail' : 'warn',
+      severity: localOnly ? 'error' : 'warn',
+      reason: `Local Go ${version} is below go.mod minimum ${minimum}.${
+        localOnly ? '' : ' Automatic toolchain selection was not evaluated.'
+      }`,
+      recommendation: `Use Go ${minimum} or newer in the project environment before running checks.`,
+    });
+    return;
+  }
+  pushProjectProbe(health, {
+    ...probe,
+    status: 'pass',
+    severity: 'info',
+    reason: minimum
+      ? `Local Go ${version} meets go.mod minimum ${minimum}.`
+      : `Local Go ${version} detected; go.mod does not declare a minimum.`,
+  });
 }
 
 async function checkRapidKitCore(
@@ -2983,6 +3082,59 @@ function parsePipPackageList(output: string): Array<{ name?: string }> | null {
     return Array.isArray(parsed) ? (parsed as Array<{ name?: string }>) : null;
   } catch {
     return null;
+  }
+}
+
+function recordDependencyFreeManifest(health: ProjectHealth, manifest: string): void {
+  // Keep the compatibility boolean while distinguishing "no install required"
+  // from an observed installation in machine-readable evidence.
+  health.depsInstalled = true;
+  pushProjectProbe(health, {
+    id: 'runtime-dependency-materialization',
+    label: 'Runtime dependency materialization',
+    status: 'pass',
+    severity: 'info',
+    scope: 'project-scoped',
+    applicability: 'not-applicable',
+    reason: `The selected ${manifest} declares no packages requiring a local installation.`,
+    issueClass: 'dependency',
+    operationalImpact: 'none',
+  });
+}
+
+/** A plain PEP 621 project can run on a working interpreter without pip. */
+function declaresNoPythonDependencies(manifest: string, rootEntries: string[]): boolean {
+  if (
+    !rootEntries.includes('pyproject.toml') ||
+    Buffer.byteLength(manifest, 'utf8') > 512 * 1024 ||
+    rootEntries.some((name) =>
+      /(?:^|[-_.])(?:requirements|constraints|pipfile|pylock|setup\.py|setup\.cfg|environment\.ya?ml)(?:$|[-_.])|\.lock$/iu.test(
+        name
+      )
+    )
+  )
+    return false;
+  try {
+    const document = parseToml(manifest);
+    // Unknown build tools, groups and workspace owners may declare dependencies
+    // outside [project]. Only accept unambiguous standalone manifests.
+    if (Object.keys(document).some((key) => key !== 'project')) return false;
+    const project = document.project;
+    if (!project || typeof project !== 'object' || Array.isArray(project) || !('name' in project)) {
+      return false;
+    }
+    return (
+      typeof project.name === 'string' &&
+      !!project.name.trim() &&
+      typeof project.version === 'string' &&
+      !!project.version.trim() &&
+      project.dynamic === undefined &&
+      project['optional-dependencies'] === undefined &&
+      (project.dependencies === undefined ||
+        (Array.isArray(project.dependencies) && project.dependencies.length === 0))
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -4127,8 +4279,6 @@ async function checkProjectUnnormalized(
   const projectCljPath = path.join(projectPath, 'project.clj');
   const denoJsonPath = path.join(projectPath, 'deno.json');
   const denoJsoncPath = path.join(projectPath, 'deno.jsonc');
-  const bunLockbPath = path.join(projectPath, 'bun.lockb');
-  const bunLockPath = path.join(projectPath, 'bun.lock');
   const composerJsonPath = path.join(projectPath, 'composer.json');
   const gemfilePath = path.join(projectPath, 'Gemfile');
 
@@ -4146,12 +4296,7 @@ async function checkProjectUnnormalized(
   const isDenoProject =
     (await fsExtra.pathExists(denoJsonPath)) || (await fsExtra.pathExists(denoJsoncPath));
 
-  const isBunProject =
-    isNodeProject &&
-    ((await fsExtra.pathExists(bunLockbPath)) ||
-      (await fsExtra.pathExists(bunLockPath)) ||
-      (typeof (projectJsonData?.packageManager as string | undefined) === 'string' &&
-        (projectJsonData?.packageManager as string).toLowerCase().startsWith('bun@')));
+  const isBunProject = isNodeProject && detectNodeRuntime(projectPath) === 'bun';
 
   const rootEntries = await fsExtra.readdir(projectPath).catch(() => [] as string[]);
   const hasRootDotnetManifest = rootEntries.some(
@@ -4239,12 +4384,7 @@ async function checkProjectUnnormalized(
     health.venvActive = true; // N/A for Go
     health.coreInstalled = false; // N/A for Go
 
-    // Check if Go is installed
-    try {
-      await execa('go', ['version'], { timeout: 3000 });
-    } catch {
-      health.issues.push('Go toolchain not found — install from https://go.dev/dl/');
-    }
+    await appendGoToolchainProbe(projectPath, health);
 
     // Check deps via go.sum
     const goSumPath = path.join(projectPath, 'go.sum');
@@ -4632,12 +4772,14 @@ async function checkProjectUnnormalized(
           dependencyManifest[key] === undefined ||
           (Array.isArray(dependencyManifest[key]) && dependencyManifest[key].length === 0)
       );
-    health.depsInstalled = Boolean(
+    if (
       noDependencyGroups &&
       noBundles &&
       dependencyManifest.workspaces === undefined &&
       !(await fsExtra.pathExists(path.join(dependencyRoot, 'pnpm-workspace.yaml')))
-    );
+    ) {
+      recordDependencyFreeManifest(health, 'package.json');
+    }
     if (!health.depsInstalled && (await fsExtra.pathExists(nodeModulesPath))) {
       try {
         const modules = await fsExtra.readdir(nodeModulesPath);
@@ -4801,9 +4943,25 @@ async function checkProjectUnnormalized(
     health.coreInstalled = Boolean(environment.coreVersion);
     health.coreVersion = environment.coreVersion;
 
+    const independentLayout =
+      isWorkspaiManagedLinkedProjectMetadata(projectJsonData) &&
+      projectJsonData?.module_support !== true &&
+      !health.stats?.modules;
+    const noDeclaredPackages =
+      independentLayout &&
+      health.framework === 'Python' &&
+      pythonEnvironmentManager === 'venv' &&
+      !!environment.interpreter &&
+      declaresNoPythonDependencies(pyprojectText, rootEntries);
     const requiresPython = pyprojectText.match(/^\s*requires-python\s*=\s*["']([^"']+)["']/m)?.[1];
+    const detectedPythonVersion =
+      requiresPython || noDeclaredPackages
+        ? await detectPythonInterpreterVersion(environment.interpreter)
+        : undefined;
+    if (noDeclaredPackages && detectedPythonVersion) {
+      recordDependencyFreeManifest(health, 'pyproject.toml');
+    }
     if (requiresPython) {
-      const detectedPythonVersion = await detectPythonInterpreterVersion(environment.interpreter);
       const compatibility = detectedPythonVersion
         ? evaluatePythonVersionConstraint(detectedPythonVersion, requiresPython)
         : {
@@ -4876,40 +5034,44 @@ async function checkProjectUnnormalized(
     const envPath = path.join(projectPath, '.env');
     health.hasEnvFile = await fsExtra.pathExists(envPath);
 
-    // Check for critical modules (src/__init__.py or modules/)
-    const srcPath = path.join(projectPath, 'src');
-    const modulesPath = path.join(projectPath, 'modules');
+    // Adopted namespace packages and single-file modules have no kit layout
+    // obligation. The module registry audit above still checks installed modules.
+    if (!independentLayout) {
+      const srcPath = path.join(projectPath, 'src');
+      const modulesPath = path.join(projectPath, 'modules');
 
-    health.modulesHealthy = true;
-    health.missingModules = [];
+      health.modulesHealthy = true;
+      health.missingModules = [];
 
-    if (await fsExtra.pathExists(srcPath)) {
-      const srcInit = path.join(srcPath, '__init__.py');
-      const hasPackageRoot = await fsExtra.pathExists(srcInit);
-      const hasNestedPackage = hasPackageRoot ? false : await srcContainsPackage(srcPath);
-      if (!hasPackageRoot && !hasNestedPackage) {
-        health.modulesHealthy = false;
-        health.missingModules.push('src/__init__.py');
-      }
-    }
-
-    if (await fsExtra.pathExists(modulesPath)) {
-      try {
-        const modules = await listDirectories(modulesPath);
-        for (const module of modules) {
-          const moduleInit = path.join(modulesPath, module, '__init__.py');
-          if (!(await fsExtra.pathExists(moduleInit))) {
-            health.modulesHealthy = false;
-            health.missingModules.push(`modules/${module}/__init__.py`);
-          }
+      if (await fsExtra.pathExists(srcPath)) {
+        const srcInit = path.join(srcPath, '__init__.py');
+        const hasPackageRoot = await fsExtra.pathExists(srcInit);
+        const hasNestedPackage = hasPackageRoot ? false : await srcContainsPackage(srcPath);
+        if (!hasPackageRoot && !hasNestedPackage) {
+          health.modulesHealthy = false;
+          health.missingModules.push('src/__init__.py');
         }
-      } catch {
-        // Ignore directory read errors
       }
-    }
 
-    if (!health.modulesHealthy && health.missingModules.length > 0) {
-      health.issues.push(`Missing module init files: ${health.missingModules.join(', ')}`);
+      if (await fsExtra.pathExists(modulesPath)) {
+        try {
+          const modules = await listDirectories(modulesPath);
+          for (const module of modules) {
+            if (module === '__pycache__') continue;
+            const moduleInit = path.join(modulesPath, module, '__init__.py');
+            if (!(await fsExtra.pathExists(moduleInit))) {
+              health.modulesHealthy = false;
+              health.missingModules.push(`modules/${module}/__init__.py`);
+            }
+          }
+        } catch {
+          // Ignore directory read errors
+        }
+      }
+
+      if (!health.modulesHealthy && health.missingModules.length > 0) {
+        health.issues.push(`Missing module init files: ${health.missingModules.join(', ')}`);
+      }
     }
 
     // Common checks for both Node.js and Python
@@ -5096,7 +5258,7 @@ async function detectProjectRuntimeFamilies(projectPath: string): Promise<Projec
   };
 
   const packageJson = await exists('package.json');
-  add('bun', packageJson && ((await exists('bun.lock')) || (await exists('bun.lockb'))));
+  add('bun', packageJson && detectNodeRuntime(projectPath) === 'bun');
   add('deno', (await exists('deno.json')) || (await exists('deno.jsonc')));
   add('node', packageJson && !families.includes('bun'));
   add('python', (await exists('pyproject.toml')) || (await exists('requirements.txt')));
@@ -5911,7 +6073,11 @@ async function getWorkspaceHealth(
 
   logger.debug(`Workspace scan found ${projectPaths.length} project(s)`);
 
-  const projectSignature = await buildWorkspaceProjectSignature(workspacePath, projectPaths);
+  const projectSignature = await buildWorkspaceProjectSignature(
+    workspacePath,
+    projectPaths,
+    health.go
+  );
   const cachePath = path.join(workspacePath, WORKSPACE_SUPPLEMENTAL_ARTIFACTS.doctorWorkspaceCache);
   const cached =
     allowProjectCache && !fresh
@@ -6894,15 +7060,7 @@ function renderProjectHealth(
 }
 
 async function canRunGoModTidy(): Promise<boolean> {
-  try {
-    const result = await execa('go', ['version'], {
-      timeout: getProbeTimeoutMs(),
-      reject: false,
-    });
-    return result.exitCode === 0;
-  } catch {
-    return false;
-  }
+  return (await probeLocalGo()).status === 'available';
 }
 
 type FixRiskLevel = 'safe' | 'guarded' | 'invasive';
@@ -9207,7 +9365,7 @@ async function executeFixCommands(
         if (!goToolchainAvailable) {
           logFix(
             chalk.yellow(
-              '  ⚠ Go toolchain is not installed — skipping go mod tidy; install Go to apply this fix.'
+              '  ⚠ Could not verify local Go — skipping go mod tidy; check the project toolchain before retrying.'
             )
           );
           logFix(chalk.green('  ✅ Recorded as guidance\n'));

@@ -161,6 +161,9 @@ function renderReadme(projectName: string): string {
     '',
     'On Windows PowerShell, activate with `.venv\\Scripts\\Activate.ps1`.',
     '',
+    'For configuration-only tests without SDK dependencies, set `PYTHONPATH` to `src`',
+    'and run `python -B -m unittest discover -s tests -p test_config.py`.',
+    '',
     '`unittest` and `--smoke` inject a fake httpx transport. They do not call OpenRouter',
     'and do not require a real `OPENROUTER_API_KEY`. `python main.py` and the `start`',
     'console script are live entrypoints unless `--smoke` is passed.',
@@ -413,14 +416,18 @@ function renderConfig(): string {
     '',
     'def _policy_int(value: object, label: str) -> int:',
     '    if type(value) is not int or isinstance(value, bool) or value <= 0 or value > MAX_TIMEOUT_MS:',
-    '        raise GatewayConfigurationError(f"{label} must be a positive integer between 1 and {MAX_TIMEOUT_MS}.")',
+    '        raise _timeout_range_error(label)',
     '    return value',
+    '',
+    '',
+    'def _timeout_range_error(label: str) -> GatewayConfigurationError:',
+    '    return GatewayConfigurationError(f"{label} must be a positive integer between 1 and {MAX_TIMEOUT_MS}.")',
     '',
     '',
     'def _env_int(value: str, label: str) -> int:',
     '    trimmed = value.strip()',
-    '    if not re.fullmatch(r"[1-9]\\d*", trimmed):',
-    '        raise GatewayConfigurationError(f"{label} must be a positive integer between 1 and {MAX_TIMEOUT_MS}.")',
+    '    if len(trimmed) > len(str(MAX_TIMEOUT_MS)) or not re.fullmatch(r"[1-9]\\d*", trimmed):',
+    '        raise _timeout_range_error(label)',
     '    return _policy_int(int(trimmed), label)',
     '',
     '',
@@ -912,10 +919,14 @@ function renderMainModule(): string {
 
 function renderInit(): string {
   return lines([
+    'from typing import TYPE_CHECKING',
+    '',
     'from .config import load_gateway_config, to_sdk_provider',
     'from .errors import GatewayConfigurationError, GatewayUpstreamError, map_upstream_error',
-    'from .gateway import OpenRouterModelGateway',
     'from .redact import redact_secret_shaped_values',
+    '',
+    'if TYPE_CHECKING:',
+    '    from .gateway import OpenRouterModelGateway',
     '',
     '__all__ = [',
     '    "GatewayConfigurationError",',
@@ -926,6 +937,15 @@ function renderInit(): string {
     '    "redact_secret_shaped_values",',
     '    "to_sdk_provider",',
     ']',
+    '',
+    '',
+    'def __getattr__(name: str):',
+    '    if name == "OpenRouterModelGateway":',
+    '        from .gateway import OpenRouterModelGateway',
+    '',
+    '        globals()[name] = OpenRouterModelGateway',
+    '        return OpenRouterModelGateway',
+    '    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")',
   ]);
 }
 
@@ -1086,11 +1106,6 @@ function renderTests(): string {
     '        self.assertEqual(mapped.retry_after, "2")',
     '        self.assertNotIn("sk-or-secret", mapped.message)',
     '        self.assertEqual(mapped.safe_headers.get("authorization") or mapped.safe_headers.get("Authorization"), "[redacted]")',
-    '',
-    '    def test_timeout_from_env(self) -> None:',
-    '        os.environ["OPENROUTER_TIMEOUT_MS"] = "1500"',
-    '        config = load_gateway_config(policy={})',
-    '        self.assertEqual(config.timeout_ms, 1500)',
     '',
     '    def test_policy_file_has_no_secrets(self) -> None:',
     '        policy = (ROOT / "gateway.policy.json").read_text(encoding="utf-8")',
@@ -1484,6 +1499,41 @@ function renderTests(): string {
   ]);
 }
 
+function renderConfigTests(): string {
+  return lines([
+    'import unittest',
+    '',
+    'from model_gateway.config import MAX_TIMEOUT_MS, load_gateway_config',
+    'from model_gateway.errors import GatewayConfigurationError',
+    '',
+    '',
+    'def timeout_from_env(value: str) -> int:',
+    '    return load_gateway_config(',
+    '        env={',
+    '            "OPENROUTER_API_KEY": "test-key",',
+    '            "OPENROUTER_MODEL": "openrouter/test-model",',
+    '            "OPENROUTER_TIMEOUT_MS": value,',
+    '        },',
+    '        policy={},',
+    '    ).timeout_ms',
+    '',
+    '',
+    'class GatewayConfigTests(unittest.TestCase):',
+    '    def test_accepts_valid_timeout_with_whitespace_and_decimal_digits(self) -> None:',
+    '        self.assertEqual(timeout_from_env(" \\t1500 \\n"), 1500)',
+    '        self.assertEqual(timeout_from_env(str(MAX_TIMEOUT_MS)), MAX_TIMEOUT_MS)',
+    '        self.assertEqual(timeout_from_env("6" + "\\u0660" * 5), MAX_TIMEOUT_MS)',
+    '        self.assertEqual(timeout_from_env("6" + "\\u06f0" * 5), MAX_TIMEOUT_MS)',
+    '',
+    '    def test_excessively_long_timeout_uses_the_range_error(self) -> None:',
+    '        with self.assertRaises(GatewayConfigurationError) as oversized:',
+    '            timeout_from_env("9" * 5000)',
+    '        with self.assertRaises(GatewayConfigurationError) as out_of_range:',
+    '            timeout_from_env(str(MAX_TIMEOUT_MS + 1))',
+    '        self.assertEqual(str(oversized.exception), str(out_of_range.exception))',
+  ]);
+}
+
 export async function generateOpenRouterPythonGateway(input: {
   projectPath: string;
   projectName: string;
@@ -1527,6 +1577,10 @@ export async function generateOpenRouterPythonGateway(input: {
     renderMainModule()
   );
   await writeGeneratorFile(path.join(input.projectPath, 'tests', 'test_gateway.py'), renderTests());
+  await writeGeneratorFile(
+    path.join(input.projectPath, 'tests', 'test_config.py'),
+    renderConfigTests()
+  );
 }
 
 export const openRouterPythonAdapter: ModelGatewayAdapter = {

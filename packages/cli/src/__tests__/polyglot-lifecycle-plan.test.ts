@@ -66,6 +66,41 @@ describe('polyglot lifecycle plan', () => {
     await Promise.all(tempDirs.splice(0).map((directory) => fs.remove(directory)));
   });
 
+  it.each(['deno.json', 'deno.jsonc'])(
+    'uses declared Deno tasks in %s with JSONC',
+    async (manifest) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-deno-lifecycle-'));
+      tempDirs.push(root);
+      await fs.outputFile(
+        path.join(root, manifest),
+        '{\n// Tests need custom Deno flags.\n"tasks": {"test": "deno test --allow-read", "build": "deno bundle main.ts", "dev": "deno run main.ts",},\n}\n'
+      );
+      await fs.outputFile(path.join(root, 'main.ts'), 'export const version = 1;\n');
+
+      const stages = [
+        expect.objectContaining({ stage: 'test', command: 'deno task test' }),
+        expect.objectContaining({ stage: 'build', command: 'deno task build' }),
+        expect.objectContaining({ stage: 'start', command: 'deno task dev' }),
+      ];
+      expect(buildPolyglotLifecyclePlan(root).units).toMatchObject([{ manifest, stages }]);
+      expect(
+        buildProjectLifecycleContext(root, { path: 'main.ts', requireExistingPath: true })
+      ).toMatchObject({ status: 'ready', units: [{ manifest, stages }] });
+    }
+  );
+
+  it.each(['{"tasks":{"test":"partial"},', '{"__proto__":{"tasks":{"test":"inherited"}}}'])(
+    'does not promote undeclared Deno tasks from invalid or inherited content (%s)',
+    async (contents) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-deno-lifecycle-'));
+      tempDirs.push(root);
+      await fs.outputFile(path.join(root, 'deno.jsonc'), contents);
+      expect(buildPolyglotLifecyclePlan(root).units).toMatchObject([
+        { stages: [expect.objectContaining({ stage: 'test', command: 'deno test' })] },
+      ]);
+    }
+  );
+
   it('models a root CMake C++ lifecycle and ignores vendored native builds', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-native-lifecycle-'));
     tempDirs.push(root);
@@ -271,6 +306,58 @@ describe('polyglot lifecycle plan', () => {
     const plan = buildPolyglotLifecyclePlan(root);
 
     expect(plan.units.map((unit) => unit.root)).toEqual(['.']);
+  });
+
+  it('selects a targeted MSBuild test project with inherited test metadata but excludes fixtures', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-dotnet-test-lifecycle-'));
+    tempDirs.push(root);
+    await fs.outputFile(
+      path.join(root, 'dotnet/tests/Directory.Build.props'),
+      '<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup></Project>'
+    );
+    const owned = 'dotnet/tests/Retry.UnitTests/Retry UnitTests.csproj';
+    const sibling = 'dotnet/tests/Retry.UnitTests/Http.UnitTests.csproj';
+    const fixture = 'dotnet/tests/fixtures/Fixture/Fixture.csproj';
+    const helper = 'dotnet/tests/Helpers/Helpers.csproj';
+    for (const manifest of [owned, sibling, fixture]) {
+      await fs.outputFile(path.join(root, manifest), '<Project Sdk="Microsoft.NET.Sdk" />');
+    }
+    await fs.outputFile(
+      path.join(root, helper),
+      '<Project><PropertyGroup><IsTestProject>false</IsTestProject></PropertyGroup></Project>'
+    );
+
+    expect(buildPolyglotLifecyclePlan(root).units).toEqual([]);
+    expect(
+      buildProjectLifecycleContext(root, {
+        path: owned,
+        requireExistingPath: true,
+      })
+    ).toMatchObject({
+      status: 'ready',
+      units: [
+        {
+          root: 'dotnet/tests/Retry.UnitTests',
+          manifest: owned,
+          role: 'test',
+          stages: expect.arrayContaining([
+            expect.objectContaining({
+              stage: 'test',
+              command: 'dotnet test "Retry UnitTests.csproj"',
+              argvSequence: [{ executable: 'dotnet', args: ['test', 'Retry UnitTests.csproj'] }],
+            }),
+          ]),
+        },
+      ],
+    });
+    for (const manifest of [fixture, helper]) {
+      expect(
+        buildProjectLifecycleContext(root, {
+          path: manifest,
+          requireExistingPath: true,
+        }).status
+      ).toBe('path-not-mapped');
+    }
   });
 
   it('honors pnpm workspace includes and exclusions', async () => {

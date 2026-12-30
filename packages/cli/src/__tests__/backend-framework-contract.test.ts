@@ -436,6 +436,25 @@ describe('backend-framework-contract', () => {
     expect(detectNestedRuntimeCandidatesFromProject(monorepo)).toEqual(['node', 'bun']);
   });
 
+  it('uses the Bun workspace declaration for its members and omits separately managed projects', async () => {
+    const root = await createTempProject('bun-workspace-declared-manager');
+    await fs.outputJson(path.join(root, 'package.json'), {
+      name: 'workspace',
+      packageManager: 'bun@1.2.0',
+      workspaces: ['apps/*'],
+    });
+    await fs.outputJson(path.join(root, 'apps/site/package.json'), {
+      name: 'site',
+      scripts: { test: 'bun test' },
+    });
+    await fs.outputJson(path.join(root, 'apps/other/.workspai/project.json'), {
+      name: 'other',
+    });
+    await fs.outputFile(path.join(root, 'apps/other/go.mod'), 'module example.net/other');
+    expect(detectNestedRuntimeCandidatesFromProject(root)).toEqual(['bun']);
+    expect(detectBackendFrameworkFromProject(root)).toMatchObject({ runtime: 'bun' });
+  });
+
   it('pins unknown normalization and returns immutable public descriptors', () => {
     expect(normalizeBackendPlatformKey(undefined)).toBe('unknown');
     expect(normalizeBackendPlatformKey('  Vue.JS  ')).toBe('vue');
@@ -481,7 +500,7 @@ describe('backend-framework-contract', () => {
     ],
     ['node-generic', 'package.json', '{"name":"node-app"}', 'node'],
     ['fastapi', 'requirements.txt', 'fastapi==1.0', 'fastapi'],
-    ['django', 'pyproject.toml', 'dependencies = ["django"]', 'django'],
+    ['django', 'pyproject.toml', '[project]\ndependencies = ["django"]', 'django'],
     ['flask', 'requirements.in', 'Flask', 'flask'],
     ['python-generic', 'requirements.txt', 'requests', 'python'],
     ['gogin', 'go.mod', 'require github.com/gin-gonic/gin v1', 'gogin'],
@@ -502,6 +521,53 @@ describe('backend-framework-contract', () => {
     const project = await createTempProject(name);
     await fs.writeFile(path.join(project, fileName), content);
     expect(detectBackendFrameworkFromProject(project).key).toBe(expectedKey);
+  });
+
+  it('does not infer Python frameworks from prose or comments in dependency manifests', async () => {
+    const project = await createTempProject('python-comment-only-framework');
+    await fs.writeFile(
+      path.join(project, 'pyproject.toml'),
+      [
+        '[project]',
+        'name = "crewai-workspace"',
+        'dependencies = ["crewai"]',
+        '',
+        '# FastAPI is used transitively by another package.',
+        '[tool.ruff]',
+        'extend-exclude = ["fastapi_examples"]',
+        '',
+      ].join('\n')
+    );
+    await fs.writeFile(
+      path.join(project, 'requirements.txt'),
+      '# fastapi is present only as a transitive dependency\ncrewai>=1.0\n'
+    );
+
+    expect(detectBackendFrameworkFromProject(project)).toMatchObject({
+      key: 'python',
+      runtime: 'python',
+      source: 'marker',
+    });
+  });
+
+  it.each([
+    ['pyproject', 'pyproject.toml', '[project]\ndependencies = ["FastAPI[standard]>=0.1"]\n'],
+    [
+      'poetry',
+      'pyproject.toml',
+      '[tool.poetry.dependencies]\npython = "^3.11"\nfastapi = { version = "^0.1" }\n',
+    ],
+    ['requirements', 'requirements.txt', 'FastAPI[standard]>=0.1; python_version >= "3.11"\n'],
+  ])('detects a declared FastAPI dependency in %s', async (_name, fileName, content) => {
+    const project = await createTempProject(`python-fastapi-${_name}`);
+    await fs.writeFile(path.join(project, fileName), content);
+
+    expect(detectBackendFrameworkFromProject(project)).toMatchObject({
+      key: 'fastapi',
+      runtime: 'python',
+      confidence: 'high',
+      source: 'manifest',
+    });
   });
 
   it.each([

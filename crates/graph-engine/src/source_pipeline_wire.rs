@@ -4,9 +4,9 @@
 use crate::compose::{ComposeError, MAX_COMPACT_INPUT_BYTES, MAX_COMPACT_STRING_BYTES};
 use crate::extract::Language;
 use crate::source_pipeline_session::{
-    bind_locator, computed_module_call_for_locator, finalize_indexes,
-    module_specifiers_for_locator, open, project_locator_compact, put_analysis, release,
-    release_all, PipelineError, PipelineLocatorBinding, INVALID_HANDLE,
+    bind_locator, computed_module_call_for_locator, finalize_indexes_with_aliases,
+    module_specifiers_for_locator, open, project_locator_compact, put_analysis_with_aliases,
+    release, release_all, PipelineError, PipelineLocatorBinding, INVALID_HANDLE,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -1935,10 +1935,13 @@ pub fn execute_command(input: &[u8], output: &mut [u8]) -> Result<i32, i32> {
             let language = language_from_code(reader.u32().map_err(|e| e.abi_code())?)
                 .map_err(|e| e.abi_code())?;
             let source = reader.string().map_err(|e| e.abi_code())?;
-            if reader.rest() != 0 {
-                return Err(ComposeError::Invalid.abi_code());
-            }
-            put_analysis(handle, digest, language, source).map_err(pipeline_error_code)?;
+            let include_compiler_aliases = match reader.rest() {
+                0 => false,
+                4 if reader.u32().map_err(|error| error.abi_code())? == 1 => true,
+                _ => return Err(ComposeError::Invalid.abi_code()),
+            };
+            put_analysis_with_aliases(handle, digest, language, source, include_compiler_aliases)
+                .map_err(pipeline_error_code)?;
             Ok(0)
         }
         OP_BIND => {
@@ -1975,10 +1978,22 @@ pub fn execute_command(input: &[u8], output: &mut [u8]) -> Result<i32, i32> {
             Ok(0)
         }
         OP_FINALIZE => {
-            if reader.rest() != 0 {
-                return Err(ComposeError::Invalid.abi_code());
-            }
-            finalize_indexes(handle).map_err(pipeline_error_code)?;
+            let configs = if reader.rest() == 0 {
+                Vec::new()
+            } else {
+                if reader.rest() > 2 * 1024 * 1024 {
+                    return Err(ComposeError::Limit.abi_code());
+                }
+                let value = reader.string().map_err(|e| e.abi_code())?;
+                let configs: Vec<(String, serde_json::Value)> =
+                    serde_json::from_str(value).map_err(|_| ComposeError::Invalid.abi_code())?;
+                if configs.len() > 1024 || reader.rest() != 0 {
+                    return Err(ComposeError::Invalid.abi_code());
+                }
+                configs
+            };
+            let aliases = crate::module_resolution::CompilerAliases::from_configs(configs);
+            finalize_indexes_with_aliases(handle, &aliases).map_err(pipeline_error_code)?;
             Ok(0)
         }
         OP_PROJECT => {

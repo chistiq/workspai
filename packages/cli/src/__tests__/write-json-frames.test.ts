@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { writeJsonFrames } from '../utils/write-json-frames.js';
+import { ArtifactByteLimitError, writeJsonFrames } from '../utils/write-json-frames.js';
 import { writeWorkspaceArtifactJson } from '../utils/artifact-path-compat.js';
 
 const roots: string[] = [];
@@ -17,6 +17,27 @@ async function root() {
 }
 
 describe('bounded artifact JSON transport', () => {
+  it('counts UTF-8 bytes and the final newline across compact frames', async () => {
+    const directory = await root();
+    const destination = path.join(directory, 'compact.json');
+    const payload = {
+      rows: Array.from({ length: 2000 }, (_, index) => ({
+        index,
+        label: '\u2603'.repeat(60),
+        nested: [null, undefined, {}, []],
+      })),
+    };
+    const expected = JSON.stringify(payload) + '\n';
+    const maxBytes = Buffer.byteLength(expected);
+    await writeJsonFrames(destination, payload, { compact: true, maxBytes });
+    expect(await readFile(destination, 'utf8')).toBe(expected);
+    for (const limit of [maxBytes - 1, expected.length, 1]) {
+      await expect(
+        writeJsonFrames(destination, payload, { compact: true, maxBytes: limit })
+      ).rejects.toThrow(ArtifactByteLimitError);
+    }
+  });
+
   it('roundtrips nested record arrays and large strings without stringifying any object', async () => {
     const directory = await root();
     const payload = {

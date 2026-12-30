@@ -15,6 +15,40 @@ wspai workspace graph entities --kind symbol --refresh-graph --json
 The CLI uses this package as its graph producer in this worktree. Existing
 workspace commands keep their public output format.
 
+From a registered project, pass the task through standard input to preserve
+its original text, including quotes and shell metacharacters.
+
+```sh
+printf '%s\n' 'Find the subtotal and discount calculations' | workspai agent context --project . --task-stdin --for-agent generic --view route
+```
+
+Check the returned project, graph status and actions. A `source.inspect`
+action can point to a declaration in the verified project. If the file
+has changed or several declarations share a name, inspect the current
+source before editing. The route can fall back to `source.search`.
+Use `--refresh-if-stale` only when a metadata update is authorized.
+See the [qualification status](../../engineering/graph/NATIVE-GRAPH-STATUS.md)
+for the scope of local and cross-platform checks.
+
+### Large workspace snapshots
+
+The CLI writes compact JSON and checks the UTF-8 byte count before replacing
+the current graph. The default file limit is 1 GiB. If the V8 heap limit is
+at least 8 GiB, the reader and writer both allow up to 2 GiB. The native
+record, row and integrity checks still apply.
+
+On a host with enough free memory, use the same heap setting when building
+and reading a graph larger than 1 GiB. For example, in a POSIX shell:
+
+```sh
+NODE_OPTIONS=--max-old-space-size=8192 workspai workspace graph entities --kind symbol --refresh-graph --json
+NODE_OPTIONS=--max-old-space-size=8192 workspai workspace graph entities --kind symbol --json
+```
+
+If the graph still exceeds the limit, reduce the indexed scope. A failed
+write leaves the previous snapshot in place. Check freshness before relying
+on its results.
+
 ## Inspect a repository directly
 
 From a checkout with the package built:

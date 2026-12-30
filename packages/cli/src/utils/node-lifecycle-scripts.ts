@@ -13,6 +13,22 @@ export type NodeLifecycleScriptResolution = {
   source: 'package.json' | 'framework-candidate' | 'generic-candidate';
 };
 
+/** Recognize an authored failure-only test script without running its code. */
+export function nodeTestNotice(script: unknown): string | undefined {
+  if (typeof script !== 'string') return;
+  const shellNotice = /^\s*echo\s+(["'])([^"'\r\n$\x60]*)\1\s*&&\s*exit\s+[1-9]\d{0,2}\s*$/u.exec(
+    script
+  );
+  if (shellNotice) return shellNotice[2];
+  const match = /^\s*node\s+(?:-e|--eval)\s+(["'])(.*?)\1\s*$/u.exec(script);
+  if (!match) return;
+  const notice =
+    /^\s*(?:console\.(?:error|log|warn)\((["'])([^"'\r\n]*)\1\);\s*)?process\.exit\([1-9]\d{0,2}\);?\s*$/u.exec(
+      match[2]
+    );
+  return notice ? (notice[2] ?? '') : undefined;
+}
+
 const NODE_LIFECYCLE_COMMANDS: NodeLifecycleCommand[] = [
   'dev',
   'start',
@@ -109,15 +125,20 @@ export function resolveNodeLifecycleScript(
   command: NodeLifecycleCommand,
   options?: { framework?: string }
 ): NodeLifecycleScriptResolution | null {
-  const scripts = readPackageScripts(projectPath);
-  const scriptNames = new Set(Object.keys(scripts));
+  return resolveDeclaredNodeLifecycleScript(readPackageScripts(projectPath), command, options);
+}
 
-  if (scriptNames.has(command)) {
+export function resolveDeclaredNodeLifecycleScript(
+  scripts: Readonly<Record<string, string>>,
+  command: NodeLifecycleCommand,
+  options?: { framework?: string }
+): NodeLifecycleScriptResolution | null {
+  if (Object.hasOwn(scripts, command)) {
     return { scriptName: command, source: 'package.json' };
   }
 
   for (const candidate of collectScriptCandidates(command, options?.framework)) {
-    if (scriptNames.has(candidate)) {
+    if (Object.hasOwn(scripts, candidate)) {
       return {
         scriptName: candidate,
         source:

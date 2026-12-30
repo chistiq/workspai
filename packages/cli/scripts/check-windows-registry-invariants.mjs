@@ -2,6 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import { fileURLToPath } from 'node:url';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
@@ -27,36 +28,27 @@ function fail(message) {
 }
 
 function extractFunctionBody(content, functionName) {
-  const declarationPattern = new RegExp(
-    `(?:export\\s+)?(?:async\\s+)?function\\s+${functionName}\\s*\\(`
+  const sourceFile = ts.createSourceFile(
+    'workspace-invariants.ts',
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS
   );
-  const declaration = declarationPattern.exec(content);
-  if (!declaration) {
+  let body;
+  const visit = (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === functionName && node.body) {
+      body = node.body;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  if (!body) {
     fail(`Missing function: ${functionName}`);
     return '';
   }
-  const start = declaration.index;
-
-  const firstBrace = content.indexOf('{', start);
-  if (firstBrace === -1) {
-    fail(`Missing function body: ${functionName}`);
-    return '';
-  }
-
-  let depth = 0;
-  for (let index = firstBrace; index < content.length; index += 1) {
-    const character = content[index];
-    if (character === '{') depth += 1;
-    if (character === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        return content.slice(firstBrace + 1, index);
-      }
-    }
-  }
-
-  fail(`Could not parse function body: ${functionName}`);
-  return '';
+  return content.slice(body.getStart(sourceFile) + 1, body.end - 1);
 }
 
 function assertIncludes(haystack, needle, message) {
@@ -279,12 +271,12 @@ assertIncludes(
 );
 assertNotIncludes(
   syncWorkspaceProjects,
-  'registerWorkspace(normalizedWorkspacePath, path.basename(normalizedWorkspacePath))',
+  'path.basename(normalizedWorkspacePath)',
   'Never derive workspace registry names from normalized paths; Windows normalization lowercases names.'
 );
-assertIncludes(
+assertMatch(
   syncWorkspaceProjects,
-  'await registerWorkspace(normalizedWorkspacePath, path.basename(path.resolve(workspacePath)))',
+  /await registerWorkspaceStrict\(\s*normalizedWorkspacePath,\s*path\.basename\(path\.resolve\(workspacePath\)\)\s*\)/u,
   'workspace sync must repair cloned workspaces while preserving original basename casing.'
 );
 assertIncludes(

@@ -1,7 +1,7 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:5ed48786-7872-8456-a3aa-d41e049c4354",
+  "serialNumber": "urn:uuid:cf519a0c-a707-8ec3-8b06-50289308e349",
   "version": 1,
   "metadata": {
     "component": {
@@ -62,7 +62,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "c4f22ba244026aaceb1e4c3dab7aa44f7d136779fd53fe2330f64e6a46707e78"
+          "content": "f8c04ef77bf38e83ac3115b9f3281b136a3a90cae0320569b7a741e8c4398701"
         }
       ],
       "properties": [
@@ -339,6 +339,31 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:npm/jsonc-parser@3.3.1",
+      "name": "jsonc-parser",
+      "version": "3.3.1",
+      "purl": "pkg:npm/jsonc-parser@3.3.1",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "workspai:dependencyKind",
+          "value": "runtime"
+        },
+        {
+          "name": "npm:integrity",
+          "value": "sha512-HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ=="
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:npm/prettier@3.9.4",
       "name": "prettier",
       "version": "3.9.4",
@@ -469,6 +494,7 @@
       "dependsOn": [
         "pkg:cargo/workspai-graph-engine@0.0.0",
         "pkg:npm/%40workspai/shared@0.0.0-development",
+        "pkg:npm/jsonc-parser@3.3.1",
         "pkg:npm/yaml@2.9.0"
       ]
     },
@@ -478,6 +504,10 @@
     },
     {
       "ref": "pkg:npm/%40workspai/shared@0.0.0-development",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:npm/jsonc-parser@3.3.1",
       "dependsOn": []
     },
     {

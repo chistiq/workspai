@@ -7,6 +7,228 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.86.3] - 2026-12-29
+
+[Release notes](./releases/RELEASE_NOTES_v0.86.3.md) · [Changes since 0.86.2](https://github.com/chistiq/workspai/compare/v0.86.2...v0.86.3)
+
+### Fixed
+
+- Resolve linked projects in MCP through the local workspace registration.
+  Reject stale, duplicate or conflicting project identities.
+- Check physical project boundaries when preparing task context and before
+  reusing a handoff. Require a new handoff when a working directory is redirected.
+- Fit capability packets to their actual serialized size. Preserve selection
+  and retry guidance at small byte limits and keep stdin requests off retry argv.
+- Ignore Python `__pycache__` directories in Graph inputs while retaining changes
+  to source and test files.
+- Recognize independent Python layouts and dependency-free manifests in Doctor.
+  Distinguish an unnecessary install from an observed one in Node and Python.
+
+### Documentation
+
+- Clarify task input validation, adapter support, Graph refresh and the
+  responsibilities of hosts that enforce project-scoped tool use.
+
+## [0.86.2] - 2026-12-24
+
+### Fixed
+
+- Stabilize capability packet `budget.usedBytes` at the final UTF-8 serialized
+  size, including the newline, before integrity sealing. Reject packet budgets
+  based on the exact final size rather than the one-pass estimate.
+
+### Documentation
+
+- Define the exact byte-accounting guarantee for `agent-capability-packet.v1`
+  without changing its schema version or wire shape.
+- Document that live model features, provider quota, and editor tool aggregation
+  are host observations, not CLI-owned capability declarations.
+
+## [0.86.1] - 2026-12-23
+
+### Changed
+
+- Document `agent context` as a JSON-only command and publish its complete task,
+  project, host, view, limit, and refresh option surface in the runtime contract.
+- Keep `project commands --help` and `-h` routed to the registered command help
+  instead of the capability-report handler.
+
+### Fixed
+
+- Align the CLI runtime contract and command reference with the JSON packet
+  emitted by `agent context`.
+
+## [0.86.0] - 2026-12-18
+
+### Added
+
+- Add a versioned, model-neutral capability catalog for CLI MCP tools, scoped
+  task-route actions, and adapter-contributed host capabilities.
+- Add `agent context --view capabilities` to join a canonical task route with
+  only its relevant descriptors, preserving the existing task-route contract
+  and hash.
+- Add read-only MCP capability discovery with query, owner, scope, and effect
+  filters, bounded pagination, and opt-in input/output schemas.
+- Add MCP invocation receipts with capability revision, declared scope and
+  effect, observed server outcome, result digest, and explicit verification
+  boundaries.
+
+### Changed
+
+- Include route-specific capability descriptors and a separate capability
+  hash in prepared agent handoffs without changing the existing route hash.
+- Generate and synchronize the capability schemas with the shared CLI and
+  extension contract sources.
+
+### Security
+
+- Validate MCP inputs against each published capability schema and keep
+  host-owned availability, authorization, model compliance, and task completion
+  unobserved unless an adapter supplies attributable evidence.
+- Keep prompts, secrets, source payloads, and unrestricted argument values out
+  of invocation receipts; treat hashes as integrity identifiers, not signatures.
+
+### Fixed
+
+- Make conditional host and capability observation schemas compile under AJV
+  strict mode by declaring provenance fields in each conditional schema.
+- Preserve artifact-path boundary errors for traversal and absolute paths while
+  rejecting an empty required path through the MCP input contract.
+
+## [0.85.0] - 2026-12-18
+
+### Added
+
+- Add opt-in native prompt-routing and pre-tool gates for Codex, Claude Code,
+  and Gemini CLI. Report hook configuration separately from host activation and
+  model compliance; those remain unobserved without host evidence.
+- Add bounded UTF-8 stdin transport for agent task context so multilingual
+  prompts do not need to be interpolated into shell arguments.
+- Add task acceptance goals with 1–16 explicit, language-independent
+  requirements. Resolve verification only through declared project checks;
+  criteria cannot provide arbitrary commands or arguments.
+- Record per-criterion check receipts with project/check ownership, execution
+  result, and scoped source fingerprints. Reuse evidence only while the
+  criterion, check declaration, and verified source inputs remain current.
+- Support one-criterion verification and re-evaluate the freshness of the
+  remaining receipts. Keep prose-only observations unverified until an
+  automated project check supplies evidence.
+
+### Security
+
+- Bound criteria input size and count, validate UTF-8 JSON and stable criterion
+  IDs, and constrain criteria files and referenced project paths to their
+  selected workspace and project scopes.
+- Fail closed in the covered native pre-tool gate when no current canonical
+  session route is available; preserve the host's unrelated hook configuration.
+
+### Fixed
+
+- Detect Python frameworks from declared dependencies instead of substring
+  matches across manifest text, avoiding false framework claims from comments.
+
+## [0.84.0] - 2026-12-07
+
+### Security
+
+- Update the transitive `cross-spawn` dependency to `7.1.2` to address
+  CVE-2026-137199.
+
+### Added
+
+- Add `agent handoff` for opt-in delivery of a scoped task route through
+  Codex, Claude Code, Gemini CLI and Copilot events, plus a native-neutral JSON
+  response for programmatic host adapters. Handoff receipts identify prepared
+  context and leave actual host delivery and execution unobserved.
+- Resolve requested package scripts, Make targets, and checks declared in
+  `workspai.checks.json` from the owning package. Report unresolved checks and
+  unsupported manifests with scoped recovery guidance.
+- Add opt-in incremental Graph refresh for a task whose validated snapshot is
+  stale only within its selected project, then verify the resulting snapshot.
+  Eligible routes include a structured retry that retains the original scope.
+
+### Changed
+
+- Keep verified local file and symbol discovery available when a different
+  workspace member changes. Omit relationship claims and evidence expansion
+  from this limited route.
+- Prefer focused Python checks and verified native test launchers for
+  selected test files. Report hint validation errors together and publish
+  the workspace reports index after its refreshed evidence.
+- Surface a verified workspace's Python interpreter as a test fallback when
+  no project or unit environment exists, including for projects linked to the
+  managed default workspace. Keep test arguments and cwd project-scoped.
+- Route workspace-root agent entry to the selected member before source
+  discovery. Native handoff can offer up to six verified local member paths
+  for selection. Task context and generic handoff accept optional, language
+  independent search terms, declared checks and browser intent. Routes surface
+  supported previews as conditional capabilities when intent is unspecified.
+- Document `workspace sync` for existing workspaces. Apply project grounding
+  in the first sync pass and report skipped projects and failed stages with
+  distinct exit codes.
+- Align Bun runner ownership in project discovery, Doctor, and lifecycle
+  planning, including declared workspace members. Include package framework
+  evidence and package-manager identity in scoped task routes.
+- Update the source-ready OpenRouter gateway pins to TypeScript `1.5.172`
+  and Python `1.3.239`.
+- Admit five Agent Framework SDK and support-package updates across four
+  adapters. Record the manifest and platform implementation digests for all
+  six adapters from [matrix run 96](https://github.com/chistiq/workspai/actions/runs/47209693143).
+- Route agents to scoped manifest-backed validation when a project has no
+  primary test stage. Include applicable UI observation and declared preview
+  candidates with host availability left unobserved.
+- Resolve known source paths against their verified ancestor manifests, including
+  deep package boundaries, and carry bounded Graph recovery into task routes.
+- Publish the same task-first read order in managed instructions and project
+  metadata while preserving standalone bootstrap and legacy entry manifests.
+- Select the lifecycle manifest, check and declared preview from fresh scoped
+  source candidates when their owners agree. Defer selection when candidates
+  point to competing owners.
+- Surface authored service smoke checks and preview commands through the same
+  task route. Include scoped Make targets, Deno tasks and Composer scripts.
+- Give workspace and project entry files distinct scope and working-directory
+  guidance. Link the workspace contract from the workspace entry.
+- Recommend a uniquely owned, manifest-declared preview for an explicit browser
+  check when source discovery returns no path.
+
+### Fixed
+
+- Require member selection when agent context starts at a workspace root with
+  setup manifests. Support direct project entry, disclose out-of-scope Goals
+  and report observed executable blockers before running scoped checks.
+- Reject oversized Python OpenRouter timeout values before conversion while
+  preserving valid decimal digits and surrounding whitespace. Ship offline
+  configuration tests that can run without the provider SDK.
+- Keep named checks in task routes and host handoffs when the owning package
+  still needs a verified source path.
+- Recognize selected .NET test projects that inherit test declarations from
+  their nearest `Directory.Build.props`. Keep nested fixtures out of lifecycle
+  discovery.
+- Preserve declaration evidence across sampled Graph files and prioritize
+  module-level Python declarations within a file. Rank literal identifiers
+  in longer task descriptions ahead of incidental keyword matches.
+- Reject empty, unknown, and unsupported Graph scopes before retrieving
+  evidence from a broader workspace.
+- Keep `adopt --json` machine-readable when it bootstraps an empty workspace.
+- Report the local Go toolchain and the project's declared minimum in Doctor
+  without triggering an automatic toolchain download.
+- Restore published workspace artifacts by moving their prior revisions back
+  into place. Failed restores retain recovery copies and report the original
+  publishing error.
+- Recognize the React Router framework used by the Remix kit in project
+  discovery and agent task routes.
+- Keep ambiguous language names in natural-language Graph queries from silently
+  excluding valid source. Use a scoped, proof-backed file fallback for empty
+  lexical task results.
+
+- Index local names in flat JavaScript and TypeScript object destructuring to
+  improve Graph discovery from task descriptions. Filter incidental pronouns
+  from lexical ranking.
+- Keep direct source matches ahead of shared imports in compact task routes.
+  Prioritize shared calls when the source files match a common task term.
+- Match task descriptions against complementary definitions in the same
+  scoped file to surface source paths from multi-term requests.
+
 ## [0.83.0] - 2026-11-24
 
 Released November 24, 2026.

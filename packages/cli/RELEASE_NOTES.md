@@ -5,6 +5,240 @@
 > `rapidkit` commands and `.rapidkit` paths. Use the [CLI README](./README.md) and
 > [Command Reference](./docs/commands-reference.md) for current usage.
 
+## v0.86.3 (December 29, 2026)
+
+Released December 29, 2026. **Publication status: Published December 29, 2026.**
+
+Workspai CLI 0.86.3 keeps agent requests tied to their selected project
+from task discovery through the next tool call. MCP resolves linked members
+through the local workspace contract. The task route and pre-tool gate
+recheck physical project boundaries.
+
+- Small capability packets use the actual serialized size. A bounded refusal
+  explains how to retry and preserves the original stdin transport.
+- Python bytecode cache writes no longer invalidate Graph evidence.
+- Doctor recognizes adopted Python namespace packages and reports when a
+  dependency-free Node or Python project needs no package installation.
+
+Install with `npm install -g workspai@0.86.3`. Read the
+[complete v0.86.3 release notes](https://github.com/chistiq/workspai/blob/v0.86.3/packages/cli/releases/RELEASE_NOTES_v0.86.3.md).
+
+## v0.86.2 (December 24, 2026)
+
+Released December 24, 2026. **Publication status: Published December 24, 2026.**
+
+Workspai CLI 0.86.2 fixes byte accounting for task-scoped agent capability
+packets. The CLI stabilizes `budget.usedBytes` against the serialized UTF-8
+JSON and final newline before sealing the integrity hash. The v1 wire shape
+is unchanged. Live model features, provider quotas and editor tools remain
+host observations.
+
+[Complete v0.86.2 release notes](https://github.com/chistiq/workspai/blob/v0.86.2/packages/cli/releases/RELEASE_NOTES_v0.86.2.md)
+
+## v0.86.1 (December 23, 2026)
+
+Released December 23, 2026. **Publication status: Published December 23, 2026.**
+
+Workspai CLI 0.86.1 aligns agent task-context documentation with the JSON
+contract and preserves the normal help output for project command discovery.
+It also publishes a complete option surface for task context, including
+capability packets, bounded output, host selection, and scoped refresh.
+
+- `agent context` is documented as emitting one JSON packet, including
+  structured input errors, with packet shape selected by `--view`.
+- The runtime contract and command reference list the supported task, hints,
+  project, workspace, host, refresh, limit, byte-budget, and strict options.
+- `project commands --help` and `-h` continue to show command usage.
+- Regression coverage is added for the JSON output contract and help routing.
+
+Install this version with `npm install -g workspai@0.86.1`. Read the
+[complete v0.86.1 release notes](https://github.com/chistiq/workspai/blob/v0.86.1/packages/cli/releases/RELEASE_NOTES_v0.86.1.md).
+
+## v0.86.0 (December 18, 2026)
+
+Released December 18, 2026. **Publication status: Published December 18, 2026.**
+
+Workspai CLI 0.86.0 adds a shared, versioned capability contract for coding
+agents and host adapters. It lets a host discover the CLI's declared tools,
+receive only the capability descriptors relevant to a task, and retain
+receipts for MCP calls that the Workspai server actually observes. The contract
+separates declared support from host availability, permission, model behavior,
+and verified task completion.
+
+### Capability catalog and task packets
+
+- Publish `agent-capability-catalog.v1`, `agent-capability-packet.v1`, and
+  `agent-action-receipt.v1` alongside the existing task-route and handoff
+  contracts.
+- Use `workspai agent context --view capabilities` to resolve the canonical
+  project/workspace and task route first, then attach only the descriptors for
+  route actions. The existing `agent-task-route.v1` wire shape and route hash
+  remain unchanged.
+- Keep capability IDs stable and use descriptor revisions to identify changes
+  to invocation, scope, effect, approval, or verification behavior. Packet
+  construction fails closed if a route action is missing from, or conflicts
+  with, the published catalog.
+- Include relevant descriptors in prepared `agent handoff` responses and
+  publish a separate capability hash so consumers can detect descriptor
+  payload changes without changing route-receipt correlation.
+- Keep task text in its original language and project retrieval scoped to the
+  selected canonical project; the contract does not impose a language- or
+  framework-specific task schema.
+
+### MCP capability discovery and receipts
+
+- Add the read-only MCP tool `searchAgentCapabilities` for filtered discovery
+  of the CLI catalog. Consumers can filter by query, owner, scope, or effect,
+  use bounded pagination, and request input/output schemas only when needed.
+- Derive MCP tool descriptions and input validation from the same registry so
+  discovery and dispatch share the published descriptor contract.
+- Return an `agent-action-receipt.v1` for MCP calls observed by the CLI server.
+  Receipts identify the capability revision and binding, scoped invocation,
+  server outcome, result digest, and verification state while preserving the
+  existing `{data}` / `{error}` structured-content payloads.
+- Mirror the versioned schemas through the shared-contract generation and
+  synchronization path for the CLI and extension contract sources.
+
+### Trust boundaries and known limitations
+
+- A capability declaration does not prove that an editor, connector, model, or
+  local runtime is installed, authenticated, enabled, or available. In
+  particular, the CLI catalog does not enumerate editor-installed tools such
+  as Figma integrations; the host that exposes such a tool must contribute its
+  own observed descriptor.
+- CLI-generated host availability, permission, invocation outside the MCP
+  server, model compliance, and task completion remain `not-observed` unless a
+  host adapter reports attributable evidence. A SHA-256 digest is not a
+  signature, and a tool receipt does not prove that the model used the tool or
+  completed the request.
+- The shared contract improves interoperability and evidence; it cannot force
+  an arbitrary model or uncontrolled editor to call a tool. Enforcement of
+  native tools belongs to a controlled host or runtime.
+- A polyglot reference workspace may still report its primary runtime or
+  framework as `unknown` while retaining candidate-runtime evidence. The task
+  route remains available with explicit uncertainty; runtime-root selection
+  can be refined separately.
+- Capability schemas are mirrored into the extension contract source; this
+  release does not claim that the VS Code extension runtime has integrated the
+  new catalog or discovery flow.
+
+### Fixes
+
+- Make host-level and per-capability provenance conditions compile under AJV
+  strict mode so agent handoff can validate capability packets.
+- Reject empty required artifact paths through MCP schema validation while
+  preserving workspace path-boundary errors for traversal and absolute paths.
+
+### Verification status
+
+After isolated adoption, task-specific capability routing was exercised on
+the Graphify, Codex, and Agent Framework reference repositories. In the
+Graphify workspace, MCP catalog discovery, schema inclusion, successful and
+invalid invocation receipts, and legacy structured-content compatibility were
+inspected. Task packets were bounded and integrity-hashed. The Agent Framework
+polyglot root retained an explicit `unknown` primary runtime and candidate
+runtimes. Follow-up verification passed the CLI build and typecheck, plus all
+25 focused tests in `agent-handoff` and `workspace-mcp-serve`.
+
+The full CLI test suite, lint, package-size checks, and CI release gates were
+not run as part of this release-document preparation. No pass is claimed for
+those gates; run the repository's required quality and release checks against
+the final release commit before publishing.
+
+### Install
+
+Install this version with:
+
+```bash
+npm install -g workspai@0.86.0
+workspai --version
+```
+
+The optional short command is `wspai@0.86.0`. See the
+[capability contract guide](./docs/agent-capability-contract.md),
+[agent-entry guide](./docs/agent-entry.md), and
+[command reference](./docs/commands-reference.md) for schemas, host boundaries,
+and usage. The complete versioned notes will be available at
+[RELEASE_NOTES_v0.86.0.md](https://github.com/chistiq/workspai/blob/v0.86.0/packages/cli/releases/RELEASE_NOTES_v0.86.0.md).
+
+## v0.85.0 (December 18, 2026)
+
+**Publication status: Published December 18, 2026.**
+
+Workspai CLI 0.85.0 strengthens project-scoped agent entry and adds verifiable
+task acceptance to workspace goals. Supported native hooks can prepare a task
+route before tools run; criteria bind requested outcomes to checks declared by
+the selected project. Host activation and model compliance remain explicitly
+unverified unless the host can report them.
+
+### Agent entry and task transport
+
+- Install, inspect, or remove project-level prompt-routing and pre-tool hooks
+  for Codex, Claude Code, and Gemini CLI. The gate denies covered tool calls
+  without a current session route; its receipt still reports host loading and
+  trust as `not-observed`.
+- Pass multilingual task text through bounded UTF-8 stdin, avoiding shell
+  interpolation and rejecting invalid encodings or requests over 4 KiB.
+- Copilot route injection remains available for a compatible transformed-prompt
+  event; the CLI does not claim an installed Copilot pre-tool gate.
+
+- Plan a task goal from a bounded UTF-8 criteria file with 1–16 uniquely
+  identified requirements, written in the task's original language.
+- Bind each requirement to a named check already declared by its registered
+  project. Criteria files cannot inject commands or arguments.
+- Run all criteria or one selected criterion; reuse a check when multiple
+  criteria reference it, and re-evaluate saved receipts for freshness.
+- Record project/check ownership, working directory, timing, exit status, and
+  source fingerprints. A check that changes eligible source during its run is
+  blocked; prose-only observations remain unverified.
+- Resolve Python check interpreters from project, package, active-project, or
+  registered workspace environments while preserving the project's working
+  directory.
+- Detect Python frameworks from parsed dependency declarations rather than raw
+  manifest text, so comments and explanatory prose cannot misclassify a
+  polyglot project.
+
+Install `workspai@0.85.0` or the optional alias `wspai@0.85.0`. See the
+[task acceptance guide](./docs/workspace-intelligence-runner.md#verify-task-acceptance-one-criterion-at-a-time)
+and [full v0.85.0 release notes](https://github.com/chistiq/workspai/blob/v0.85.0/packages/cli/releases/RELEASE_NOTES_v0.85.0.md)
+for the contract, security boundaries, and verification behavior.
+
+## v0.84.0 (December 7, 2026)
+
+**Publication status: Published December 7, 2026.**
+
+Workspai CLI 0.84.0 delivers package-scoped task context, improves workspace
+artifact recovery, and updates the OpenRouter gateway starter SDKs.
+
+### Agent handoff and project checks
+
+- `agent handoff` prepares a bounded route for Codex, Claude Code, Gemini CLI,
+  Copilot, and programmatic hosts. Generated instructions distinguish
+  workspace-wide discovery from commands run in a selected project.
+- Task routes identify the package that owns a file, its runtime and
+  framework evidence, and the declared directory for checks and previews.
+  Named npm scripts, Make targets, and `workspai.checks.json` declarations
+  can be selected explicitly. Handoff keeps requested names available when
+  the owner still needs a source path.
+- Project-scoped Graph retrieval identifies relevant source and evidence.
+  Bounded indexing preserves declaration evidence across sampled files.
+  An explicit refresh can update a snapshot that is stale only in the
+  selected project.
+
+### SDKs, security, and recovery
+
+- The source-ready OpenRouter kits use `@openrouter/sdk` `1.5.172` and
+  `openrouter` `1.3.239`. [Agent Framework matrix run 96](https://github.com/chistiq/workspai/actions/runs/47209693143)
+  admitted five package updates across four adapters and qualified all six
+  adapters on Linux, macOS, and Windows.
+- The lockfile uses `cross-spawn` `7.1.2` for CVE-2026-137199. Artifact
+  rollback restores prior revisions and retains recovery copies when a
+  restore fails.
+
+Install `workspai@0.84.0` or the optional alias `wspai@0.84.0`. See the
+[full v0.84.0 release notes](https://github.com/chistiq/workspai/blob/v0.84.0/packages/cli/releases/RELEASE_NOTES_v0.84.0.md)
+for the admitted versions and release gates.
+
 ## v0.83.0 (November 24, 2026)
 
 **Publication status: Published November 24, 2026.**
