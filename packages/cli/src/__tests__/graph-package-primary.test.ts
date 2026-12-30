@@ -205,6 +205,30 @@ describe('independent package production cutover', () => {
     ).toBe(true);
   });
 
+  it('assigns nested Python sources and proofs only to their registered owner', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'graph-primary-nested-'));
+    roots.push(root);
+    await mkdir(path.join(root, 'web/api'), { recursive: true });
+    await writeFile(path.join(root, 'web/index.ts'), 'export function shared() { return 1; }\n');
+    await writeFile(path.join(root, 'web/api/main.py'), 'def shared():\n    return 2\n');
+    await writeFile(path.join(root, 'web/api/pyproject.toml'), '[project]\nname = "api"\n');
+    const request = options(root, ['web', 'api']);
+    request.projects[1] = { id: 'api', path: 'web/api', runtime: 'python', framework: 'fastapi' };
+    request.projectTopology.nodes[1] = { id: 'api', path: 'web/api' };
+    const graph = await buildWorkspaceKnowledgeGraph(request);
+    const symbols = graph.entities.filter(
+      (item) => item.kind === 'symbol' && item.label.includes('shared')
+    );
+    expect(symbols.map((item) => item.projectId).sort()).toEqual(['api', 'web']);
+    const childProofs = graph.proofs.filter((proof) => proof.artifact.startsWith('web/api/'));
+    expect(childProofs.length).toBeGreaterThan(0);
+    expect(childProofs.every((proof) => proof.provider.startsWith('api:'))).toBe(true);
+    expect(graph.source.inputs?.scopes.find((scope) => scope.id === 'web')?.fileCount).toBe(1);
+    const result = searchKnowledgeGraph(graph, { query: 'shared', projectId: 'web', limit: 12 });
+    expect(result.entities.some((entity) => entity.label.includes('index.ts'))).toBe(true);
+    expect(result.entities.some((entity) => entity.label.includes('main.py'))).toBe(false);
+  });
+
   it('supports an empty workspace and never silently falls back after invalid input', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'graph-primary-empty-'));
     roots.push(root);

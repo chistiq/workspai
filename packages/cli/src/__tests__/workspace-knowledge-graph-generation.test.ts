@@ -116,7 +116,7 @@ describe('persisted graph semantic generation', () => {
     const { digest: _digest, ...generation } = createWorkspaceKnowledgeGraphGeneration([scope]);
     const semanticProfile = {
       ...generation.semanticProfile,
-      graphEngine: 'workspai.graph-engine.semantic.v1',
+      graphEngine: 'workspai.graph-engine.semantic.v4',
     };
     const previous = {
       ...generation,

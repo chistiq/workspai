@@ -486,11 +486,45 @@ function canonicalFingerprintFilePaths(rootInput: string, files: readonly string
   });
 }
 
-function resolveKnowledgeProjectFingerprintRoot(
+type GraphInventoryScope = { root: string; excludedRoots: string[] };
+
+/** Assign each physical subtree to its nearest registered project, including linked roots. */
+export function resolveWorkspaceGraphScopes(
   workspacePath: string,
-  project: KnowledgeGraphFingerprintProject
-): string {
-  return canonicalFingerprintPath(resolveKnowledgeProjectRoot(workspacePath, project));
+  projects: readonly KnowledgeGraphFingerprintProject[]
+): { workspace: GraphInventoryScope; projects: Map<string, GraphInventoryScope> } {
+  const workspace: GraphInventoryScope = {
+    root: canonicalFingerprintPath(workspacePath),
+    excludedRoots: [],
+  };
+  const byRoot = new Map<string, GraphInventoryScope>();
+  const byId = new Map<string, GraphInventoryScope>();
+  for (const project of projects) {
+    const root = canonicalFingerprintPath(resolveKnowledgeProjectRoot(workspace.root, project));
+    if (byRoot.has(root) || byId.has(project.id)) {
+      throw new Error('Graph projects must have distinct physical roots and scope identities.');
+    }
+    const scope: GraphInventoryScope = { root, excludedRoots: [] };
+    byRoot.set(root, scope);
+    byId.set(project.id, scope);
+  }
+  // A project may own the workspace root itself. In that case the workspace
+  // inventory is empty and nested projects belong to that project's tree.
+  if (byRoot.has(workspace.root)) workspace.excludedRoots.push(workspace.root);
+  for (const root of byRoot.keys()) {
+    let parent = path.dirname(root);
+    while (parent !== root) {
+      const owner = byRoot.get(parent) ?? (parent === workspace.root ? workspace : undefined);
+      if (owner) {
+        owner.excludedRoots.push(root);
+        break;
+      }
+      const next = path.dirname(parent);
+      if (next === parent) break;
+      parent = next;
+    }
+  }
+  return { workspace, projects: byId };
 }
 
 type KnowledgeGraphFingerprintInventories = {
@@ -529,9 +563,12 @@ async function gitOutput(cwd: string, args: string[]): Promise<Buffer> {
   return Buffer.isBuffer(result.stdout) ? result.stdout : Buffer.from(result.stdout);
 }
 
-function gitInventoryPathspecs(): string[] {
+function gitInventoryPathspecs(root: string, excludedRoots: readonly string[]): string[] {
   return [
     '.',
+    // Git interprets wildcards in ordinary pathspecs. A project directory
+    // containing brackets or asterisks must exclude only that directory.
+    ...excludedRoots.map((child) => `:(exclude,literal)${toPosix(path.relative(root, child))}`),
     ...[...IGNORED_DIRECTORIES]
       .sort((left, right) => left.localeCompare(right))
       .map((directory) => `:(exclude,glob)**/${directory}/**`),
@@ -581,7 +618,7 @@ async function gitProjectFileInventory(
 ): Promise<ProjectFileInventory | null> {
   try {
     await gitOutput(root, ['rev-parse', '--show-toplevel']);
-    const pathspecs = gitInventoryPathspecs();
+    const pathspecs = gitInventoryPathspecs(root, excludedRoots);
     const [staged, deleted, untracked] = await Promise.all([
       gitOutput(root, ['ls-files', '--stage', '-z', '--', ...pathspecs]),
       gitOutput(root, ['ls-files', '--deleted', '-z', '--', ...pathspecs]),
@@ -658,6 +695,16 @@ async function projectFileInventory(
   excludedRoots: readonly string[] = [],
   preserveReadErrors = false
 ): Promise<ProjectFileInventory> {
+  if (excludedRoots.includes(root)) {
+    return {
+      files: [],
+      eligibleFileCount: 0,
+      eligibleFileCountExact: true,
+      truncated: false,
+      fileLimit,
+      strategy: 'filesystem-bfs-v1',
+    };
+  }
   const gitInventory = await gitProjectFileInventory(root, fileLimit, excludedRoots);
   if (gitInventory) return gitInventory;
   const observed = await listFiles(root, fileLimit + 1, excludedRoots, preserveReadErrors);
@@ -672,14 +719,39 @@ async function projectFileInventory(
   };
 }
 
+/** Apply ownership before budgeting even when a caller supplies its own inventory. */
+async function scopedInventory(
+  scope: GraphInventoryScope,
+  fileLimit: number,
+  provided?: ProjectFileInventory,
+  files?: readonly string[]
+): Promise<ProjectFileInventory> {
+  if (!provided && !files) return projectFileInventory(scope.root, fileLimit, scope.excludedRoots);
+  const owned = canonicalFingerprintFilePaths(scope.root, provided?.files ?? files ?? []).filter(
+    (file) =>
+      !scope.excludedRoots.some((root) => file === root || file.startsWith(`${root}${path.sep}`))
+  );
+  const complete = !provided || (provided.eligibleFileCountExact && !provided.truncated);
+  return {
+    files: owned,
+    eligibleFileCount: complete ? owned.length : (provided?.eligibleFileCount ?? owned.length),
+    eligibleFileCountExact: complete,
+    truncated: !complete || owned.length > fileLimit,
+    fileLimit,
+    strategy: provided?.strategy ?? 'filesystem-bfs-v1',
+  };
+}
+
 async function gitFingerprintScope(input: {
   kind: 'workspace' | 'project';
   id: string;
   root: string;
   files: readonly string[];
   fileLimit: number;
+  excludedRoots: readonly string[];
   preserveReadErrors?: boolean;
 }): Promise<WorkspaceKnowledgeGraphInputFingerprint['scopes'][number] | null> {
+  if (input.excludedRoots.includes(input.root)) return null;
   try {
     // Ask Git for the repository-relative scope instead of comparing absolute
     // path strings. Windows may expose the same worktree through long and 8.3
@@ -703,7 +775,7 @@ async function gitFingerprintScope(input: {
     // be tracked by a repository, but refreshing those outputs must not make
     // the graph invalidate itself. Apply the inventory exclusions to every
     // Git probe instead of hashing the complete repository diff.
-    const pathspecs = gitInventoryPathspecs();
+    const pathspecs = gitInventoryPathspecs(input.root, input.excludedRoots);
     const [tree, diff, untracked, ignored, flags, gitLinks] = await Promise.all([
       gitOutput(input.root, ['ls-files', '--full-name', '-s', '--', ...pathspecs]),
       gitOutput(input.root, [
@@ -811,8 +883,9 @@ async function persistedGitFingerprintHash(input: {
   root: string;
   fileLimit: number;
   preserveReadErrors?: boolean;
-  excludedRoots?: readonly string[];
+  excludedRoots: readonly string[];
 }): Promise<string | null> {
+  if (input.excludedRoots.includes(input.root)) return null;
   try {
     const rawScopePrefix = (await gitOutput(input.root, ['rev-parse', '--show-prefix']))
       .toString('utf8')
@@ -828,7 +901,7 @@ async function persistedGitFingerprintHash(input: {
       return null;
     }
 
-    const pathspecs = gitInventoryPathspecs();
+    const pathspecs = gitInventoryPathspecs(input.root, input.excludedRoots);
     const [tree, diff, untracked, flags] = await Promise.all([
       gitOutput(input.root, ['ls-files', '--full-name', '-s', '--', ...pathspecs]),
       gitOutput(input.root, [
@@ -866,7 +939,7 @@ async function persistedGitFingerprintHash(input: {
     // avoids lstat-ing every tracked file for each read-only graph query while
     // preserving additions, deletions, mode changes, dirty content, and
     // untracked-content invalidation.
-    const excludedRoots = (input.excludedRoots ?? []).map((root) => path.resolve(root));
+    const excludedRoots = input.excludedRoots;
     const extras = (
       await mapWithConcurrency(
         [...new Set(parseNullSeparatedPaths(untracked))].sort((left, right) =>
@@ -947,6 +1020,7 @@ async function fingerprintScope(input: {
   kind: 'workspace' | 'project';
   id: string;
   root: string;
+  excludedRoots: readonly string[];
   files: readonly string[];
   fileLimit: number;
   preserveReadErrors?: boolean;
@@ -1006,66 +1080,36 @@ export async function computeWorkspaceKnowledgeGraphInputFingerprint(input: {
   workspaceFileLimit: number;
   inventories?: KnowledgeGraphFingerprintInventories;
 }): Promise<WorkspaceKnowledgeGraphInputFingerprint> {
-  const workspacePath = canonicalFingerprintPath(input.workspacePath);
-  const projects = [...input.projects].sort((left, right) => left.id.localeCompare(right.id));
-  const projectRoots = projects.map((project) =>
-    resolveKnowledgeProjectFingerprintRoot(workspacePath, project)
+  const boundaries = resolveWorkspaceGraphScopes(input.workspacePath, input.projects);
+  const workspaceInventory = await scopedInventory(
+    boundaries.workspace,
+    input.workspaceFileLimit,
+    input.inventories?.workspaceInventory,
+    input.inventories?.workspaceFiles
   );
-  const workspaceInventory =
-    input.inventories?.workspaceInventory ??
-    (input.inventories?.workspaceFiles
-      ? {
-          files: [...input.inventories.workspaceFiles],
-          eligibleFileCount: input.inventories.workspaceFiles.length,
-          eligibleFileCountExact:
-            input.inventories.workspaceFiles.length <= input.workspaceFileLimit,
-          truncated: input.inventories.workspaceFiles.length > input.workspaceFileLimit,
-          fileLimit: input.workspaceFileLimit,
-          strategy: 'filesystem-bfs-v1' as const,
-        }
-      : await projectFileInventory(workspacePath, input.workspaceFileLimit, projectRoots));
-  const scopedWorkspaceFiles = workspaceInventory.files.filter(
-    (file) => !projectRoots.some((root) => file === root || file.startsWith(`${root}${path.sep}`))
-  );
-  const scopedWorkspaceInventory: ProjectFileInventory = {
-    ...workspaceInventory,
-    files: scopedWorkspaceFiles,
-    eligibleFileCount:
-      workspaceInventory.eligibleFileCountExact && !workspaceInventory.truncated
-        ? scopedWorkspaceFiles.length
-        : workspaceInventory.eligibleFileCount,
-  };
   const scopes = await Promise.all([
     fingerprintScope({
       kind: 'workspace',
       id: 'workspace',
-      root: workspacePath,
-      files: scopedWorkspaceInventory.files,
+      ...boundaries.workspace,
+      files: workspaceInventory.files,
       fileLimit: input.workspaceFileLimit,
-      eligibleFileCount: scopedWorkspaceInventory.eligibleFileCount,
-      eligibleFileCountExact: scopedWorkspaceInventory.eligibleFileCountExact,
-      inventoryStrategy: scopedWorkspaceInventory.strategy,
+      eligibleFileCount: workspaceInventory.eligibleFileCount,
+      eligibleFileCountExact: workspaceInventory.eligibleFileCountExact,
+      inventoryStrategy: workspaceInventory.strategy,
     }),
-    ...projects.map(async (project) => {
-      const root = resolveKnowledgeProjectFingerprintRoot(workspacePath, project);
-      const providedFiles = input.inventories?.projectFiles?.get(project.id);
-      const inventory =
-        input.inventories?.projectInventories?.get(project.id) ??
-        (providedFiles
-          ? {
-              files: [...providedFiles],
-              eligibleFileCount: providedFiles.length,
-              eligibleFileCountExact: providedFiles.length <= input.projectFileLimit,
-              truncated: providedFiles.length > input.projectFileLimit,
-              fileLimit: input.projectFileLimit,
-              strategy: 'filesystem-bfs-v1' as const,
-            }
-          : await projectFileInventory(root, input.projectFileLimit));
-      const budget = input.inventories?.scanBudgetsByProject?.get(project.id);
+    ...[...boundaries.projects].map(async ([id, boundary]) => {
+      const inventory = await scopedInventory(
+        boundary,
+        input.projectFileLimit,
+        input.inventories?.projectInventories?.get(id),
+        input.inventories?.projectFiles?.get(id)
+      );
+      const budget = input.inventories?.scanBudgetsByProject?.get(id);
       return fingerprintScope({
         kind: 'project',
-        id: project.id,
-        root,
+        id,
+        ...boundary,
         files: inventory.files,
         fileLimit: input.projectFileLimit,
         eligibleFileCount: inventory.eligibleFileCount,
@@ -1159,32 +1203,27 @@ export async function inspectWorkspaceKnowledgeGraphInputs(input: {
     add({ scope: { kind: 'workspace', id: 'workspace' }, reason: 'aggregate-mismatch' });
     return result();
   }
-  const workspacePath = canonicalFingerprintPath(input.workspacePath);
-  const projects = [...input.projects].sort((left, right) => left.id.localeCompare(right.id));
-  const projectRoots = projects.map((project) =>
-    resolveKnowledgeProjectFingerprintRoot(workspacePath, project)
-  );
-  const projectById = new Map(projects.map((project) => [project.id, project] as const));
+  const boundaries = resolveWorkspaceGraphScopes(input.workspacePath, input.projects);
   const expectedIds = input.expected.scopes
     .filter((scope) => scope.kind === 'project')
     .map((scope) => scope.id)
     .sort();
-  if (JSON.stringify(expectedIds) !== JSON.stringify(projects.map((project) => project.id))) {
+  if (JSON.stringify(expectedIds) !== JSON.stringify([...boundaries.projects.keys()].sort())) {
     add({ scope: { kind: 'workspace', id: 'workspace' }, reason: 'membership-mismatch' });
   }
 
   for (const expectedScope of input.expected.scopes) {
     const scope = { kind: expectedScope.kind, id: expectedScope.id };
     try {
-      const project =
-        expectedScope.kind === 'project' ? projectById.get(expectedScope.id) : undefined;
-      if (expectedScope.kind === 'project' && !project) {
+      const boundary =
+        expectedScope.kind === 'project'
+          ? boundaries.projects.get(expectedScope.id)
+          : boundaries.workspace;
+      if (!boundary) {
         add({ scope, reason: 'membership-mismatch' });
         continue;
       }
-      const root = project
-        ? resolveKnowledgeProjectFingerprintRoot(workspacePath, project)
-        : workspacePath;
+      const { root, excludedRoots } = boundary;
 
       if (expectedScope.strategy === 'git-worktree-v2') {
         const actualHash = await persistedGitFingerprintHash({
@@ -1193,7 +1232,7 @@ export async function inspectWorkspaceKnowledgeGraphInputs(input: {
           root,
           fileLimit: expectedScope.fileLimit,
           preserveReadErrors: input.preserveReadErrors,
-          ...(expectedScope.kind === 'workspace' ? { excludedRoots: projectRoots } : {}),
+          excludedRoots,
         });
         if (actualHash !== null) {
           if (actualHash !== expectedScope.hash)
@@ -1202,30 +1241,12 @@ export async function inspectWorkspaceKnowledgeGraphInputs(input: {
         }
       }
 
-      const rawInventory = await projectFileInventory(
+      const inventory = await projectFileInventory(
         root,
         expectedScope.fileLimit,
-        expectedScope.kind === 'workspace' ? projectRoots : [],
+        excludedRoots,
         input.preserveReadErrors
       );
-      const files =
-        expectedScope.kind === 'workspace'
-          ? rawInventory.files.filter(
-              (file) =>
-                !projectRoots.some(
-                  (projectRoot) =>
-                    file === projectRoot || file.startsWith(`${projectRoot}${path.sep}`)
-                )
-            )
-          : rawInventory.files;
-      const inventory: ProjectFileInventory = {
-        ...rawInventory,
-        files,
-        eligibleFileCount:
-          rawInventory.eligibleFileCountExact && !rawInventory.truncated
-            ? files.length
-            : rawInventory.eligibleFileCount,
-      };
       const selection = expectedScope.selection
         ? {
             strategy: 'component-language-round-robin-v1' as const,
@@ -1242,7 +1263,7 @@ export async function inspectWorkspaceKnowledgeGraphInputs(input: {
       const actualScope = await fingerprintScope({
         kind: expectedScope.kind,
         id: expectedScope.id,
-        root,
+        ...boundary,
         files: inventory.files,
         fileLimit: expectedScope.fileLimit,
         preserveReadErrors: input.preserveReadErrors,

@@ -75,6 +75,34 @@ describe('Node repository file source', () => {
     expect(JSON.stringify(result)).not.toContain(root);
   });
 
+  it('prunes an exact child root before counting files and blocks direct reads of its inputs', async () => {
+    const root = await fixture();
+    await fs.mkdir(path.join(root, 'src', 'api'));
+    await fs.writeFile(path.join(root, 'src', 'api', 'main.py'), 'value = 1\n');
+    await fs.writeFile(path.join(root, 'src', 'api-old.ts'), 'export const old = true;\n');
+    const request = {
+      root,
+      maxFiles: 3,
+      maxTotalBytes: 10_000,
+      maxFileBytes: 1_000,
+      maxDepth: 10,
+      maxDirectoryEntries: 100,
+      excludedDirectories: ['node_modules'],
+      sensitiveFiles: 'omit-known' as const,
+    };
+    const source = createNodeGraphFileSource({ excludedSubtrees: ['src/api'] });
+    const result = await source.inventory(request);
+    const expected = ['package.json', 'src/api-old.ts', 'src/index.ts'];
+    expect(result.inputs.map(({ locator }) => locator)).toEqual(expected);
+    expect(result.membershipLocators?.slice().sort()).toEqual(expected);
+    expect(result.omittedFiles).toBe(0);
+    const full = await createNodeGraphFileSource().inventory({ ...request, maxFiles: 4 });
+    const child = full.inputs.find(({ locator }) => locator === 'src/api/main.py')!;
+    await expect(source.read(root, child, { maxBytes: 1_000 })).rejects.toThrow(
+      'admitted boundary'
+    );
+  });
+
   it('emits identical portable locators and digests for the same tree in two checkouts', async () => {
     const left = await fixture();
     const right = await fixture();

@@ -11,7 +11,7 @@ export const WORKSPACE_KNOWLEDGE_GRAPH_SEMANTIC_EPOCH =
   'workspai.workspace-knowledge-graph.semantic.v1' as const;
 /** Bump the relevant semantic version when engine, provider, ontology or proof-policy behavior changes. */
 export const WORKSPACE_KNOWLEDGE_GRAPH_SEMANTIC_PROFILE = Object.freeze({
-  graphEngine: 'workspai.graph-engine.semantic.v4',
+  graphEngine: 'workspai.graph-engine.semantic.v5',
   providerProfile: 'workspai.graph-provider-profile.semantic.v2',
   ontology: 'workspai.graph-ontology.semantic.v1',
   proofPolicy: 'workspai.graph-proof-policy.semantic.v1',

@@ -6,6 +6,12 @@ left TypeScript. The main worktree is not the development target.
 
 ## Branch qualification, 2026-12-30
 
+The `workspai.graph-engine.semantic.v5` profile assigns each registered project
+its own file inventory. A parent stops at a registered child root before
+reading files or spending its scan budget. Git fingerprints and live checks
+apply the same physical boundaries. Rebuild older snapshots with
+`workspai workspace model --write --json` to update project ownership.
+
 Run `corepack npm ci` in a fresh worktree to install the locked dependencies
 and local Husky hooks. Run `corepack npm run prepush:check` for the local gate.
 The CLI and WASM share a 10,000 KiB budget. The three required host executables

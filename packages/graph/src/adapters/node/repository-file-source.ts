@@ -30,7 +30,11 @@ import {
   sessionInventoryReuseEligible,
   type GraphInventoryLocatorFingerprint,
 } from '../../application/session-inventory-reuse.js';
-import { normalizePortableLocator } from '../../domain/content-state-merkle.js';
+import {
+  assertPortableLocator,
+  isUnderDirectory,
+  normalizePortableLocator,
+} from '../../domain/content-state-merkle.js';
 import { graphInputMediaType } from '../../domain/input-media-type.js';
 import {
   classifyInventoryWalkSkip,
@@ -323,9 +327,20 @@ function hashAndRemember(cache: HashedContentCache, bytes: Uint8Array): string {
 }
 
 export function createNodeGraphFileSource(
-  options: { readonly hashedContent?: HashedContentCache } = {}
+  options: {
+    readonly hashedContent?: HashedContentCache;
+    /** Exact, repository-relative roots owned by other projects. */
+    readonly excludedSubtrees?: readonly string[];
+  } = {}
 ): GraphFileSourcePort {
   const hashedContent = options.hashedContent ?? createHashedContentCache();
+  const excludedSubtrees = new Set((options.excludedSubtrees ?? []).map(normalizePortableLocator));
+  for (const locator of excludedSubtrees) {
+    assertPortableLocator(locator);
+    if (locator.split('/').some((part) => !part || part === '.')) {
+      throw new Error('Excluded subtree must be a normalized repository-relative path.');
+    }
+  }
   const inventoryImpl = async (
     request: GraphFileInventoryRequest
   ): Promise<GraphFileInventoryResult> => {
@@ -464,6 +479,9 @@ export function createNodeGraphFileSource(
             omittedFiles += 1;
             continue;
           }
+          // A separately owned subtree is outside this inventory. It must not
+          // consume the parent's file, byte, depth or membership budgets.
+          if (excludedSubtrees.has(locator)) continue;
           if (colliding.has(entry.name)) {
             omittedFiles += 1;
             unknownZones.push({
@@ -971,6 +989,15 @@ export function createNodeGraphFileSource(
         if (!target) throw new Error('Repository input locator is not portable.');
         const realTarget = await fs.realpath(target);
         if (!inside(root, realTarget)) throw new Error('Repository input escapes its root.');
+        if (excludedSubtrees.size) {
+          const physicalLocator = portableLocator(root, realTarget);
+          if (
+            !physicalLocator ||
+            [...excludedSubtrees].some((dir) => isUnderDirectory(physicalLocator, dir))
+          ) {
+            throw new Error('Repository input belongs to another project.');
+          }
+        }
         const cached = hashedContent.lookup(input.digest.value, input.byteLength);
         if (cached) {
           if (cached.byteLength > options.maxBytes) {

@@ -506,6 +506,7 @@ export function createNodeGraphProductHostPorts(
     readonly isolateComposition?: boolean;
     readonly snapshotProbe?: GraphIncrementalSnapshotProbePort;
     readonly hashedContent?: HashedContentCache;
+    readonly excludedSubtrees?: readonly string[];
   } = {}
 ): GraphProductHostPorts {
   const signal = options.signal;
@@ -537,9 +538,10 @@ export function createNodeGraphProductHostPorts(
     workers: createNodeGraphReferenceWorkerPool(options.workerUrl, {
       isolate: options.isolateComposition ?? false,
     }),
-    fileSource: createNodeGraphFileSource(
-      options.hashedContent ? { hashedContent: options.hashedContent } : {}
-    ),
+    fileSource: createNodeGraphFileSource({
+      hashedContent: options.hashedContent,
+      excludedSubtrees: options.excludedSubtrees,
+    }),
     changeJournal: createNodeGitChangeJournalPort(),
     signal,
     ...(options.snapshotProbe ? { snapshotProbe: options.snapshotProbe } : {}),

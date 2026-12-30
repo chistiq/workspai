@@ -421,6 +421,83 @@ describe('workspace knowledge graph snapshot', () => {
     });
   });
 
+  it.each(['filesystem', 'git'] as const)(
+    'changes only the deepest owner when editing a nested project in a %s inventory',
+    async (strategy) => {
+      const root = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'workspai-nested-inputs-'));
+      roots.push(root);
+      const projects = [
+        { id: 'worker', path: 'web/api[1]/jobs' },
+        { id: 'web', path: 'web' },
+        { id: 'api', path: 'web/api[1]' },
+      ];
+      const child = path.join(root, 'web/api[1]/jobs/task.py');
+      await fsExtra.outputFile(path.join(root, 'README.md'), 'Workspace\n');
+      await fsExtra.outputFile(path.join(root, 'web/index.ts'), 'export const web = 1;\n');
+      await fsExtra.outputFile(path.join(root, 'web/api[1]/main.py'), 'value = 1\n');
+      await fsExtra.outputFile(
+        path.join(root, 'web/api[1]-old/local.ts'),
+        'export const local = 1;\n'
+      );
+      await fsExtra.outputFile(child, 'task = 1\n');
+      if (strategy === 'git') {
+        await git(root, ['init', '--quiet']);
+        await git(root, ['add', '.']);
+        await git(root, [...gitIdentity, 'commit', '--quiet', '-m', 'fixture']);
+      }
+      const options = { workspacePath: root, projects, projectFileLimit: 2, workspaceFileLimit: 2 };
+      const expected = await computeWorkspaceKnowledgeGraphInputFingerprint(options);
+      expect(
+        expected.scopes.map(({ id, fileCount, truncated }) => [id, fileCount, truncated])
+      ).toEqual([
+        ['api', 1, false],
+        ['web', 2, false],
+        ['worker', 1, false],
+        ['workspace', 1, false],
+      ]);
+      const inspect = () =>
+        inspectWorkspaceKnowledgeGraphInputs({ workspacePath: root, projects, expected });
+      expect((await inspect()).matches).toBe(true);
+      await fsExtra.writeFile(child, 'task = 2\n');
+      expect((await inspect()).findings.map(({ scope }) => scope.id)).toEqual(['worker']);
+      if (strategy === 'git') {
+        await git(root, ['add', '.']);
+        expect((await inspect()).findings.map(({ scope }) => scope.id)).toEqual(['worker']);
+      }
+      await fsExtra.writeFile(child, 'task = 1\n');
+      if (strategy === 'git') await git(root, ['add', '.']);
+      await fsExtra.writeFile(path.join(root, 'web/api[1]/other.py'), 'value = 2\n');
+      expect((await inspect()).findings.map(({ scope }) => scope.id)).toEqual(['api']);
+    }
+  );
+
+  it('keeps a root project and its linked descendant distinct through path aliases', async () => {
+    const { root } = await fixture({ git: true });
+    const child = path.join(root, 'packages/api');
+    await fsExtra.outputFile(path.join(child, 'index.ts'), 'export const child = true;\n');
+    const alias = `${root}-alias`;
+    roots.push(alias);
+    await fsExtra.symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const projects = [
+      { id: 'root-app', path: '.' },
+      { id: 'linked', path: 'external/linked', absolutePath: path.join(alias, 'packages/api') },
+    ];
+    const options = { workspacePath: root, projects, projectFileLimit: 10, workspaceFileLimit: 10 };
+    const expected = await computeWorkspaceKnowledgeGraphInputFingerprint(options);
+    expect(expected.scopes.map(({ id, fileCount }) => [id, fileCount])).toEqual([
+      ['linked', 1],
+      ['root-app', 1],
+      ['workspace', 0],
+    ]);
+    await fsExtra.writeFile(path.join(child, 'index.ts'), 'export const child = false;\n');
+    const validation = await inspectWorkspaceKnowledgeGraphInputs({
+      workspacePath: root,
+      projects,
+      expected,
+    });
+    expect(validation.findings.map(({ scope }) => scope.id)).toEqual(['linked']);
+  });
+
   it('validates a nested Git project without weakening the non-Git workspace scope', async () => {
     const { root, graph } = await fixture({ nestedGitProject: true });
     expect(graph.source.inputs?.scopes).toEqual(

@@ -414,6 +414,9 @@ export async function buildPreparedProjectPackageGraph(input: {
       signal: input.signal,
       workerUrl: input.workerUrl ?? bundledReferenceWorkerUrl(),
       hashedContent: session.hashedContent,
+      excludedSubtrees: input.excludedProjectRoots?.map((root) =>
+        path.relative(input.context.projectRoot, root).split(path.sep).join('/')
+      ),
     });
     const identityBytes = new TextEncoder().encode(
       JSON.stringify({ workspaceId: input.context.workspaceId })
@@ -499,14 +502,7 @@ export async function buildPreparedProjectPackageGraph(input: {
             return {
               ...inventory,
               inputs: [
-                ...inventory.inputs.filter(
-                  (file) =>
-                    (input.includeInput?.(file.locator) ?? true) &&
-                    !input.excludedProjectRoots?.some((root) => {
-                      const absolute = path.resolve(input.context.projectRoot, file.locator);
-                      return absolute === root || absolute.startsWith(`${root}${path.sep}`);
-                    })
-                ),
+                ...inventory.inputs.filter((file) => input.includeInput?.(file.locator) ?? true),
                 identityInput,
               ],
             };

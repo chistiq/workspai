@@ -8,6 +8,7 @@ import { stat } from 'node:fs/promises';
 import type { BuildWorkspaceKnowledgeGraphOptions } from './workspace-knowledge-graph.js';
 import {
   computeWorkspaceKnowledgeGraphInputFingerprint,
+  resolveWorkspaceGraphScopes,
   knowledgeEntityId,
   isWorkspaceGraphManifest,
   workspaceKnowledgeGraphIncludesInput,
@@ -201,6 +202,7 @@ export async function buildPackagePrimaryWorkspaceKnowledgeGraph(
   });
   const normalizedProjects = normalizeGraphProjects(resolvedProjects, options.projectTopology);
   const projects = normalizedProjects.projects;
+  const boundaries = resolveWorkspaceGraphScopes(workspacePath, projects);
   const projectTopology = normalizedProjects.topology;
   const topologyIds = new Set(projectTopology.nodes.map((node) => node.id));
   if (projects.some((project) => !topologyIds.has(project.id)))
@@ -217,15 +219,20 @@ export async function buildPackagePrimaryWorkspaceKnowledgeGraph(
   const missingScopes: string[] = [];
   let boundedTestEvidence = false;
   const workspaceFiles = before.scopes.find((scope) => scope.kind === 'workspace')?.fileCount ?? 0;
-  const extractionScopes = [...projects];
+  const extractionScopes = projects.map((project) => {
+    const boundary = boundaries.projects.get(project.id);
+    if (!boundary) throw new Error(`Missing graph boundary for project ${project.id}.`);
+    return { ...project, boundary };
+  });
   if (
     (workspaceFiles > 0 || projects.length === 0) &&
-    !projects.some((project) => project.absolutePath === workspacePath)
+    !boundaries.workspace.excludedRoots.includes(boundaries.workspace.root)
   ) {
     extractionScopes.push({
       id: `workspace-root-${hashCanonicalJson(options.workspace.name).slice(0, 16)}`,
       path: '.',
       absolutePath: workspacePath,
+      boundary: boundaries.workspace,
     });
   }
   for (const project of extractionScopes) {
@@ -240,7 +247,7 @@ export async function buildPackagePrimaryWorkspaceKnowledgeGraph(
     const built = await buildPreparedProjectPackageGraph({
       context: {
         projectId: `project-${hashCanonicalJson(project.id).slice(0, 32)}`,
-        projectRoot: project.absolutePath,
+        projectRoot: project.boundary.root,
         workspaceId: `workspace-${hashCanonicalJson(options.workspace.name).slice(0, 24)}`,
       },
       primary: true,
@@ -249,10 +256,7 @@ export async function buildPackagePrimaryWorkspaceKnowledgeGraph(
         // it is not a source architecture entity.
         path.posix.basename(locator) !== '.gitignore' &&
         workspaceKnowledgeGraphIncludesInput(project.absolutePath, locator),
-      excludedProjectRoots:
-        project.absolutePath === workspacePath
-          ? projects.map((entry) => entry.absolutePath).filter((root) => root !== workspacePath)
-          : [],
+      excludedProjectRoots: project.boundary.excludedRoots,
     });
     if ((built.status !== 'complete' && built.status !== 'partial') || !built.comparison) {
       throw new Error(
@@ -275,7 +279,7 @@ export async function buildPackagePrimaryWorkspaceKnowledgeGraph(
     });
     // Each package has its own proof sequence and repository-relative locators.
     // Namespace at the compatibility boundary, never in the Rust graph itself.
-    const isWorkspaceScope = !projects.some((entry) => entry.id === project.id);
+    const isWorkspaceScope = project.boundary === boundaries.workspace;
     const entityIds = new Map(
       graph.entities.map((entity) => [
         entity.id,
