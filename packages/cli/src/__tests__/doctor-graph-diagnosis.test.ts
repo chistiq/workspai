@@ -4,9 +4,13 @@ import path from 'node:path';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import fsExtra from 'fs-extra';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { buildDoctorGraphDiagnosis } from '../utils/doctor-graph-diagnosis.js';
+import {
+  buildDoctorGraphDiagnosis,
+  buildWorkspaceDoctorGraphDiagnoses,
+} from '../utils/doctor-graph-diagnosis.js';
+import * as snapshots from '../workspace-knowledge-graph-snapshot.js';
 import { buildWorkspaceModel, writeWorkspaceModel } from '../workspace-model.js';
 
 const NOW = new Date('2026-07-26T12:00:00.000Z');
@@ -62,6 +66,34 @@ describe('Doctor graph diagnosis', () => {
     await writeWorkspaceModel(model, root);
     return { root, project };
   }
+
+  it('validates one snapshot per workspace scan and rejects drift on the next scan', async () => {
+    const { root, project } = await fixture();
+    const projects = [
+      { projectPath: path.join(root, 'other'), projectName: 'other', now: NOW },
+      { projectPath: project, projectName: 'api', now: NOW },
+    ];
+    const read = vi.spyOn(snapshots, 'readWorkspaceKnowledgeGraphSnapshot');
+    try {
+      expect(await buildWorkspaceDoctorGraphDiagnoses(root, [])).toEqual([]);
+      expect(read).not.toHaveBeenCalled();
+      const diagnoses = await buildWorkspaceDoctorGraphDiagnoses(root, projects);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(diagnoses.map((diagnosis) => diagnosis.project.path)).toEqual(['other', 'api']);
+      expect(diagnoses.every((diagnosis) => diagnosis.status === 'available')).toBe(true);
+      expect(diagnoses[0].project.entityId).not.toBe(diagnoses[1].project.entityId);
+
+      await fsExtra.writeFile(
+        path.join(project, 'src', 'service.ts'),
+        'export function changed() {}\n'
+      );
+      const refreshed = await buildWorkspaceDoctorGraphDiagnoses(root, projects);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(refreshed.map((diagnosis) => diagnosis.status)).toEqual(['stale', 'stale']);
+    } finally {
+      read.mockRestore();
+    }
+  });
 
   it('does not reuse cached graph bytes after same-size, restored-mtime producer replacement', async () => {
     const { root, project } = await fixture();

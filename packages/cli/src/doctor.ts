@@ -101,7 +101,10 @@ import {
   collectDoctorDependencyAudit,
   type DoctorDependencyAuditEvidence,
 } from './utils/doctor-dependency-audit.js';
-import { buildDoctorGraphDiagnosis } from './utils/doctor-graph-diagnosis.js';
+import {
+  buildDoctorGraphDiagnosis,
+  buildWorkspaceDoctorGraphDiagnoses,
+} from './utils/doctor-graph-diagnosis.js';
 import type { DoctorGraphDiagnosis } from './contracts/doctor-graph-diagnosis-contract.js';
 import { DOCTOR_SUMMARY_SCHEMA_VERSION } from './contracts/doctor-summary-contract.js';
 import { buildDoctorDiagnosis, type DoctorDiagnosis } from './doctor/index.js';
@@ -6143,18 +6146,19 @@ async function getWorkspaceHealth(
   health.rapidkitCore = contextualSystemHealth.rapidkitCore;
   health.cliResolution = contextualSystemHealth.cliResolution;
 
-  await Promise.all(
-    health.projects.map(async (projectHealth) => {
-      projectHealth.graphDiagnosis = await buildDoctorGraphDiagnosis({
-        workspacePath,
-        projectPath: projectHealth.path,
-        projectName: projectHealth.name,
-        probes: doctorGraphDiagnosisProbes(projectHealth),
-        issues: projectHealth.issues,
-      });
-      enrichDoctorDiagnosisWithGraph(projectHealth);
-    })
+  const diagnoses = await buildWorkspaceDoctorGraphDiagnoses(
+    workspacePath,
+    health.projects.map((project) => ({
+      projectPath: project.path,
+      projectName: project.name,
+      probes: doctorGraphDiagnosisProbes(project),
+      issues: project.issues,
+    }))
   );
+  for (const [index, project] of health.projects.entries()) {
+    project.graphDiagnosis = diagnoses[index];
+    enrichDoctorDiagnosisWithGraph(project);
+  }
 
   // Calculate health score
   const healthChecks = [

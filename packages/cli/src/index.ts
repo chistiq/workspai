@@ -289,6 +289,7 @@ import { resolveRepositoryLocalSymlinkFile } from './utils/repository-local-syml
 import {
   resolveLegacyWorkspaceArtifactPath,
   resolveWorkspaceArtifactPath,
+  withWorkspaceArtifactLock,
 } from './utils/artifact-path-compat.js';
 import { WORKSPACE_CONTRACT_PATH } from './utils/workspace-contract.js';
 import { WORKSPACE_REGISTRY_SUMMARY_RELATIVE_PATH } from './utils/workspace-registry-summary.js';
@@ -10782,7 +10783,9 @@ See the command reference for action-specific required inputs and output artifac
       };
       let outputPath: string | undefined;
       if (actionOptions.write === true || hasRawFlag('--write')) {
-        outputPath = await writeWorkspaceModel(model, workspacePath);
+        outputPath = await publishWorkspaceModelFromCli(workspacePath, () =>
+          writeWorkspaceModel(model, workspacePath)
+        );
       }
       const strictFailed =
         (actionOptions.strict === true || hasRawFlag('--strict')) &&
@@ -12383,9 +12386,11 @@ See the command reference for action-specific required inputs and output artifac
 
       const emit = buildGraphEmit(graph);
       const { writeWorkspaceModelWithGraph } = await import('./workspace-model.js');
-      const written = await writeWorkspaceModelWithGraph(model, workspacePath, {
-        refreshKnowledgeGraph: forceGraphRefresh,
-      });
+      const written = await publishWorkspaceModelFromCli(workspacePath, () =>
+        writeWorkspaceModelWithGraph(model, workspacePath, {
+          refreshKnowledgeGraph: forceGraphRefresh,
+        })
+      );
       const knowledgeGraph = written.knowledgeGraph;
       const payload = { ...emit, knowledgeGraph };
       const output = workspaceOutputPath();
@@ -14374,6 +14379,30 @@ const isDirectCliExecution = (() => {
 })();
 
 const shouldBootstrapCli = !isVitestRuntime || isDirectCliExecution;
+
+// A CLI process owns the native journal until its resident sessions shut down.
+// Serialize competing model/graph commands before composition and keep the
+// separate artifact transaction lock for publication and rollback.
+async function publishWorkspaceModelFromCli<T>(
+  workspacePath: string,
+  publish: () => Promise<T>
+): Promise<T> {
+  return withWorkspaceArtifactLock(
+    workspacePath,
+    `${WORKSPACE_INTELLIGENCE_ARTIFACTS.model}.build`,
+    async () => {
+      try {
+        return await publish();
+      } finally {
+        if (shouldBootstrapCli) {
+          const { disposeResidentSessions } = await import('./graph-package-runtime.js');
+          await disposeResidentSessions();
+        }
+      }
+    },
+    { timeoutMs: 15 * 60_000 }
+  );
+}
 
 function forceBlockingCliOutput(): void {
   for (const stream of [process.stdout, process.stderr]) {

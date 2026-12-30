@@ -14,7 +14,10 @@ import type {
 } from '../contracts/workspace-knowledge-graph-contract.js';
 import { WORKSPACE_KNOWLEDGE_GRAPH_REPORT_PATH } from '../workspace-knowledge-graph.js';
 import { queryKnowledgePath } from '../graph-package-query-adapter.js';
-import { readWorkspaceKnowledgeGraphSnapshot } from '../workspace-knowledge-graph-snapshot.js';
+import {
+  readWorkspaceKnowledgeGraphSnapshot,
+  type WorkspaceKnowledgeGraphSnapshotResult,
+} from '../workspace-knowledge-graph-snapshot.js';
 import type { WorkspaceModel } from '../workspace-model.js';
 import { assertJsonSchemaContract } from './json-schema-contract.js';
 
@@ -424,7 +427,23 @@ export async function buildDoctorGraphDiagnosis(
       'Project is not attached to a Workspai workspace; no workspace graph can be consulted.'
     );
   }
-  const snapshot = await readWorkspaceKnowledgeGraphSnapshot(options.workspacePath);
+  return diagnoseProject(options, await readWorkspaceKnowledgeGraphSnapshot(options.workspacePath));
+}
+
+/** Use one live-validated snapshot per workspace scan. A later scan must revalidate it. */
+export async function buildWorkspaceDoctorGraphDiagnoses(
+  workspacePath: string,
+  projects: readonly Omit<BuildDoctorGraphDiagnosisOptions, 'workspacePath'>[]
+): Promise<DoctorGraphDiagnosis[]> {
+  if (!projects.length) return [];
+  const snapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath);
+  return projects.map((project) => diagnoseProject({ ...project, workspacePath }, snapshot));
+}
+
+function diagnoseProject(
+  options: BuildDoctorGraphDiagnosisOptions,
+  snapshot: WorkspaceKnowledgeGraphSnapshotResult
+): DoctorGraphDiagnosis {
   if (snapshot.status === 'miss') {
     if (snapshot.reason === 'missing-graph') {
       return emptyDiagnosis(
