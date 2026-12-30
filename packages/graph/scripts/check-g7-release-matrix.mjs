@@ -23,6 +23,14 @@ const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 const githubRunId = /^[1-9][0-9]*$/u;
 const sourceCommit = option('--source-commit');
 const testedCommit = option('--tested-commit');
+const expectedRun = args.includes('--run-id') ? option('--run-id') : undefined;
+const expectedEvent = args.includes('--event') ? option('--event') : undefined;
+if (expectedRun || expectedEvent) {
+  if (!githubRunId.test(expectedRun ?? '') || !['pull_request', 'push'].includes(expectedEvent))
+    throw new Error('Expected both a valid GitHub run ID and event.');
+  if (expectedEvent === 'push' && sourceCommit !== testedCommit)
+    throw new Error('A push must test its exact source commit.');
+}
 if (!fullSha.test(sourceCommit) || !fullSha.test(testedCommit)) {
   throw new Error('Source and tested commits must be full lowercase Git SHAs.');
 }
@@ -51,6 +59,7 @@ let sbomDigest;
 let releaseInputsDigest;
 let runId;
 let event;
+let registryStage;
 
 const g6 = JSON.parse(fs.readFileSync(g6CandidatePath, 'utf8'));
 if (
@@ -146,7 +155,11 @@ for (const name of fs
   releaseInputsDigest ??= report.releaseInputsDigest;
   runId ??= report.ci?.runId;
   event ??= report.ci?.event;
+  registryStage ??= report.registryStage;
   if (
+    (expectedRun && report.ci?.runId !== expectedRun) ||
+    (expectedEvent && report.ci?.event !== expectedEvent) ||
+    report.registryStage !== registryStage ||
     report.planDigest !== planDigest ||
     report.closureDigest !== closureDigest ||
     report.inventoryDigest !== inventoryDigest ||

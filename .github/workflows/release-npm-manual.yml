@@ -135,6 +135,9 @@ jobs:
           cache-dependency-path: package-lock.json
           registry-url: 'https://registry.npmjs.org'
 
+      - name: Prepare Graph build toolchain
+        uses: ./.github/actions/setup-graph-toolchain
+
       - name: Install dependencies
         run: npm ci
 
@@ -163,11 +166,13 @@ jobs:
           ALIAS_PKG_NAME=$(node -p "require('./packages/wspai/package.json').name")
           ALIAS_PKG_VERSION=$(node -p "require('./packages/wspai/package.json').version")
           ALIAS_DEP_VERSION=$(node -p "require('./packages/wspai/package.json').dependencies.workspai")
-          echo "package_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "package_version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "alias_package_name=${ALIAS_PKG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "package_already_published=false" >> "$GITHUB_OUTPUT"
-          echo "alias_already_published=false" >> "$GITHUB_OUTPUT"
+          {
+            echo "package_name=${PKG_NAME}"
+            echo "package_version=${PKG_VERSION}"
+            echo "alias_package_name=${ALIAS_PKG_NAME}"
+            echo "package_already_published=false"
+            echo "alias_already_published=false"
+          } >> "$GITHUB_OUTPUT"
 
           if [ "$ALIAS_PKG_VERSION" != "$PKG_VERSION" ]; then
             echo "${ALIAS_PKG_NAME} version (${ALIAS_PKG_VERSION}) must match ${PKG_NAME} version (${PKG_VERSION})."

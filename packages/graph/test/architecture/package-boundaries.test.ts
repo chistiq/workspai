@@ -61,8 +61,14 @@ describe('Graph architecture boundaries', () => {
     expect(fs.existsSync(path.join(repositoryRoot, 'Cargo.lock'))).toBe(true);
     expect(packageManifest.files).not.toContain('crates');
     expect(packageManifest.scripts?.['native:build']).toBe('node scripts/build-rust-native.mjs');
-    expect(ci).toContain('toolchain: "1.85.1"');
-    expect(ci).toContain('targets: wasm32-unknown-unknown');
+    expect(ci).toContain('uses: ./.github/actions/setup-graph-toolchain');
+    const setup = fs.readFileSync(
+      path.join(repositoryRoot, '.github/actions/setup-graph-toolchain/action.yml'),
+      'utf8'
+    );
+    expect(setup).toContain('GRAPH_RUST_VERSION: "1.85.1"');
+    expect(setup).toContain('--target wasm32-unknown-unknown');
+    expect(setup).toContain('RUSTUP_TOOLCHAIN=$GRAPH_RUST_VERSION');
   });
 
   it('never imports the central CLI or consumer frameworks', () => {

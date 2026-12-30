@@ -4,6 +4,8 @@ import path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MetricsCollector } from '../../scripts/metrics.js';
+import { measureDistribution } from '../../scripts/report-dist-size.mjs';
+import { packagedComposeGraphBasename } from '../../../graph/scripts/cargo-target-root.mjs';
 
 describe('metrics test-result collection', () => {
   const tempDirs: string[] = [];
@@ -15,6 +17,40 @@ describe('metrics test-result collection', () => {
   function collectorWithoutReport(): MetricsCollector {
     return new MetricsCollector(path.join(os.tmpdir(), `workspai-metrics-missing-${process.pid}`));
   }
+
+  it('charges only exact host executables to the native budget and rejects incomplete packages', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-distribution-'));
+    tempDirs.push(root);
+    const native = path.join(root, 'native');
+    const env = { RAPIDKIT_BUNDLE_SIZE_LIMIT_KB: '1' };
+    const measure = () => measureDistribution(root, env);
+    await fs.outputFile(path.join(root, 'index.js'), 'x');
+    await fs.outputFile(path.join(native, 'graph-engine.wasm'), Buffer.alloc(1023));
+    for (const name of [
+      'graph-compose-graph',
+      'graph-compose-session',
+      packagedComposeGraphBasename(),
+    ]) {
+      await fs.outputFile(path.join(native, name), 'x');
+    }
+    expect(measure()).toMatchObject({
+      cliBytes: 1024,
+      hostBytes: 3,
+      totalBytes: 1027,
+      passed: true,
+    });
+    const sidecar = path.join(native, 'graph-compose-graph.sha256');
+    await fs.outputFile(sidecar, 'x');
+    expect(measure()).toMatchObject({ cliBytes: 1025, hostBytes: 3, passed: false });
+    await fs.remove(sidecar);
+    const session = path.join(native, 'graph-compose-session');
+    await fs.truncate(session, measure().hostLimit);
+    expect(measure().passed).toBe(false);
+    await fs.truncate(session, 0);
+    expect(measure).toThrow('graph-compose-session');
+    await fs.remove(path.join(native, 'graph-engine.wasm'));
+    expect(measure).toThrow('graph-engine.wasm');
+  });
 
   it('parses a passing Vitest summary with skipped tests', () => {
     const collector = collectorWithoutReport();

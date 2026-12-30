@@ -22,18 +22,32 @@ const CANDIDATE_SCHEMA = 'workspai.graph-g8-real-workspace-matrix-admission.v1-c
 
 function parseArguments(argv) {
   const options = {};
+  const seen = new Set();
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     const value = argv[index + 1];
     if (
-      !['--evidence-directory', '--source-commit', '--tested-commit', '--output'].includes(argument)
+      ![
+        '--evidence-directory',
+        '--source-commit',
+        '--tested-commit',
+        '--output',
+        '--event',
+        '--run-id',
+        '--ref',
+      ].includes(argument)
     ) {
       throw new Error(`Unknown option: ${argument}`);
     }
     if (!value || value.startsWith('-')) throw new Error(`${argument} requires a value.`);
+    if (seen.has(argument)) throw new Error(`Duplicate option: ${argument}`);
+    seen.add(argument);
     if (argument === '--evidence-directory') options.evidenceDirectory = value;
     else if (argument === '--source-commit') options.sourceCommit = value;
     else if (argument === '--tested-commit') options.testedCommit = value;
+    else if (argument === '--event') options.event = value;
+    else if (argument === '--run-id') options.runId = value;
+    else if (argument === '--ref') options.ref = value;
     else options.output = value;
     index += 1;
   }
@@ -45,6 +59,17 @@ function parseArguments(argv) {
   }
   if (!FULL_GIT_SHA.test(options.testedCommit ?? '')) {
     throw new Error('--tested-commit must be a full lowercase Git SHA.');
+  }
+  if (options.runId || options.event || options.ref) {
+    const refMatches =
+      options.event === 'push'
+        ? /^refs\/heads\/[\w./-]+$/u.test(options.ref ?? '') &&
+          options.sourceCommit === options.testedCommit
+        : options.event === 'pull_request' &&
+          /^refs\/pull\/[1-9]\d*\/merge$/u.test(options.ref ?? '');
+    if (!GITHUB_RUN_ID.test(options.runId ?? '') || !refMatches) {
+      throw new Error('Expected a complete and consistent CI run ID, event, ref and commit pair.');
+    }
   }
   return options;
 }
@@ -173,6 +198,8 @@ function semanticFailures(report, options, runnerOs) {
     report.ci?.provider !== 'github-actions' ||
     report.ci?.sourceCommit !== options.sourceCommit ||
     report.ci?.testedCommit !== options.testedCommit ||
+    (options.runId !== undefined && options.runId !== report.ci?.runId) ||
+    (options.event !== undefined && options.event !== report.ci?.event) ||
     !GITHUB_RUN_ID.test(report.ci?.runId ?? '') ||
     !['pull_request', 'push'].includes(report.ci?.event)
   ) {
@@ -426,11 +453,13 @@ function main() {
     candidate.failures = [...candidate.failures, 'aggregate evidence leaked a machine-local path'];
   }
   const complete = candidate.failures.length === 0;
-  candidate.status = complete
-    ? event === 'push'
-      ? 'admitted-candidate'
-      : 'pr-candidate'
-    : 'blocked';
+  if (complete) {
+    // A branch push can qualify its own build but cannot stand in for main.
+    candidate.status = event === 'pull_request' ? 'pr-candidate' : 'branch-candidate';
+    if (event === 'push' && options.ref === 'refs/heads/main') {
+      candidate.status = 'admitted-candidate';
+    }
+  }
   writeAtomicJson(output, candidate);
   process.stdout.write(`${JSON.stringify(candidate, null, 2)}\n`);
   if (!complete) process.exitCode = 1;

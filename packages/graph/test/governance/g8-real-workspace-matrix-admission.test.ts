@@ -106,6 +106,40 @@ afterEach(() => {
 });
 
 describe('Graph G8 real-workspace matrix admission', () => {
+  it.each([
+    ['refs/heads/feature/graph-independent-worktree', 'branch-candidate'],
+    ['refs/heads/develop', 'branch-candidate'],
+    ['refs/heads/main', 'admitted-candidate'],
+  ])('binds a push to its exact source and distinguishes %s', (ref, status) => {
+    const ci = {
+      provider: 'github-actions',
+      runId: '1234567890',
+      event: 'push',
+      sourceCommit: testedCommit,
+      testedCommit,
+    };
+    const directory = createEvidenceDirectory({
+      Linux: platformReport('Linux', 'linux', { ci }),
+      macOS: platformReport('macOS', 'darwin', { ci }),
+      Windows: platformReport('Windows', 'win32', { ci }),
+    });
+    const args = ['--run-id', ci.runId, '--event', 'push', '--ref', ref];
+    const result = runAdmission(directory, args, testedCommit, testedCommit);
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+    expect(result.output).toMatchObject({ status, admitted: false, nextStageAuthorized: false });
+  });
+
+  it('rejects a different run, a mismatched ref or two distinct push commits', () => {
+    const args = ['--run-id', '999', '--event', 'pull_request', '--ref', 'refs/pull/65/merge'];
+    expect(runAdmission(createEvidenceDirectory(), args).output).toMatchObject({
+      status: 'blocked',
+    });
+    args[5] = 'refs/heads/main';
+    expect(runAdmission(createEvidenceDirectory(), args).status).toBe(1);
+    args[3] = 'push';
+    expect(runAdmission(createEvidenceDirectory(), args).status).toBe(1);
+  });
+
   it('accepts one same-run Linux, macOS and Windows candidate without authorizing G9', () => {
     const result = runAdmission(createEvidenceDirectory());
     expect(result.stderr, result.stdout).toBe('');

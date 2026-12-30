@@ -41,18 +41,17 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
-      - name: Setup Python 3.10
-        uses: actions/setup-python@v5
+      - name: Setup Python 3.12
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: "3.10"
+          python-version: "3.12"
+
+      - name: Prepare Graph build toolchain
+        uses: ./.github/actions/setup-graph-toolchain
 
       - name: Install dependencies
         shell: pwsh
         run: npm ci
-
-      - name: Workaround npm optional-deps bug (rollup on Windows)
-        shell: pwsh
-        run: npm install --workspace workspai --no-save @rollup/rollup-win32-x64-msvc
 
       - name: Build
         shell: pwsh
@@ -65,7 +64,7 @@ jobs:
       - name: Focused bridge resolver regression tests
         shell: pwsh
         run: |
-          npm --workspace workspai run test -- `
+          npm --workspace workspai run test:no-build -- `
             src/__tests__/platform-capabilities.test.ts `
             src/__tests__/workspace-launcher-windows.test.ts `
             src/__tests__/pythonRapidkitExec-workspace-runner.test.ts `

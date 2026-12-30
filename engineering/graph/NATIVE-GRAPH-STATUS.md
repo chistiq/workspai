@@ -4,6 +4,23 @@ This work is on `feature/graph-independent-worktree`. It is not an initial
 stable-release admission, and it does not claim that all graph processing has
 left TypeScript. The main worktree is not the development target.
 
+## Branch qualification, 2026-12-30
+
+Run `corepack npm ci` in a fresh worktree to install the locked dependencies
+and local Husky hooks. Run `corepack npm run prepush:check` for the local gate.
+The CLI and WASM share a 10,000 KiB budget. The three required host executables
+share a separate 5 MiB budget. Both checks use file bytes.
+
+Each push to `feature/graph-independent-worktree` runs the full CI matrix on
+the branch commit. A mergeable pull request also tests the prospective merge.
+The G7 and G8 checks match the run, event, source commit and tested commit.
+Branch evidence is provisional. The final gate requires all Graph checks.
+
+Only a qualifying push to the official `main` branch can sign the package and
+its SBOM. At G8, the workflow retains the verified evidence. The first G7
+admission decision applies only at G5. No workflow here publishes the package
+or advances the registry to G9.
+
 ## CLI 0.86.3 integration, 2026-12-29
 
 This branch integrates the CLI surface from `1be5775`. The graph engine stays

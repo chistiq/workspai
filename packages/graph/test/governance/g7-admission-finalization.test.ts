@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 
 // @ts-expect-error Package governance scripts intentionally remain uncompiled JavaScript.
 import * as finalization from '../../scripts/finalize-g7-standalone-admission.mjs';
@@ -195,22 +196,39 @@ describe('Graph G7 standalone admission finalization', () => {
 
   it('prevents the protected-main workflow from replaying G7 promotion after G8 opens', () => {
     const workflow = fs.readFileSync(path.join(repositoryRoot, '.github/workflows/ci.yml'), 'utf8');
-    const steps = workflow.split('\n      - name: ');
-    const lifecycleGuard = "steps.graph-lifecycle.outputs.current_stage == 'G5'";
-    const guardedSteps = [
+    const { jobs } = parse(workflow);
+    const signing = jobs['graph-package-attestation'];
+    expect(signing.if).toMatch(
+      /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/u
+    );
+    expect(signing.if).toContain("github.repository == 'chistiq/workspai'");
+    expect(signing.needs).toContain('graph-g7-release-candidate');
+    expect(signing.needs).toContain('graph-g8-real-workspace-parity');
+    expect(jobs['graph-g7-release-candidate'].permissions).toEqual({ contents: 'read' });
+    const steps: { name: string; if?: string }[] = signing.steps;
+    const guard = (name: string) => steps.find((step) => step.name === name)?.if;
+    const verified = "steps.verified-package.outcome == 'success'";
+    for (const name of [
       'Attest Graph internal package provenance',
       'Attest Graph internal package SBOM',
       'Verify Graph G7 promotion evidence',
+    ]) {
+      expect(guard(name)).toContain("steps.graph-lifecycle.outputs.current_stage == 'G8'");
+    }
+    expect(guard('Retain Graph G7 attestation bundle')).toContain(verified);
+    expect(guard('Retain verified Graph G8 package evidence')).toBe(
+      "steps.graph-lifecycle.outputs.current_stage == 'G8' && " + verified
+    );
+    const guardedSteps = [
       'Finalize Graph G7 standalone admission',
-      'Retain Graph G7 attestation bundle',
       'Retain verified Graph G7 promotion evidence',
       'Retain Graph G7 standalone admission decision',
     ];
 
     for (const name of guardedSteps) {
-      const step = steps.find((candidate) => candidate.startsWith(`${name}\n`));
-      expect(step, `${name} is missing from the CI workflow`).toBeDefined();
-      expect(step).toContain(lifecycleGuard);
+      expect(guard(name)).toBe(
+        "steps.graph-lifecycle.outputs.current_stage == 'G5' && " + verified
+      );
     }
   });
 });

@@ -83,7 +83,13 @@ function g6Candidate(sourceCommit: string, testedCommit: string, extra = {}) {
   };
 }
 
-function combine(directory: string, g6Path: string, sourceCommit: string, testedCommit: string) {
+function combine(
+  directory: string,
+  g6Path: string,
+  sourceCommit: string,
+  testedCommit: string,
+  extra: string[] = []
+) {
   const output = path.join(directory, 'candidate.json');
   const result = spawnSync(
     process.execPath,
@@ -99,6 +105,7 @@ function combine(directory: string, g6Path: string, sourceCommit: string, tested
       testedCommit,
       '--output',
       portableRelativePath(output),
+      ...extra,
     ],
     { cwd: repositoryRoot, encoding: 'utf8' }
   );
@@ -130,6 +137,21 @@ function matrixFixture(
 }
 
 describe('Graph G7 release-candidate admission', () => {
+  it('rejects an internally consistent matrix replayed from another GitHub run', () => {
+    const { directory, g6Path, sourceCommit, testedCommit } = matrixFixture();
+    const { result, output } = combine(directory, g6Path, sourceCommit, testedCommit, [
+      '--run-id',
+      '999',
+      '--event',
+      'pull_request',
+    ]);
+    expect(result.status).toBe(1);
+    expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toMatchObject({
+      candidatePassed: false,
+      status: 'blocked',
+    });
+  });
+
   it('reports an honest local candidate without claiming publication or stability', () => {
     const resultRoot = path.join(packageRoot, 'test-results');
     fs.mkdirSync(resultRoot, { recursive: true });

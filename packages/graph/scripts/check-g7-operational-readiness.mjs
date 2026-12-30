@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = path.resolve(packageRoot, '../..');
@@ -207,10 +208,30 @@ if (
 ) {
   failures.push('Graph internal promotion policy is incomplete');
 }
+const jobs = parse(ciWorkflow).jobs;
+const signing = jobs['graph-package-attestation'];
+const signingCondition = signing?.if?.replace(/\s+/gu, ' ').trim();
+const finalizer = signing?.steps?.find(
+  (step) => step.name === 'Finalize Graph G7 standalone admission'
+);
 if (
-  !/graph-g7-release-candidate:[\s\S]*?id-token:\s*write/u.test(ciWorkflow) ||
-  !/graph-g7-release-candidate:[\s\S]*?attestations:\s*write/u.test(ciWorkflow) ||
-  !/graph-g7-release-candidate:[\s\S]*?artifact-metadata:\s*write/u.test(ciWorkflow) ||
+  signingCondition !==
+    "success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'chistiq/workspai'" ||
+  !signing?.needs?.includes('graph-g7-release-candidate') ||
+  !signing?.needs?.includes('graph-g8-real-workspace-parity') ||
+  !jobs.gate?.needs?.includes('graph-package-attestation') ||
+  !finalizer?.if?.includes("steps.graph-lifecycle.outputs.current_stage == 'G5'") ||
+  finalizer.if.includes('G8') ||
+  !signing.steps.some(
+    (step) =>
+      step.with?.name === 'graph-g8-verified-package-evidence' &&
+      step.if?.includes("steps.graph-lifecycle.outputs.current_stage == 'G8'")
+  ) ||
+  ['id-token', 'attestations', 'artifact-metadata'].some(
+    (key) =>
+      signing.permissions?.[key] !== 'write' ||
+      Object.values(jobs).some((job) => job !== signing && job.permissions?.[key] === 'write')
+  ) ||
   (ciWorkflow.match(/uses:\s*actions\/attest@v4/gu) ?? []).length !== 2 ||
   (ciWorkflow.match(/subject-path:\s*artifacts\/graph-package\/\*\.tgz/gu) ?? []).length !== 2 ||
   !/sbom-path:\s*packages\/graph\/governance\/g7-sbom\.cdx\.json/u.test(ciWorkflow) ||

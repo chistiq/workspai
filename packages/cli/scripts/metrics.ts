@@ -5,12 +5,14 @@
  * Tracks and reports key performance metrics for the project.
  */
 
-import { execFileSync, execSync } from 'child_process';
-import { existsSync, statSync, readFileSync } from 'fs';
+import { execFileSync } from 'child_process';
+import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
+import { measureDistribution } from './report-dist-size.mjs';
 
 interface Metrics {
   bundle_size_kb: number;
+  bundle_limits_passed: boolean;
   test_coverage: number;
   install_success_rate: number;
   avg_create_time_ms: number;
@@ -30,7 +32,6 @@ interface VitestJsonReport {
   numFailedTests: number;
 }
 
-const BUNDLE_SIZE_LIMIT_KB = Number(process.env.RAPIDKIT_BUNDLE_SIZE_LIMIT_KB ?? '10000');
 const TEST_COVERAGE_TARGET = Number(process.env.WORKSPAI_TEST_COVERAGE_TARGET ?? '80');
 
 class MetricsCollector {
@@ -54,24 +55,6 @@ class MetricsCollector {
       // is reported as an invalid test result once coverage grows.
       maxBuffer: 64 * 1024 * 1024,
     });
-  }
-
-  /**
-   * Get bundle size in KB
-   */
-  getBundleSize(): number {
-    const distDir = join(this.rootDir, 'dist');
-    if (!existsSync(distDir)) {
-      return 0;
-    }
-
-    try {
-      const result = execSync(`du -sk ${distDir}`, { encoding: 'utf-8' });
-      const sizeKb = parseInt(result.split('\t')[0], 10);
-      return sizeKb;
-    } catch {
-      return 0;
-    }
   }
 
   /**
@@ -276,7 +259,8 @@ class MetricsCollector {
   async collect(): Promise<Metrics> {
     console.log('📊 Collecting metrics...\n');
 
-    const bundleSize = this.getBundleSize();
+    const distribution = measureDistribution(join(this.rootDir, 'dist'));
+    const bundleSize = Math.ceil(distribution.totalBytes / 1024);
     console.log(`📦 Bundle size: ${bundleSize} KB`);
 
     const coverage = this.getTestCoverage();
@@ -296,6 +280,7 @@ class MetricsCollector {
 
     return {
       bundle_size_kb: bundleSize,
+      bundle_limits_passed: distribution.passed,
       test_coverage: coverage,
       install_success_rate: 0, // Requires telemetry data
       avg_create_time_ms: 0, // Requires benchmark data
@@ -314,7 +299,6 @@ class MetricsCollector {
    */
   validateMetrics(metrics: Metrics): boolean {
     const targets = {
-      bundle_size_kb: BUNDLE_SIZE_LIMIT_KB,
       test_coverage: TEST_COVERAGE_TARGET,
       eslint_errors: 0,
       security_vulnerabilities: 0,
@@ -324,15 +308,13 @@ class MetricsCollector {
 
     console.log('\n🎯 Metrics Validation:\n');
 
-    if (metrics.bundle_size_kb > targets.bundle_size_kb) {
+    if (!metrics.bundle_limits_passed) {
       console.log(
-        `❌ Bundle size: ${metrics.bundle_size_kb} KB (target: <${targets.bundle_size_kb} KB)`
+        '❌ CLI or Graph binary size budget exceeded. Run node scripts/report-dist-size.mjs --check.'
       );
       passed = false;
     } else {
-      console.log(
-        `✅ Bundle size: ${metrics.bundle_size_kb} KB (target: <${targets.bundle_size_kb} KB)`
-      );
+      console.log(`✅ Bundle size: ${metrics.bundle_size_kb} KiB across both budgets`);
     }
 
     if (metrics.test_coverage < targets.test_coverage) {
