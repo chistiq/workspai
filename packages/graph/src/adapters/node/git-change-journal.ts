@@ -104,7 +104,12 @@ function spawnGit(
     env: gitEnv(),
     ...(options?.input ? { input: options.input } : {}),
   });
-  if (result.error || result.signal) {
+  // Node can report a secondary spawn error while still returning an exit
+  // status and output. Once a status exists, Git ran to completion; callers
+  // must interpret that status because commands such as check-ignore use 1 for
+  // the normal not-ignored result. A missing status or signal is a real
+  // launch/timeout failure and remains fail-closed.
+  if (result.signal || result.status === null) {
     return { status: 1, stdout: Buffer.alloc(0), failed: true };
   }
   return {

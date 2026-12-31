@@ -172,6 +172,11 @@ const RESIDENT_TTL_MS = 30 * 60 * 1000;
 const SESSION_SCHEMA = 'workspai.graph.replay-session.v2';
 const GENERATION_PROTOCOL = 'workspai.graph.provider-generation.v1';
 
+interface NativeChildExitStatus {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+}
+
 function readVerifiedComposeBinarySha256(binaryPath: string): string {
   const sidecar = `${binaryPath}.sha256`;
   if (!existsSync(sidecar)) return '';
@@ -200,6 +205,7 @@ function spawnResidentComposeChild(
   return spawn(binaryPath, ['session'], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env,
+    windowsHide: true,
   });
 }
 
@@ -1720,7 +1726,7 @@ async function evictResidentSessions(keep: string): Promise<void> {
  */
 export class NativePartitionSession {
   private seq = 0;
-  private childExit: Promise<void>;
+  private childExit: Promise<NativeChildExitStatus>;
   private readonly residentDigests = new Map<string, string>();
   private readonly residentFingerprints = new Map<string, string>();
   /** Committed warm keys only; promoted on generation/build commit. */
@@ -1844,7 +1850,7 @@ export class NativePartitionSession {
     this.nativeInput = resolveNativeInputConfiguration(nativeInput ?? request.nativeInput);
     this.composeDiagnosticEnabled = composeDiagnosticEnabled;
     this.childExit = new Promise((resolve) => {
-      child.once('exit', () => resolve());
+      child.once('exit', (code, signal) => resolve({ code, signal }));
     });
   }
 
@@ -3174,7 +3180,7 @@ export class NativePartitionSession {
     this.attachComposeDiagnosticStderr(this.child);
     this.frames = new FrameReader(this.child.stdout);
     this.childExit = new Promise((resolve) => {
-      this.child.once('exit', () => resolve());
+      this.child.once('exit', (code, signal) => resolve({ code, signal }));
     });
     this.seq = 0;
     this.transportInflight.length = 0;
@@ -4132,8 +4138,10 @@ export class NativePartitionSession {
         .then((body) => this.decodeResponseFrame(body))
         .catch(async (error) => {
           if (!(error instanceof Error) || error.message !== 'unexpected-eof') throw error;
-          await this.childExit;
-          throw new Error('session-exit');
+          const exit = await this.childExit;
+          throw new Error(
+            `session-exit:code=${exit.code ?? 'unknown'}:signal=${exit.signal ?? 'none'}`
+          );
         }),
       'session-timeout'
     );
