@@ -652,20 +652,18 @@ describe('Node incremental filesystem membership', { timeout: 120_000 }, () => {
     );
   });
 
-  it('hashes filenames containing spaces, tabs and newlines', async () => {
+  it('hashes filenames containing spaces and platform-supported whitespace', async () => {
     const { graphRoot } = await initRepo();
     const base = await buildNodeRepoGraph({ root: graphRoot });
+    // Windows forbids C0 control characters. Exercise an em space and a line separator there.
+    const tabbed = process.platform === 'win32' ? 'tab\u2003name.ts' : 'tab\tname.ts';
+    const lined = process.platform === 'win32' ? 'new\u2028line.ts' : 'new\nline.ts';
     await writeSrc(graphRoot, 'export const spaced = 1;\n', 'my file.ts');
-    await writeSrc(graphRoot, 'export const tabbed = 1;\n', 'tab\tname.ts');
-    await writeSrc(graphRoot, 'export const lined = 1;\n', 'new\nline.ts');
+    await writeSrc(graphRoot, 'export const tabbed = 1;\n', tabbed);
+    await writeSrc(graphRoot, 'export const lined = 1;\n', lined);
     const { current, incremental } = await currentAndIncremental(graphRoot, base);
-    expect(incremental.admittedInputs?.some((input) => input.locator === 'my file.ts')).toBe(true);
-    expect(incremental.admittedInputs?.some((input) => input.locator === 'tab\tname.ts')).toBe(
-      true
-    );
-    expect(incremental.admittedInputs?.some((input) => input.locator === 'new\nline.ts')).toBe(
-      true
-    );
+    const locators = incremental.admittedInputs?.map((input) => input.locator);
+    expect(locators).toEqual(expect.arrayContaining(['my file.ts', tabbed, lined]));
     expect(incremental.graph?.generation.reference.contentDigest).toEqual(
       current.graph?.generation.reference.contentDigest
     );

@@ -508,7 +508,7 @@ describe('Node repository file source', () => {
     const root = await fixture();
     const linked = path.join(path.dirname(root), `${path.basename(root)}-link`);
     temporary.push(linked);
-    await fs.symlink(root, linked);
+    await fs.symlink(root, linked, process.platform === 'win32' ? 'junction' : 'dir');
     const source = createNodeGraphFileSource();
     const result = await source.inventory({
       root: linked,

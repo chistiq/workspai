@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -412,6 +412,16 @@ function cachedGitSnapshot(
   return { snapshot: cached.snapshot, cache: cached };
 }
 
+// Git reports the physical worktree. Use the same identity for containment
+// and the observation cache (e.g. /var vs /private/var and Windows 8.3 paths).
+function physicalDirectory(directory: string): string | undefined {
+  try {
+    return realpathSync.native(directory);
+  } catch {
+    return undefined;
+  }
+}
+
 function captureGitSnapshot(root: string, signal?: AbortSignal): GitSnapshot | undefined {
   const inside = spawnGit(root, ['rev-parse', '--is-inside-work-tree'], signal);
   if (inside.status !== 0 || utf8Trim(inside.stdout) !== 'true') return undefined;
@@ -428,15 +438,15 @@ function captureGitSnapshot(root: string, signal?: AbortSignal): GitSnapshot | u
   ) {
     return undefined;
   }
-  const resolvedRoot = path.resolve(root);
-  const resolvedTop = path.resolve(utf8Trim(toplevel.stdout));
-  if (resolvedRoot !== resolvedTop && !resolvedRoot.startsWith(`${resolvedTop}${path.sep}`)) {
-    return undefined;
-  }
+  const top = utf8Trim(toplevel.stdout);
+  if (!path.isAbsolute(top)) return undefined;
+  const resolvedTop = physicalDirectory(top);
+  if (!resolvedTop) return undefined;
   const headOid = utf8Trim(head.stdout);
   if (!HEAD_OID.test(headOid)) return undefined;
   const prefix = portablePrefix(utf8Trim(prefixResult.stdout));
-  if (prefix.startsWith('/') || prefix.includes('..') || prefix.includes('\\')) return undefined;
+  if (path.parse(prefix).root || prefix.includes('..') || prefix.includes('\\')) return undefined;
+  if (path.relative(path.resolve(resolvedTop, prefix), root) !== '') return undefined;
   const indexArgs = prefix
     ? (['ls-files', '--stage', '-z', '--', prefix] as const)
     : (['ls-files', '--stage', '-z'] as const);
@@ -469,7 +479,7 @@ function captureGitSnapshot(root: string, signal?: AbortSignal): GitSnapshot | u
     }),
   };
   rememberGitObservation({
-    root: path.resolve(root),
+    root,
     head: headOid,
     indexMtimeMs: indexStat.mtimeMs,
     indexSize: indexStat.size,
@@ -491,9 +501,10 @@ export function createNodeGitChangeJournalPort(): GraphChangeJournalPort {
       if (request.signal?.aborted) {
         return untrustedChangeJournal('git', 'Change journal inspection was cancelled.');
       }
-      const resolvedRoot = path.resolve(request.root);
+      const resolvedRoot = physicalDirectory(request.root);
+      if (!resolvedRoot) return absentChangeJournal();
       const reused = cachedGitSnapshot(resolvedRoot, request.signal);
-      const snapshot = reused?.snapshot ?? captureGitSnapshot(request.root, request.signal);
+      const snapshot = reused?.snapshot ?? captureGitSnapshot(resolvedRoot, request.signal);
       if (!snapshot) return absentChangeJournal();
       const porcelain = spawnGit(
         snapshot.toplevel,

@@ -3,7 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
@@ -508,7 +508,7 @@ export function resolveComposeBinary():
   const override = process.env.WORKSPAI_GRAPH_COMPOSE_BIN;
   if (override) {
     if (!existsSync(override)) return undefined;
-    return { path: override, packaging: 'override' };
+    return { path: resolve(override), packaging: 'override' };
   }
   const nativeDir = resolvePackagedNativeArtifactDir();
   const packagedName = composeBinaryFileName(process.platform, process.arch);

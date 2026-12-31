@@ -361,9 +361,17 @@ describe('workspace knowledge graph snapshot', () => {
       const { root } = await fixture();
       const deniedPath = path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS[artifact]);
       const error = Object.assign(new Error('denied'), { code });
+      let graphReadSettled = false;
+      const readGraph = graphPackageRuntime.readNodeWorkspaceSnapshot;
+      const graphRead = vi.spyOn(graphPackageRuntime, 'readNodeWorkspaceSnapshot');
       if (artifact === 'knowledgeGraph') {
-        vi.spyOn(graphPackageRuntime, 'readNodeWorkspaceSnapshot').mockRejectedValueOnce(error);
+        graphRead.mockRejectedValueOnce(error);
       } else {
+        graphRead.mockImplementationOnce((...args) =>
+          readGraph(...args).finally(() => {
+            graphReadSettled = true;
+          })
+        );
         const original = fsExtra.readFile;
         vi.spyOn(fsExtra, 'readFile').mockImplementation(async (file) => {
           if (String(file) === deniedPath) throw error;
@@ -374,6 +382,7 @@ describe('workspace knowledge graph snapshot', () => {
         status: 'miss',
         reason: 'permission-denied',
       });
+      if (artifact === 'model') expect(graphReadSettled).toBe(true);
     }
   );
 

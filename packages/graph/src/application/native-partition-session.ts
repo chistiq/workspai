@@ -1,6 +1,6 @@
 import { fsyncDirectory } from './native-directory-sync.js';
 import { noteNativeSourceEdges } from './native-source-edge-telemetry.js';
-import { nativeRustProcessEnvironment } from './native-process-env.js';
+import { nativeRustProcessEnvironment, residentProcessCwd } from './native-process-env.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -18,7 +18,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { GraphProviderAdmissionError } from '../conformance/index.js';
 import {
@@ -204,6 +204,7 @@ function spawnResidentComposeChild(
     delete env.WORKSPAI_GRAPH_COMPOSE_DIAG_BINARY_SHA;
   }
   return spawn(binaryPath, ['session'], {
+    cwd: residentProcessCwd(),
     stdio: ['pipe', 'pipe', 'pipe'],
     env,
     windowsHide: true,
@@ -617,7 +618,9 @@ function killChildAndWait(child: ChildProcessWithoutNullStreams): Promise<void> 
 }
 
 export function partitionJournalRoot(): string {
-  return process.env.WORKSPAI_GRAPH_JOURNAL_ROOT ?? join(tmpdir(), 'workspai-graph-journals');
+  return resolve(
+    process.env.WORKSPAI_GRAPH_JOURNAL_ROOT ?? join(tmpdir(), 'workspai-graph-journals')
+  );
 }
 
 export function encodePartitionFacts(
@@ -1663,6 +1666,7 @@ export function residentBuildObservations(): readonly ResidentBuildObservation[]
 export async function disposeResidentSessions(): Promise<void> {
   const handles = [...residentSessions.values()];
   residentSessions.clear();
+  process.off('exit', killResidentSessions);
   residentLanes.clear();
   residentLeases.clear();
   pendingResidentReservations.clear();
@@ -1684,9 +1688,14 @@ export async function compactPooledResidentJournal(): Promise<void> {
   await handles[0]!.session.compactDurableJournal();
 }
 
-process.on('exit', () => {
+function killResidentSessions(): void {
   for (const handle of residentSessions.values()) handle.session.killNow();
-});
+}
+
+function forgetResidentSession(key: string): void {
+  residentSessions.delete(key);
+  if (residentSessions.size === 0) process.off('exit', killResidentSessions);
+}
 
 async function evictResidentSessions(keep: string): Promise<void> {
   const now = Date.now();
@@ -1694,7 +1703,7 @@ async function evictResidentSessions(keep: string): Promise<void> {
     if (key === keep) continue;
     if (residentLeaseCount(key) > 0) continue;
     if (handle.session.isClosed() || now - handle.usedAt > RESIDENT_TTL_MS) {
-      residentSessions.delete(key);
+      forgetResidentSession(key);
       residentLanes.delete(key);
       await handle.session.shutdown();
     }
@@ -1707,7 +1716,7 @@ async function evictResidentSessions(keep: string): Promise<void> {
       // Every resident slot is busy or reserved; caller must backpressure.
       return;
     }
-    residentSessions.delete(oldest[0]);
+    forgetResidentSession(oldest[0]);
     residentLanes.delete(oldest[0]);
     await oldest[1].session.shutdown();
   }
@@ -2254,7 +2263,7 @@ export class NativePartitionSession {
     const id = explicit
       ? sessionIdFromDirectory(directoryArgument)
       : randomBytes(16).toString('hex');
-    const directory = explicit ? directoryArgument : join(partitionJournalRoot(), id);
+    const directory = explicit ? resolve(directoryArgument) : join(partitionJournalRoot(), id);
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const manifest: SessionManifest = {
       schema: SESSION_SCHEMA,
@@ -2315,7 +2324,8 @@ export class NativePartitionSession {
     }
   }
 
-  static async resume(directory: string): Promise<NativePartitionSession> {
+  static async resume(directoryArgument: string): Promise<NativePartitionSession> {
+    const directory = resolve(directoryArgument);
     const claimed = claimManifest(directory);
     const manifest = claimed.manifest;
     let child: ChildProcessWithoutNullStreams | undefined;
@@ -4210,7 +4220,7 @@ async function acquireResidentSession(
     return current.session;
   }
   if (current) {
-    residentSessions.delete(poolKey);
+    forgetResidentSession(poolKey);
     await current.session.shutdown();
   }
   await evictResidentSessions(poolKey);
@@ -4231,6 +4241,8 @@ async function acquireResidentSession(
     session = await NativePartitionSession.open(request, evaluatedAt, signal, directory);
   }
   if (!session.isJournalReplayUsable()) throw new Error('journal-replay-failed');
+  // Importing the adapter (including module reloads) must not retain an empty pool.
+  if (residentSessions.size === 0) process.once('exit', killResidentSessions);
   residentSessions.set(poolKey, { session, usedAt: Date.now() });
   return session;
 }
@@ -5052,7 +5064,7 @@ export async function composeThroughResidentSession(
       const code =
         signal?.aborted && !rawCode.startsWith('native-rejection') ? 'cancelled' : rawCode;
       if (session) {
-        residentSessions.delete(key);
+        forgetResidentSession(key);
         await session.abortBuild().catch(() => undefined);
         // Cancellation must preserve the last durable build, just like other aborts.
         await session.shutdown().catch(() => undefined);

@@ -7,7 +7,7 @@ import {
   readFileSync,
   existsSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -85,14 +85,14 @@ describe('authoritative journal reader safety', () => {
   it('closes descriptors when reopen scanning fails', () => {
     const directory = tempDir();
     writeFileSync(join(directory, 'journal.rjnl'), Buffer.from('not-a-journal'), { mode: 0o600 });
-    const before = openSync('/dev/null', 'r');
+    const before = openSync(devNull, 'r');
     closeSync(before);
     for (let index = 0; index < 50; index += 1) {
       expect(() => ReplayJournal.reopen(directory)).toThrow(/journal-(magic|truncated|version)/);
     }
-    const probe = openSync('/dev/null', 'r');
+    const probe = openSync(devNull, 'r');
+    closeSync(probe);
     // Descriptor numbers should not have climbed by ~50.
     expect(probe - before).toBeLessThan(10);
-    closeSync(probe);
   });
 });

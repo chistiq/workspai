@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 
 import type { Command } from 'commander';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { disposeResidentSessions } from '../graph-package-runtime.js';
 
 import { syncWorkspaceFoundationFiles } from '../create.js';
 import { DOCTOR_WORKSPACE_REPORT_PATH, runDoctor } from '../doctor.js';
@@ -217,6 +218,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
     process.argv = originalArgv;
     logSpy.mockRestore();
     errorSpy.mockRestore();
+    await disposeResidentSessions();
     await Promise.all(
       temporaryDirectories.map((directory) =>
         fs.rm(directory, {

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
+import { resolve } from 'node:path';
 
 import {
   decodeNativeQueryOpen,
@@ -20,7 +21,7 @@ export type {
 import type { NativeGraphSnapshot } from './composition-types.js';
 import { nativeSnapshotPackedPath, retainNativeSnapshot } from './native-snapshot-store.js';
 import { requireVerifiedComposeBinary } from './owned-composition.js';
-import { nativeRustProcessEnvironment } from './native-process-env.js';
+import { nativeRustProcessEnvironment, residentProcessCwd } from './native-process-env.js';
 
 const HOST_QUERY_TIMEOUT_MS = 30_000;
 const KIND_OPEN = 1;
@@ -183,6 +184,7 @@ export class NativeGraphQuerySession {
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(binary.path, ['query'], {
+        cwd: residentProcessCwd(),
         stdio: ['pipe', 'pipe', 'pipe'],
         env: nativeRustProcessEnvironment(),
       });
@@ -200,7 +202,7 @@ export class NativeGraphQuerySession {
     child.stdin.on('error', (error: Error) => frames.abort(error));
     const session = new NativeGraphQuerySession(child, frames, childClosed, releaseLease);
     try {
-      const path = nativeSnapshotPackedPath(snapshot.snapshotId);
+      const path = resolve(nativeSnapshotPackedPath(snapshot.snapshotId));
       const pathBytes = Buffer.from(path);
       const payload = Buffer.allocUnsafe(4 + pathBytes.byteLength);
       payload.writeUInt32LE(pathBytes.byteLength, 0);

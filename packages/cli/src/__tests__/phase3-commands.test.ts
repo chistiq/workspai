@@ -31,10 +31,10 @@ describe('Phase 3 command contract handlers', () => {
   let originalCwd = process.cwd();
 
   const cleanupWorkspaceDir = async (workspaceRoot: string): Promise<void> => {
-    const cwd = process.cwd();
-    if (cwd === workspaceRoot || cwd.startsWith(`${workspaceRoot}${path.sep}`)) {
-      process.chdir(originalCwd);
-    }
+    process.chdir(originalCwd);
+    // Resolve the same module instance that ran the command after vi.resetModules().
+    const { disposeResidentSessions } = await import('../graph-package-runtime.js');
+    await disposeResidentSessions();
     await rm(workspaceRoot, {
       recursive: true,
       force: true,

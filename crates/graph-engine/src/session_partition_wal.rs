@@ -28,12 +28,73 @@ const MAX_WAL_RECORDS: u32 = 1_000_000;
 
 pub struct SessionPartitionWal {
     path: PathBuf,
-    file: File,
+    // A checkpoint releases the old handle before replacing its directory
+    // entry on Windows. A failed handoff must not append to a retired WAL.
+    file: Option<File>,
     chain: [u8; 32],
     sequence: u32,
     bytes: u64,
     build_write_ns: u128,
     build_fsync_ns: u128,
+}
+
+fn open_wal(path: &Path, create: bool) -> Result<File, ()> {
+    let mut options = OpenOptions::new();
+    options.create(create).read(true);
+    // Windows append-only handles cannot truncate a torn record. This WAL has
+    // one writer, and both recovery and checkpoint seek to the validated end.
+    #[cfg(windows)]
+    options.write(true);
+    #[cfg(not(windows))]
+    options.append(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path).map_err(|_| ())
+}
+
+#[cfg(not(windows))]
+fn publish_checkpoint(next: &Path, path: &Path) -> Result<(), ()> {
+    std::fs::rename(next, path).map_err(|_| ())?;
+    let directory = File::open(path.parent().ok_or(())?).map_err(|_| ())?;
+    directory.sync_all().map_err(|_| ())
+}
+
+#[cfg(windows)]
+fn publish_checkpoint(next: &Path, path: &Path) -> Result<(), ()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    // Request a write-through, same-directory replacement. Windows does not
+    // support the Unix sequence of opening and flushing a directory as a file.
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(source: *const u16, destination: *const u16, flags: u32) -> i32;
+    }
+    let parent = path.parent().ok_or(())?.canonicalize().map_err(|_| ())?;
+    let wide_path = |name: &Path| -> Result<Vec<u16>, ()> {
+        Ok(parent
+            .join(name.file_name().ok_or(())?)
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect())
+    };
+    let source = wide_path(next)?;
+    let destination = wide_path(path)?;
+    // SAFETY: Both buffers are NUL-terminated UTF-16 paths and remain alive
+    // for the entire synchronous call. The API does not retain either pointer.
+    let moved = unsafe {
+        MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        return Err(());
+    }
+    Ok(())
 }
 
 impl SessionPartitionWal {
@@ -80,11 +141,7 @@ impl SessionPartitionWal {
         // Drop leftover staging from a crash mid-checkpoint; the live WAL path
         // remains authoritative until rename completes.
         let _ = std::fs::remove_file(path.with_extension("rwal.next"));
-        let mut options = OpenOptions::new();
-        options.create(true).read(true).append(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut file = options.open(&path).map_err(|_| ())?;
+        let mut file = open_wal(&path, true)?;
         #[cfg(unix)]
         file.set_permissions(std::fs::Permissions::from_mode(0o600))
             .map_err(|_| ())?;
@@ -98,7 +155,7 @@ impl SessionPartitionWal {
             file.sync_all().map_err(|_| ())?;
             return Ok(Self {
                 path,
-                file,
+                file: Some(file),
                 chain: [0u8; 32],
                 sequence: 0,
                 bytes: HEADER_BYTES,
@@ -188,7 +245,7 @@ impl SessionPartitionWal {
         file.seek(SeekFrom::End(0)).map_err(|_| ())?;
         Ok(Self {
             path,
-            file,
+            file: Some(file),
             chain,
             sequence,
             bytes: valid_end,
@@ -235,8 +292,9 @@ impl SessionPartitionWal {
         chain_hasher.update(&self.chain);
         chain_hasher.update(&prefix);
         let chain_digest = chain_hasher.finish();
-        self.file.write_all(&prefix).map_err(|_| ())?;
-        self.file.write_all(&chain_digest).map_err(|_| ())?;
+        let file = self.file.as_mut().ok_or(())?;
+        file.write_all(&prefix).map_err(|_| ())?;
+        file.write_all(&chain_digest).map_err(|_| ())?;
         self.chain = chain_digest;
         self.sequence = self.sequence.checked_add(1).ok_or(())?;
         self.bytes = self.bytes.checked_add(record_bytes).ok_or(())?;
@@ -248,7 +306,7 @@ impl SessionPartitionWal {
 
     pub fn sync_build_boundary(&mut self) -> Result<(), ()> {
         let started = Instant::now();
-        self.file.sync_all().map_err(|_| ())?;
+        self.file.as_ref().ok_or(())?.sync_all().map_err(|_| ())?;
         self.build_fsync_ns = self
             .build_fsync_ns
             .saturating_add(started.elapsed().as_nanos());
@@ -275,7 +333,7 @@ impl SessionPartitionWal {
         let _ = std::fs::remove_file(&next);
         {
             let mut options = OpenOptions::new();
-            options.create(true).write(true).truncate(true);
+            options.create_new(true).write(true);
             #[cfg(unix)]
             options.mode(0o600);
             let mut staging = options.open(&next).map_err(|_| ())?;
@@ -290,20 +348,16 @@ impl SessionPartitionWal {
         if std::env::var("WORKSPAI_GRAPH_WAL_FAULT").as_deref() == Ok("checkpoint-before-rename") {
             std::process::exit(97);
         }
-        std::fs::rename(&next, &self.path).map_err(|_| ())?;
-        if let Some(parent) = self.path.parent() {
-            let dir = OpenOptions::new().read(true).open(parent).map_err(|_| ())?;
-            dir.sync_all().map_err(|_| ())?;
-        }
+        drop(self.file.take());
+        publish_checkpoint(&next, &self.path)?;
         if std::env::var("WORKSPAI_GRAPH_WAL_FAULT").as_deref() == Ok("checkpoint-after-rename") {
             std::process::exit(98);
         }
-        let mut options = OpenOptions::new();
-        options.create(true).read(true).append(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        self.file = options.open(&self.path).map_err(|_| ())?;
-        self.file.seek(SeekFrom::End(0)).map_err(|_| ())?;
+        let mut file = open_wal(&self.path, false)?;
+        if file.seek(SeekFrom::End(0)).map_err(|_| ())? != HEADER_BYTES {
+            return Err(());
+        }
+        self.file = Some(file);
         self.chain = [0u8; 32];
         self.sequence = 0;
         self.bytes = HEADER_BYTES;

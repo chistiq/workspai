@@ -135,6 +135,26 @@ describe('Node Git change journal', { timeout: 30_000 }, () => {
     expect(changed.records.map((record) => record.locator)).toEqual(['src.ts']);
   });
 
+  it('binds a directory alias and its physical Git root to the same clean baseline', async () => {
+    const root = await initRepo();
+    const alias = root + '-alias';
+    await fs.symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    try {
+      const journal = createNodeGitChangeJournalPort();
+      const captured = await journal.inspect({ root: alias });
+      expect(captured.baseline?.clean).toBe(true);
+      const current = await journal.inspect({
+        root: await fs.realpath(root),
+        base: captured.baseline,
+        inventoryLocators: ['src.ts'],
+      });
+      expect(current.trust).toBe('trusted');
+      expect(current.records).toEqual([]);
+    } finally {
+      await fs.unlink(alias);
+    }
+  });
+
   it('does not trust skip-reread without inventory locators', async () => {
     const root = await initRepo();
     const journal = createNodeGitChangeJournalPort();

@@ -250,10 +250,17 @@ async function readSnapshot(
   if (!graphPath) return { status: 'miss', reason: 'missing-graph' };
   if (!modelPath) return { status: 'miss', reason: 'missing-model' };
 
-  const [modelCandidate, graphDocument] = await Promise.all([
+  // A denied model read can finish while Rust is still streaming the graph.
+  // Wait for both file handles to close before returning to a caller that
+  // may immediately replace or remove the reports directory.
+  const [modelRead, graphRead] = await Promise.allSettled([
     readJson(modelPath),
     readNodeWorkspaceSnapshot(graphPath, { includeFileDigest: options.includeFileDigest }),
   ]);
+  if (modelRead.status === 'rejected') throw modelRead.reason;
+  if (graphRead.status === 'rejected') throw graphRead.reason;
+  const modelCandidate = modelRead.value;
+  const graphDocument = graphRead.value;
   const graphCandidate = graphDocument?.value;
   if (!isWorkspaceModel(modelCandidate)) return { status: 'miss', reason: 'invalid-model' };
   if (!isAdmissibleWorkspaceKnowledgeGraph(graphCandidate)) {

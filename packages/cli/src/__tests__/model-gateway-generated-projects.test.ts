@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fsExtra from 'fs-extra';
 
 import * as create from '../create.js';
+import { disposeResidentSessions } from '../graph-package-runtime.js';
 import * as index from '../index.js';
 import {
   generateModelGatewayProject,
@@ -19,6 +20,7 @@ const roots: string[] = [];
 const NPM_INSTALL_TIMEOUT_MS = 240_000;
 
 afterEach(async () => {
+  await disposeResidentSessions();
   for (const root of roots.splice(0)) {
     await rm(path.resolve(root), {
       recursive: true,
