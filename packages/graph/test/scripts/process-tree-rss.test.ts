@@ -13,7 +13,8 @@ const { sampleProcessTreeRss } = require(join(scriptsRoot, 'process-tree-rss.mjs
       readFileSync: (path: string, encoding?: string) => string;
       readdirSync: (path: string) => string[];
       existsSync: (path: string) => boolean;
-    }
+    },
+    platform?: string
   ) => {
     coverage: string;
     rootReadable: boolean;
@@ -32,8 +33,8 @@ describe('process-tree-rss completeness', () => {
       readdirSync: () => [],
       readFileSync: () => `State: ${state}\n`,
     });
-    expect(sampleProcessTreeRss(101, makeFs('Z (zombie)')).coverage).toBe('exited');
-    expect(sampleProcessTreeRss(101, makeFs('R (running)')).coverage).toBe('partial');
+    expect(sampleProcessTreeRss(101, makeFs('Z (zombie)'), 'linux').coverage).toBe('exited');
+    expect(sampleProcessTreeRss(101, makeFs('R (running)'), 'linux').coverage).toBe('partial');
   });
 
   it('excludes a vanished root only when ENOENT and absence are both confirmed', () => {
@@ -44,8 +45,10 @@ describe('process-tree-rss completeness', () => {
         throw Object.assign(new Error('gone'), { code: 'ENOENT' });
       },
     };
-    expect(sampleProcessTreeRss(101, fs).coverage).toBe('exited');
-    expect(sampleProcessTreeRss(101, { ...fs, existsSync: () => true }).coverage).toBe('partial');
+    expect(sampleProcessTreeRss(101, fs, 'linux').coverage).toBe('exited');
+    expect(sampleProcessTreeRss(101, { ...fs, existsSync: () => true }, 'linux').coverage).toBe(
+      'partial'
+    );
   });
 
   it('marks discovered-but-unreadable live children as partial (review probe)', () => {
@@ -65,7 +68,7 @@ describe('process-tree-rss completeness', () => {
         throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
       },
     };
-    const sample = sampleProcessTreeRss(101, fs);
+    const sample = sampleProcessTreeRss(101, fs, 'linux');
     expect(sample.coverage).toBe('partial');
     expect(sample.rootReadable).toBe(true);
     expect(sample.discoveredChildren).toBe(1);
@@ -89,7 +92,7 @@ describe('process-tree-rss completeness', () => {
         throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       },
     };
-    const sample = sampleProcessTreeRss(101, fs);
+    const sample = sampleProcessTreeRss(101, fs, 'linux');
     expect(sample.coverage).toBe('complete');
     expect(sample.mb).toBe(100);
     expect(sample.exitedDiscovered).toBe(1);
@@ -107,7 +110,7 @@ describe('process-tree-rss completeness', () => {
         throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
       },
     };
-    const sample = sampleProcessTreeRss(101, fs);
+    const sample = sampleProcessTreeRss(101, fs, 'linux');
     expect(sample.coverage).toBe('partial');
     expect(sample.rootReadable).toBe(true);
     expect(sample.enumerationErrors).toBeGreaterThan(0);
@@ -127,7 +130,7 @@ describe('process-tree-rss completeness', () => {
         throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       },
     };
-    const sample = sampleProcessTreeRss(101, fs);
+    const sample = sampleProcessTreeRss(101, fs, 'linux');
     expect(sample.coverage).toBe('complete');
     expect(sample.mb).toBe(100);
     expect(sample.discoveredChildren).toBe(0);
@@ -143,7 +146,7 @@ describe('process-tree-rss completeness', () => {
         throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       },
     };
-    const sample = sampleProcessTreeRss(101, fs);
+    const sample = sampleProcessTreeRss(101, fs, 'linux');
     expect(sample.coverage).not.toBe('complete');
     expect(sample.rootReadable).toBe(false);
     expect(sample.mb).toBeNull();

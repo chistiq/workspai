@@ -891,8 +891,8 @@ export function reapAbandonedJournals(
   return excess;
 }
 
-function sessionIdFromDirectory(directory: string): string {
-  const name = directory.slice(directory.lastIndexOf('/') + 1);
+export function sessionIdFromDirectory(directory: string): string {
+  const name = directory.split(/[\\/]/u).at(-1) ?? '';
   const id = name.slice(0, 32);
   if (!/^[a-f0-9]{32}$/u.test(id)) throw new Error('session-manifest');
   return id;

@@ -117,10 +117,11 @@ function rootHasExited(fs, pid) {
 /**
  * @param {number} rootPid
  * @param {TreeRssFs} [fs]
+ * @param {string} [platform=process.platform]
  * @returns {TreeRssSample}
  */
-export function sampleProcessTreeRss(rootPid, fs = defaultFs) {
-  if (process.platform !== 'linux' || !Number.isInteger(rootPid) || rootPid <= 0) {
+export function sampleProcessTreeRss(rootPid, fs = defaultFs, platform = process.platform) {
+  if (platform !== 'linux' || !Number.isInteger(rootPid) || rootPid <= 0) {
     return {
       bytes: null,
       mb: null,
