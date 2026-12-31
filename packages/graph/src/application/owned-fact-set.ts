@@ -7,6 +7,7 @@ import type { WisDigestReference } from '@workspai/shared/contracts';
 
 import type { GraphWorkspaceFact } from '../contracts/index.js';
 import { compactFactSupported, encodeCompactFactBatch } from './compact-fact-ir.js';
+import { nativeRustProcessEnvironment } from './native-process-env.js';
 
 const CANONICAL_DIGEST = 'workspai.graph.canonical-json.v1';
 const KIND_CANONICAL = 1;
@@ -106,7 +107,10 @@ function openSession(timeoutMs: number): {
 } {
   const binary = sessionBinary();
   if (!binary) throw new Error('binary-missing');
-  const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(binary, [], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+    env: nativeRustProcessEnvironment(),
+  });
   const stdout: Buffer[] = [];
   let boundaryBytes = 0;
   let settled = false;

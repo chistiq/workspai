@@ -20,6 +20,7 @@ export type {
 import type { NativeGraphSnapshot } from './composition-types.js';
 import { nativeSnapshotPackedPath, retainNativeSnapshot } from './native-snapshot-store.js';
 import { requireVerifiedComposeBinary } from './owned-composition.js';
+import { nativeRustProcessEnvironment } from './native-process-env.js';
 
 const HOST_QUERY_TIMEOUT_MS = 30_000;
 const KIND_OPEN = 1;
@@ -181,7 +182,10 @@ export class NativeGraphQuerySession {
     const releaseLease = retainNativeSnapshot(snapshot.snapshotId);
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(binary.path, ['query'], { stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawn(binary.path, ['query'], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: nativeRustProcessEnvironment(),
+      });
     } catch (error) {
       releaseLease();
       throw error;

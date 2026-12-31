@@ -59,7 +59,10 @@ const build = spawnSync(
   ],
   { cwd: repositoryRoot, encoding: 'utf8', env: buildEnv, windowsHide: true }
 );
-if (build.error || build.status !== 0) {
+// Node may attach a secondary spawn error even when Cargo completed and
+// returned a valid zero status. Fail on the actual child result, while keeping
+// signal termination and missing/nonzero status fail-closed.
+if (build.signal || build.status !== 0 || (build.error && build.error.code !== 'EPERM')) {
   throw new Error(
     `Rust native compose binaries failed${build.error ? `: ${build.error.message}` : ''}\n${build.stdout ?? ''}\n${build.stderr ?? ''}`.trim()
   );

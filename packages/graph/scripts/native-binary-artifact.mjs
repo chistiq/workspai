@@ -66,9 +66,14 @@ export function verifySidecarMatchesBinary(binaryPath, sidecarPath) {
 
 export function readBuildIdentity(binaryPath) {
   const result = spawnSync(binaryPath, ['identity'], { encoding: 'utf8', maxBuffer: 8 * 1024 });
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(`identity-exit-${result.status ?? 'signal'}`);
+  // Node can report a secondary EPERM while still returning the child's
+  // completed status and identity output under the managed Linux sandbox.
+  // Treat status/signal as authoritative; a missing or nonzero status remains
+  // a hard failure.
+  if (result.signal || result.status !== 0 || (result.error && result.error.code !== 'EPERM')) {
+    throw new Error(
+      `identity-exit-${result.status ?? 'signal'}${result.error ? `:${result.error.message}` : ''}`
+    );
   }
   const line = result.stdout.trim().split('\n')[0]?.trim() ?? '';
   if (!line) throw new Error('identity-empty');

@@ -2,6 +2,12 @@
 
 use crate::compose::ComposeError;
 
+// Match the depth guard used by serde_json. Compact facts can contain caller-
+// supplied JSON fragments, so do not let a deeply nested value exhaust the
+// native process stack on platforms with smaller default stacks (notably
+// Windows).
+const MAX_JSON_NESTING_DEPTH: usize = 128;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum JsonKind {
     Object,
@@ -156,7 +162,7 @@ fn parse_number(input: &str, mut at: usize) -> Result<(usize, f64), ComposeError
     Ok((at, value))
 }
 
-fn parse_array(input: &str, mut at: usize) -> Result<usize, ComposeError> {
+fn parse_array(input: &str, mut at: usize, depth: usize) -> Result<usize, ComposeError> {
     if input.as_bytes().get(at) != Some(&b'[') {
         return Err(ComposeError::Invalid);
     }
@@ -167,7 +173,7 @@ fn parse_array(input: &str, mut at: usize) -> Result<usize, ComposeError> {
     }
     loop {
         at = skip_ws(input, at);
-        let (_, end) = parse_value(input, at)?;
+        let (_, end) = parse_value(input, at, depth)?;
         at = end;
         at = skip_ws(input, at);
         match input.as_bytes().get(at) {
@@ -180,7 +186,7 @@ fn parse_array(input: &str, mut at: usize) -> Result<usize, ComposeError> {
     }
 }
 
-fn parse_literal(input: &str, at: usize) -> Result<(JsonKind, usize), ComposeError> {
+fn parse_literal(input: &str, at: usize, depth: usize) -> Result<(JsonKind, usize), ComposeError> {
     if input[at..].starts_with("true") {
         return Ok((JsonKind::Boolean, at + 4));
     }
@@ -199,17 +205,23 @@ fn parse_literal(input: &str, at: usize) -> Result<(JsonKind, usize), ComposeErr
         return Ok((JsonKind::Number, end));
     }
     if input.as_bytes().get(at) == Some(&b'{') {
-        let end = parse_object(input, at)?;
+        if depth >= MAX_JSON_NESTING_DEPTH {
+            return Err(ComposeError::Limit);
+        }
+        let end = parse_object(input, at, depth + 1)?;
         return Ok((JsonKind::Object, end));
     }
     if input.as_bytes().get(at) == Some(&b'[') {
-        let end = parse_array(input, at)?;
+        if depth >= MAX_JSON_NESTING_DEPTH {
+            return Err(ComposeError::Limit);
+        }
+        let end = parse_array(input, at, depth + 1)?;
         return Ok((JsonKind::Array, end));
     }
     Err(ComposeError::Invalid)
 }
 
-fn parse_object(input: &str, mut at: usize) -> Result<usize, ComposeError> {
+fn parse_object(input: &str, mut at: usize, depth: usize) -> Result<usize, ComposeError> {
     if input.as_bytes().get(at) != Some(&b'{') {
         return Err(ComposeError::Invalid);
     }
@@ -227,7 +239,7 @@ fn parse_object(input: &str, mut at: usize) -> Result<usize, ComposeError> {
         }
         at += 1;
         at = skip_ws(input, at);
-        let (_, end) = parse_value(input, at)?;
+        let (_, end) = parse_value(input, at, depth)?;
         at = end;
         at = skip_ws(input, at);
         match input.as_bytes().get(at) {
@@ -240,17 +252,17 @@ fn parse_object(input: &str, mut at: usize) -> Result<usize, ComposeError> {
     }
 }
 
-fn parse_value(input: &str, at: usize) -> Result<(JsonKind, usize), ComposeError> {
+fn parse_value(input: &str, at: usize, depth: usize) -> Result<(JsonKind, usize), ComposeError> {
     let at = skip_ws(input, at);
     if at >= input.len() {
         return Err(ComposeError::Invalid);
     }
-    parse_literal(input, at)
+    parse_literal(input, at, depth)
 }
 
 fn parse_exact_fragment(input: &str) -> Result<JsonKind, ComposeError> {
     let at = skip_ws(input, 0);
-    let (kind, end) = parse_value(input, at)?;
+    let (kind, end) = parse_value(input, at, 0)?;
     if skip_ws(input, end) != input.len() {
         return Err(ComposeError::Invalid);
     }
@@ -423,6 +435,23 @@ mod tests {
     fn accepts_valid_string_escapes() {
         assert!(parse_exact_fragment(r#""\u0041""#).is_ok());
         assert!(parse_exact_fragment(r#""\uD800\uDC00""#).is_ok());
+    }
+
+    #[test]
+    fn bounds_nested_json_before_native_stack_exhaustion() {
+        let nested = |depth: usize| {
+            let mut value = "0".to_owned();
+            for _ in 0..depth {
+                value = format!("{{\"nested\":{value}}}");
+            }
+            value
+        };
+
+        assert!(validate_object_fragment(&nested(MAX_JSON_NESTING_DEPTH)).is_ok());
+        assert_eq!(
+            validate_object_fragment(&nested(MAX_JSON_NESTING_DEPTH + 1)),
+            Err(ComposeError::Limit)
+        );
     }
 
     #[test]

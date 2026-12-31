@@ -23,6 +23,7 @@ import {
 } from '../conformance/index.js';
 import { canonicalizeGraphValue } from '../conformance/canonical-value.js';
 import { compactFactSupported, encodeCompactFactBatch } from './compact-fact-ir.js';
+import { nativeRustProcessEnvironment } from './native-process-env.js';
 import { disposeResidentNativeQuerySnapshot } from './native-query-session-pool.js';
 import type {
   GraphCompositionDecision,
@@ -954,7 +955,10 @@ export async function composeOwnedGraph(
     return fact;
   };
   const materialize = options?.materialize === true;
-  const child = spawn(binary.path, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(binary.path, [], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: nativeRustProcessEnvironment(),
+  });
   child.stdin.on('error', () => undefined);
   const frames = new FrameReader(child.stdout);
   let boundaryBytes = 0;

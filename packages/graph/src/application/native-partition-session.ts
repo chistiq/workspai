@@ -1,5 +1,6 @@
 import { fsyncDirectory } from './native-directory-sync.js';
 import { noteNativeSourceEdges } from './native-source-edge-telemetry.js';
+import { nativeRustProcessEnvironment } from './native-process-env.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -187,7 +188,7 @@ function spawnResidentComposeChild(
   binaryPath: string,
   directory: string
 ): ChildProcessWithoutNullStreams {
-  const env = { ...process.env };
+  const env = nativeRustProcessEnvironment();
   if (process.env.WORKSPAI_GRAPH_RUST_WAL === '1') {
     env.WORKSPAI_GRAPH_SESSION_DIRECTORY = directory;
   } else {

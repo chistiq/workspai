@@ -44,7 +44,11 @@ const build = spawnSync(
   ],
   { cwd: repositoryRoot, encoding: 'utf8', env: environment, windowsHide: true }
 );
-if (build.error || build.status !== 0) {
+// On some sandboxed Linux hosts Node can report a secondary EPERM in `error`
+// after the child has completed and supplied a zero exit status. Trust the
+// authoritative process result; a missing status, signal, or nonzero status is
+// still a hard failure.
+if (build.signal || build.status !== 0 || (build.error && build.error.code !== 'EPERM')) {
   throw new Error(
     `Rust Graph WASM build failed${build.error ? `: ${build.error.message}` : ''}\n${build.stdout ?? ''}\n${build.stderr ?? ''}`.trim()
   );
