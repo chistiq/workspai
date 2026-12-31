@@ -5,6 +5,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { buildCleanGitEnv } from './clean-git-env.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..');
@@ -919,16 +920,17 @@ function runScenario(options) {
     if (!args.json) console.log(`SKIP ${scenario.id}`);
     return scenario;
   }
+  const timeoutMs = options.timeoutMs ?? 60_000;
   const result = spawnSync(process.execPath, [cliPath, ...options.args], {
     cwd: options.cwd,
     encoding: 'utf8',
     env: childEnv(),
-    timeout: options.timeoutMs || 60_000,
+    timeout: timeoutMs,
     maxBuffer: options.maxBuffer || 64 * 1024 * 1024,
   });
   const durationMs = Date.now() - started;
   const output = `${result.stdout || ''}\n${result.stderr || ''}`;
-  const evaluation = evaluateScenario(options, result, output);
+  const evaluation = evaluateScenario(options, result, output, timeoutMs);
   const scenario = {
     id: options.id,
     scope: options.scope,
@@ -963,7 +965,18 @@ function runScenario(options) {
   return scenario;
 }
 
-function evaluateScenario(options, result, output) {
+function evaluateScenario(options, result, output, timeoutMs) {
+  // A CLI signal handler may turn SIGTERM into a numeric exit (143). Check
+  // the parent process error before classifying any partial CLI output.
+  if (result.error?.code === 'ETIMEDOUT') {
+    return { status: 'failed', reason: `Command timed out after ${timeoutMs} ms.` };
+  }
+  if (result.error || result.signal) {
+    return {
+      status: 'failed',
+      reason: result.error?.message ?? `Command terminated by ${result.signal}.`,
+    };
+  }
   const code = typeof result.status === 'number' ? result.status : 1;
   const passCode = code === 0;
   let jsonPayload = null;
@@ -1419,13 +1432,17 @@ function createObservedGenericProject(source) {
 }
 
 function childEnv() {
-  const env = { ...process.env };
+  // A linked-worktree pre-push hook exports an absolute GIT_DIR. Every
+  // fixture must discover its own repository, including a non-Git root.
+  const env = buildCleanGitEnv();
   delete env.VITEST;
   delete env.VITEST_WORKER_ID;
   const isolatedHome = path.join(runRoot, 'home');
   fs.mkdirSync(isolatedHome, { recursive: true });
   env.HOME = isolatedHome;
   env.USERPROFILE = isolatedHome;
+  env.WORKSPAI_STATE_DIR = path.join(isolatedHome, '.workspai');
+  env.XDG_CONFIG_HOME = path.join(isolatedHome, '.config');
   // Keep bridge/cache writes inside the acceptance run directory so sandboxed
   // and CI environments never write to the user's home cache.
   env.XDG_CACHE_HOME = path.join(runRoot, '.cache');

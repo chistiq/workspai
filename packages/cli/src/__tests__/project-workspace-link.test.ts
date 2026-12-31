@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { execa } from 'execa';
-import { afterEach, describe, expect, it, type TestContext } from 'vitest';
+import { afterEach, describe, expect, it, vi, type TestContext } from 'vitest';
 
 import { buildCleanGitEnv } from '../utils/git-worktree.js';
 
@@ -21,6 +21,7 @@ import {
   buildProjectContextAgent,
   selectBoundedProjectLensEntities,
   syncProjectIntelligenceLens,
+  syncWorkspaceProjectLenses,
 } from '../project-intelligence-lens.js';
 import type {
   WorkspaceKnowledgeEntity,
@@ -40,7 +41,7 @@ import {
 import { hashWorkspaceModel } from '../workspace-model-hash.js';
 import { inferWorkspaceDependencyGraph } from '../workspace-dependency-graph.js';
 import { computeWorkspaceKnowledgeGraphInputFingerprint } from '../workspace-knowledge-graph.js';
-import { readWorkspaceKnowledgeGraphSnapshot } from '../workspace-knowledge-graph-snapshot.js';
+import * as graphSnapshots from '../workspace-knowledge-graph-snapshot.js';
 import type { WorkspaceModel } from '../workspace-model.js';
 import { normalizeRegistryPath } from '../utils/registry-path.js';
 import { resolveRepositoryLocalSymlinkFile } from '../utils/repository-local-symlink.js';
@@ -139,12 +140,39 @@ async function fixture(input: { workspaceName?: string; projectName?: string } =
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   await Promise.all(
     cleanup.splice(0).map((item) => fsp.rm(item, { recursive: true, force: true }))
   );
 });
 
 describe('project workspace binding', () => {
+  it('checks the live workspace graph once per lens batch and never in off mode', async () => {
+    const { root, workspacePath, contract } = await fixture();
+    const api = path.join(root, 'external', 'api');
+    await fsp.mkdir(api);
+    contract.projects.push({
+      ...contract.projects[0],
+      slug: 'api',
+      relativePath: 'external/api',
+      externalPath: api,
+    });
+    await fsp.writeFile(
+      path.join(workspacePath, '.workspai', 'workspace.contract.json'),
+      JSON.stringify(contract)
+    );
+    const reads = vi.spyOn(graphSnapshots, 'readWorkspaceKnowledgeGraphSnapshot');
+    for (const count of [1, 2]) {
+      const result = await syncWorkspaceProjectLenses({ workspacePath });
+      expect(result.skipped).toEqual([]);
+      expect(result.projects).toHaveLength(2);
+      expect(reads).toHaveBeenCalledTimes(count);
+    }
+    await syncWorkspaceProjectLenses({ workspacePath, mode: 'off' });
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     '# Copilot rules\n\n\nKeep blank lines.\n\n',
     '\r\n# Copilot rules\r\n\r\nKeep trailing space.  \r\n',
@@ -1063,7 +1091,8 @@ describe('project workspace binding', () => {
       )}\n`
     );
 
-    const admittedSnapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath);
+    const admittedSnapshot =
+      await graphSnapshots.readWorkspaceKnowledgeGraphSnapshot(workspacePath);
     expect(
       admittedSnapshot,
       admittedSnapshot.status === 'miss' ? admittedSnapshot.reason : undefined
@@ -1514,6 +1543,8 @@ describe('project workspace binding', () => {
     );
     await fsp.rm(path.join(projectPath, 'AGENTS.md'));
 
+    vi.stubEnv('GIT_DIR', path.join(workspacePath, '.git'));
+    vi.stubEnv('GIT_WORK_TREE', workspacePath);
     const result = await syncProjectIntelligenceLens({
       workspacePath,
       projectPath,

@@ -51,6 +51,7 @@ describe('workspace knowledge graph snapshot', () => {
   ];
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     await Promise.all(roots.splice(0).map((root) => fsExtra.remove(root)));
   });
@@ -393,6 +394,32 @@ describe('workspace knowledge graph snapshot', () => {
       });
     }
   );
+
+  it('isolates filesystem and nested Git scopes from a foreign pre-push worktree', async () => {
+    const host = await fixture({ git: true });
+    const { root, graph } = await fixture({ nestedGitProject: true });
+    const projects = [{ id: 'app', path: 'app' }];
+    vi.stubEnv('GIT_DIR', path.join(host.root, '.git'));
+    vi.stubEnv('GIT_WORK_TREE', host.root);
+    vi.stubEnv('GIT_INDEX_FILE', path.join(host.root, '.git', 'index'));
+    vi.stubEnv('GIT_PREFIX', 'packages/cli/');
+
+    const fingerprint = () =>
+      computeWorkspaceKnowledgeGraphInputFingerprint({
+        workspacePath: root,
+        projects,
+        projectFileLimit: 100,
+        workspaceFileLimit: 100,
+      });
+    expect(await fingerprint()).toEqual(graph.source.inputs);
+    await fsExtra.writeFile(path.join(host.root, 'src/main.rs'), 'fn unrelated() {}');
+    expect(await readWorkspaceKnowledgeGraphSnapshot(root)).toMatchObject({ status: 'hit' });
+    await fsExtra.writeFile(path.join(root, 'app/src/main.rs'), 'fn changed() {}');
+    expect(await readWorkspaceKnowledgeGraphSnapshot(root)).toMatchObject({
+      status: 'miss',
+      reason: 'live-input-mismatch',
+    });
+  });
 
   it('uses Git tree and worktree state and detects repeated edits to an already-modified file', async () => {
     const { root, graph } = await fixture({ git: true });

@@ -1,4 +1,5 @@
 import { spawnSync } from 'child_process';
+import { buildCleanGitEnv } from './utils/git-worktree.js';
 
 export type GitWorkingTreeObservation = {
   available: boolean;
@@ -11,15 +12,6 @@ export type GitWorkingTreeObservation = {
   deletedFiles: string[];
 };
 
-function withoutGitRepositoryEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  delete env.GIT_DIR;
-  delete env.GIT_WORK_TREE;
-  delete env.GIT_INDEX_FILE;
-  delete env.GIT_PREFIX;
-  return env;
-}
-
 function runGit(
   workspacePath: string,
   args: string[],
@@ -27,7 +19,7 @@ function runGit(
 ): { ok: boolean; stdout: string } {
   const result = spawnSync('git', args, {
     cwd: workspacePath,
-    env: withoutGitRepositoryEnv(),
+    env: buildCleanGitEnv(),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
   });

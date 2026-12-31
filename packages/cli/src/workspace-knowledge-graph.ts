@@ -1,5 +1,6 @@
 import path from 'path';
 import { isFilesystemReadDenied } from './utils/filesystem-read-errors.js';
+import { buildCleanGitEnv } from './utils/git-worktree.js';
 import { createHash } from 'crypto';
 import { createReadStream } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -556,6 +557,7 @@ const execFileAsync = promisify(execFile);
 async function gitOutput(cwd: string, args: string[]): Promise<Buffer> {
   const result = await execFileAsync('git', args, {
     cwd,
+    env: buildCleanGitEnv(),
     encoding: 'buffer',
     maxBuffer: 256 * 1024 * 1024,
     windowsHide: true,
@@ -776,7 +778,7 @@ async function gitFingerprintScope(input: {
     // the graph invalidate itself. Apply the inventory exclusions to every
     // Git probe instead of hashing the complete repository diff.
     const pathspecs = gitInventoryPathspecs(input.root, input.excludedRoots);
-    const [tree, diff, untracked, ignored, flags, gitLinks] = await Promise.all([
+    const [tree, diff, untracked, ignored, flags] = await Promise.all([
       gitOutput(input.root, ['ls-files', '--full-name', '-s', '--', ...pathspecs]),
       gitOutput(input.root, [
         'diff',
@@ -807,7 +809,6 @@ async function gitFingerprintScope(input: {
         ...pathspecs,
       ]),
       gitOutput(input.root, ['ls-files', '-v', '--', ...pathspecs]),
-      gitOutput(input.root, ['ls-files', '--full-name', '-s', '--', ...pathspecs]),
     ]);
     // Lowercase status marks assume-unchanged/skip-worktree files whose content
     // Git may intentionally hide from diff. Fall back to content hashing.
@@ -822,7 +823,7 @@ async function gitFingerprintScope(input: {
       const scopeRelative = toPosix(path.relative(input.root, file));
       return `${scopePrefix}${scopeRelative}`;
     });
-    const initializedGitLinkIsScanned = gitLinks
+    const initializedGitLinkIsScanned = tree
       .toString('utf8')
       .split(/\r?\n/u)
       .filter((line) => line.startsWith('160000 '))
