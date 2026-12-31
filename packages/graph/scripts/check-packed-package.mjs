@@ -13,6 +13,10 @@ const consumerRoot = path.join(temporaryRoot, 'consumer');
 const npmCache = path.join(temporaryRoot, 'npm-cache');
 const emptyRuntimePath = path.join(temporaryRoot, 'end-user-runtime-path');
 const toolRequire = createRequire(path.join(packageRoot, 'package.json'));
+const graphManifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
+const prewarmedDependencies = Object.entries(graphManifest.dependencies ?? {})
+  .filter(([name]) => name !== '@workspai/shared' && name !== 'yaml')
+  .map(([name, version]) => `${name}@${version}`);
 const typescriptCli = toolRequire.resolve('typescript/bin/tsc');
 const yamlRoot = path.dirname(toolRequire.resolve('yaml/package.json'));
 const {
@@ -180,6 +184,7 @@ try {
       '--no-fund',
       '--package-lock=false',
       sharedTarball,
+      ...prewarmedDependencies,
     ],
     consumerRoot
   );

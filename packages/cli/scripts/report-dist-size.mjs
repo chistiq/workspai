@@ -2,7 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { packagedComposeGraphBasename } from '../../graph/scripts/cargo-target-root.mjs';
+import {
+  hostBinaryBasename,
+  packagedComposeGraphBasename,
+} from '../../graph/scripts/cargo-target-root.mjs';
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url));
 const kib = 1024;
@@ -20,8 +23,8 @@ export function measureDistribution(directory, env = process.env) {
   const required = new Set(['index.js', 'native/graph-engine.wasm']);
   const binaries = new Set([
     'native/' + platformBinary,
-    'native/graph-compose-graph',
-    'native/graph-compose-session',
+    'native/' + hostBinaryBasename('graph-compose-graph'),
+    'native/' + hostBinaryBasename('graph-compose-session'),
   ]);
   let cliBytes = 0;
   let hostBytes = 0;

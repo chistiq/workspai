@@ -128,62 +128,61 @@ it('rejects Rust query paths whose source indexes do not bind to their IDs', () 
   ).toThrow('query-native-path-invalid');
 });
 
+const validPage = {
+  paths: [
+    {
+      pathId: 'path:a>b:edge:a-b',
+      nodes: ['a', 'b'],
+      edges: ['edge:a-b'],
+      nodeIndexes: [0, 1],
+      edgeIndexes: [0],
+      semantics: 'behavioral',
+      proofSummary: {
+        supported: 1,
+        corroborated: 0,
+        verified: 0,
+        disputed: 0,
+        insufficient: 0,
+        unresolved: 0,
+      },
+    },
+  ],
+  eligibleEdgeCount: 1,
+  totalPaths: 1,
+  pageTruncated: false,
+  hostOrderingRequired: false,
+  evidenceReferences: [{ edgeIndex: 0, evidenceIndex: 0 }],
+  evidenceTruncated: false,
+  resultNodeIndexes: [0, 1],
+  relevantDisputeIndexes: [0],
+  relevantUnresolvedIndexes: [0],
+  contractUnlinkedNodeIndexes: [],
+  bindingEligibleNodeIndexes: [],
+  bindingCompleteNodeIndexes: [],
+  bindingIncompleteNodeIndexes: [],
+  visitedNodes: 2,
+  visitedEdges: 1,
+  truncationReasons: [],
+  querySummary: {
+    confidence: 1,
+    freshness: 'current',
+    proofStates: {
+      supported: 1,
+      corroborated: 0,
+      verified: 0,
+      disputed: 0,
+      insufficient: 0,
+      unresolved: 0,
+    },
+  },
+};
+
 it('accepts valid original graph indexes for direct result materialization', () => {
   let request: Uint8Array | undefined;
   const result = traverseQueryNative(
-    nativeWithResponse(
-      {
-        paths: [
-          {
-            pathId: 'path:a>b:edge:a-b',
-            nodes: ['a', 'b'],
-            edges: ['edge:a-b'],
-            nodeIndexes: [0, 1],
-            edgeIndexes: [0],
-            semantics: 'behavioral',
-            proofSummary: {
-              supported: 1,
-              corroborated: 0,
-              verified: 0,
-              disputed: 0,
-              insufficient: 0,
-              unresolved: 0,
-            },
-          },
-        ],
-        eligibleEdgeCount: 1,
-        totalPaths: 1,
-        pageTruncated: false,
-        hostOrderingRequired: false,
-        evidenceReferences: [{ edgeIndex: 0, evidenceIndex: 0 }],
-        evidenceTruncated: false,
-        resultNodeIndexes: [0, 1],
-        relevantDisputeIndexes: [0],
-        relevantUnresolvedIndexes: [0],
-        contractUnlinkedNodeIndexes: [],
-        bindingEligibleNodeIndexes: [],
-        bindingCompleteNodeIndexes: [],
-        bindingIncompleteNodeIndexes: [],
-        visitedNodes: 2,
-        visitedEdges: 1,
-        truncationReasons: [],
-        querySummary: {
-          confidence: 1,
-          freshness: 'current',
-          proofStates: {
-            supported: 1,
-            corroborated: 0,
-            verified: 0,
-            disputed: 0,
-            insufficient: 0,
-            unresolved: 0,
-          },
-        },
-      },
-      (encoded) => {
-        request = encoded;
-      }
-    ),
+    nativeWithResponse(validPage, (encoded) => {
+      request = encoded;
+    }),
     graph,
     query
   );
@@ -312,4 +311,88 @@ it('rejects evidence selectors from empty pages and unrelated graph edges', () =
   expect(() => decodeNativeQueryResult(page, expanded, query)).toThrow(
     'query-native-evidence-invalid'
   );
+});
+
+it('rejects unbounded control lists and proof inputs before calling the engine', () => {
+  let dispatched = 0;
+  const port = nativeWithResponse(validPage, () => {
+    dispatched++;
+  });
+  const reject = (patch: Record<string, unknown>) =>
+    expect(() =>
+      traverseQueryNative(port, { ...graph, ...patch } as GraphCanonicalGraph, query)
+    ).toThrow(/query-native-/);
+  reject({ nodes: [] });
+  reject({ nodes: [{ ...graph.nodes[0], scope: () => undefined }] });
+  reject({ disputes: new Array(100001) });
+  const edge = graph.edges[0]!;
+  const large = Array(700).fill('\u4e2d'.repeat(4096));
+  for (const ids of [null, new Array(1000001), [''], large]) {
+    reject({ disputes: [{ factIds: ids }] });
+    reject({ unresolved: [{ candidates: ids }] });
+    const evidence = ids === null ? null : ids.map((id) => ({ id }));
+    reject({ edges: [{ ...edge, proof: { ...edge.proof, evidence } }] });
+  }
+  reject({ edges: [{ ...edge, facts: [''] }] });
+  expect(dispatched).toBe(0);
+  expect(() => traverseQueryNative({} as GraphNativePort, graph, query)).toThrow(
+    'query-native-unavailable'
+  );
+});
+it('counts UTF-8 code units correctly for astral characters and lone surrogates', () => {
+  const altered = {
+    ...graph,
+    nodes: graph.nodes.map((n) => ({ ...n, scope: undefined })),
+    edges: [{ ...graph.edges[0]!, facts: ['a\u00e9\u4e2d\ud83d\ude00\ud800.'] }],
+  };
+  expect(
+    traverseQueryNative(
+      nativeWithResponse(validPage),
+      altered as unknown as GraphCanonicalGraph,
+      query
+    ).paths
+  ).toHaveLength(1);
+});
+it('rejects invalid risk, proof, truncation and evidence declarations on an otherwise valid page', () => {
+  const path = validPage.paths[0]!;
+  const evidence = validPage.evidenceReferences[0]!;
+  for (const patch of [
+    { querySummary: { ...validPage.querySummary, confidence: 2 } },
+    { paths: [null] },
+    { paths: [{ ...path, pathId: 0 }] },
+    { paths: [{ ...path, edgeIndexes: [9] }] },
+    { paths: [{ ...path, operationalRisk: {} }] },
+    { truncationReasons: ['nodes', 'edges', 'depth', 'other'] },
+    { evidenceReferences: [null] },
+    { evidenceReferences: [evidence, evidence] },
+    { evidenceReferences: 'unknown' },
+    { evidenceReferences: null },
+    { evidenceTruncated: 1 },
+    { evidenceTruncated: true },
+  ]) {
+    expect(() => decodeNativeQueryResult({ ...validPage, ...patch }, graph, query)).toThrow(
+      /query-native-/
+    );
+  }
+  expect(() => decodeNativeQueryResult(null, graph, query)).toThrow(
+    'query-native-response-invalid'
+  );
+  for (const risk of [
+    null,
+    {
+      score: 100,
+      classification: 'unassessed',
+      drivers: [],
+      limitations: [],
+      consequenceSemantics: 'mixed',
+    },
+  ]) {
+    expect(() =>
+      decodeNativeQueryResult(
+        { ...validPage, paths: [{ ...path, operationalRisk: risk }] },
+        graph,
+        { ...query, kind: 'operational-risk' }
+      )
+    ).toThrow('query-native-risk-invalid');
+  }
 });

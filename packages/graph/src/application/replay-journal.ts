@@ -1,3 +1,4 @@
+import { fsyncDirectory } from './native-directory-sync.js';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -501,12 +502,7 @@ export function recoverAuthoritativeJournalTornSuffix(directory: string): Journa
     closeSync(nextFd);
   }
   renameSync(next, path);
-  const dirFd = openSync(directory, 'r');
-  try {
-    fsyncSync(dirFd);
-  } finally {
-    closeSync(dirFd);
-  }
+  fsyncDirectory(directory);
   return scanned;
 }
 

@@ -2100,8 +2100,13 @@ mod tests {
         buf.extend_from_slice(value.as_bytes());
     }
 
+    // Stateless commands also invalidate the shared retry output. Hold the same
+    // lock for the entire request / copy / release sequence in every wire test.
     #[test]
     fn workspace_projection_is_available_as_bounded_stateless_command() {
+        let _guard = crate::source_pipeline_session::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let request_json = r#"{"workspaceId":"ws","providerId":"provider.workspace","providerVersion":"1","scope":{"kind":"workspace","workspaceId":"ws"},"projects":[{"projectIdentity":"project:a","projectScope":{"kind":"project","projectIds":["project:a"]},"generationId":"generation:a","artifactRef":"graphs/a.wgf","membership":"member","digest":{"algorithm":"sha256","value":"0123456789abcdef0123456789abcdef"}}]}"#;
         let mut request = SOURCE_PIPELINE_REQUEST_MAGIC.to_vec();
         for value in [
@@ -2395,6 +2400,9 @@ mod tests {
 
     #[test]
     fn openapi_parse_project_wire_roundtrip() {
+        let _guard = crate::source_pipeline_session::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let source = b"openapi: 3.0.3\ninfo:\n  title: Catalog\npaths:\n  /items:\n    get:\n      operationId: listItems\ncomponents:\n  schemas:\n    Item:\n      type: object\n";
         let mut parse = SOURCE_PIPELINE_REQUEST_MAGIC.to_vec();
         for word in [

@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { ensureComposeBinary } from '../helpers/ensure-compose-binary.js';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -194,31 +193,7 @@ describe.skipIf(!verifiedComposeBinaryReady())('native non-stream resident path'
   let previousJournal: string | undefined;
   let previousSnapshot: string | undefined;
 
-  beforeAll(() => {
-    const binary = fileURLToPath(
-      new URL('../../../../target/release/graph-compose-graph', import.meta.url)
-    );
-    if (existsSync(binary)) return;
-    const env = { ...process.env };
-    delete env.CARGO_TARGET_DIR;
-    execFileSync(
-      'cargo',
-      [
-        'build',
-        '--offline',
-        '--release',
-        '-p',
-        'workspai-graph-engine',
-        '--bin',
-        'graph-compose-graph',
-      ],
-      {
-        cwd: fileURLToPath(new URL('../../../../', import.meta.url)),
-        env,
-        stdio: 'inherit',
-      }
-    );
-  }, 180_000);
+  beforeAll(ensureComposeBinary, 180_000);
 
   beforeEach(() => {
     previousJournal = process.env.WORKSPAI_GRAPH_JOURNAL_ROOT;

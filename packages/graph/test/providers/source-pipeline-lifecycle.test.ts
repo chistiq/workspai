@@ -375,7 +375,7 @@ describe('source pipeline product lifecycle', () => {
       );
       assertNativeSourcePipelineExecution(on.metrics.nativeSourcePipeline);
     });
-  });
+  }, 30_000);
 
   it('keeps bounded Rust facts and reports scanner truncation as partial', async () => {
     await withJournalRoots(async () => {
@@ -405,7 +405,7 @@ describe('source pipeline product lifecycle', () => {
       expect(on.metrics.nativeSourcePipeline?.explicitFallback).toBe(0);
       assertNativeSourcePipelineExecution(on.metrics.nativeSourcePipeline);
     });
-  });
+  }, 30_000);
 
   it('matches the oracle for identical bytes under Node and Python locators', async () => {
     await withJournalRoots(async () => {

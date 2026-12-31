@@ -1,3 +1,4 @@
+import { fsyncDirectory } from './native-directory-sync.js';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -96,15 +97,6 @@ function copyVerified(source: string, destination: string): number {
     }
   }
   return total;
-}
-
-function fsyncDirectory(directory: string): void {
-  const fd = openSync(directory, 'r');
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
 }
 
 function lockPath(directory: string): string {

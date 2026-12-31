@@ -1,4 +1,5 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import '../helpers/compose-fixture-process.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -100,12 +101,8 @@ describe('owned fact-set digest', () => {
       ].join('\n'),
       { mode: 0o700 }
     );
-    chmodSync(binary, 0o700);
-    const wrapper = join(directory, 'reject-child');
-    writeFileSync(wrapper, `#!/bin/sh\nexec node ${JSON.stringify(binary)}\n`, { mode: 0o700 });
-    chmodSync(wrapper, 0o700);
     const previous = process.env.WORKSPAI_GRAPH_COMPOSE_BIN;
-    process.env.WORKSPAI_GRAPH_COMPOSE_BIN = wrapper;
+    process.env.WORKSPAI_GRAPH_COMPOSE_BIN = binary;
     try {
       const owned = await digestOwnedFactSet([fact()], semanticFactCanonical);
       expect(owned.status).toBe('fallback');

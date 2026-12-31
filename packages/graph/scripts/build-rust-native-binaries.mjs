@@ -88,12 +88,12 @@ if (!packagedName) {
 }
 
 const packagedDestination = path.join(distNative, packagedName);
-const genericDestination = path.join(distNative, 'graph-compose-graph');
-const sessionDestination = path.join(distNative, 'graph-compose-session');
+const genericDestination = path.join(distNative, path.basename(composeSource));
+const sessionDestination = path.join(distNative, path.basename(sessionSource));
 
 const packagedDigest = installHostBinary(composeSource, packagedDestination, packagedName);
-installHostBinary(composeSource, genericDestination, 'graph-compose-graph');
-installHostBinary(sessionSource, sessionDestination, 'graph-compose-session');
+installHostBinary(composeSource, genericDestination, path.basename(genericDestination));
+installHostBinary(sessionSource, sessionDestination, path.basename(sessionDestination));
 writeBinaryEvidence(packagedDestination, composeEvidence);
 
 const reread = sha256File(packagedDestination);

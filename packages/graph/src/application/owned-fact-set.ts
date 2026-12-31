@@ -44,14 +44,12 @@ const PROBE_KEYS = Object.freeze([
 function sessionBinary(): string | undefined {
   const override = process.env.WORKSPAI_GRAPH_COMPOSE_BIN;
   if (override && existsSync(override)) return override;
+  const name = process.platform === 'win32' ? 'graph-compose-session.exe' : 'graph-compose-session';
   const candidates = [
-    fileURLToPath(new URL('../../dist/native/graph-compose-session', import.meta.url)),
-    fileURLToPath(new URL('../../../../target/release/graph-compose-session', import.meta.url)),
+    fileURLToPath(new URL('../../dist/native/' + name, import.meta.url)),
+    fileURLToPath(new URL('../../../../target/release/' + name, import.meta.url)),
     fileURLToPath(
-      new URL(
-        '../../../../crates/graph-engine/target/release/graph-compose-session',
-        import.meta.url
-      )
+      new URL('../../../../crates/graph-engine/target/release/' + name, import.meta.url)
     ),
   ];
   return candidates.find((candidate) => existsSync(candidate));

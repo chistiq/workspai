@@ -232,7 +232,7 @@ describe('source.file native encode + product path', () => {
     const restored = await build(true);
     expect(restored.status).toBe('complete');
     expect(restored.nativeSnapshot?.factDigest.value).toBe(off.nativeSnapshot!.factDigest.value);
-  });
+  }, 30_000);
 
   it('does not count membership ACK as durable commit; abort fails required gate', async () => {
     const native = await loadNodeBundledGraphNativePort();

@@ -46,10 +46,13 @@ export function packagingCargoTargetRoot(repositoryRoot) {
   return path.join(repositoryRoot, 'target');
 }
 
+export function hostBinaryBasename(binName, platform = process.platform) {
+  return platform === 'win32' ? binName + '.exe' : binName;
+}
+
 /** Host release binary path for one crate bin target. */
 export function releaseBinaryPath(targetRoot, binName) {
-  const base = path.join(targetRoot, 'release', binName);
-  return process.platform === 'win32' ? `${base}.exe` : base;
+  return path.join(targetRoot, 'release', hostBinaryBasename(binName));
 }
 
 /** Basename of the packaged compose-graph binary for this host. */

@@ -512,10 +512,9 @@ export function resolveComposeBinary():
   const nativeDir = resolvePackagedNativeArtifactDir();
   const packagedName = composeBinaryFileName(process.platform, process.arch);
   const packaged = nativeDir && packagedName ? join(nativeDir, packagedName) : undefined;
-  const generic = nativeDir ? join(nativeDir, 'graph-compose-graph') : undefined;
-  const development = fileURLToPath(
-    new URL('../../../../target/release/graph-compose-graph', import.meta.url)
-  );
+  const name = process.platform === 'win32' ? 'graph-compose-graph.exe' : 'graph-compose-graph';
+  const generic = nativeDir ? join(nativeDir, name) : undefined;
+  const development = fileURLToPath(new URL('../../../../target/release/' + name, import.meta.url));
   if (packaged && existsSync(packaged)) return { path: packaged, packaging: 'packaged' };
   if (generic && existsSync(generic)) return { path: generic, packaging: 'packaged' };
   if (existsSync(development)) return { path: development, packaging: 'development' };

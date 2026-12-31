@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
+  hostBinaryBasename,
   packagedComposeGraphPath,
   resolveCargoTargetDirectory,
   resolveRepositoryPath,
@@ -35,6 +36,15 @@ const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const repositoryRoot = path.resolve(packageRoot, '../..');
 
 describe('native packaging contract', () => {
+  it.each(['graph-compose-graph', 'graph-compose-session'])(
+    'preserves the host executable suffix for %s',
+    (name) => {
+      expect(hostBinaryBasename(name, 'win32')).toBe(name + '.exe');
+      expect(hostBinaryBasename(name, 'linux')).toBe(name);
+      expect(hostBinaryBasename(name, 'darwin')).toBe(name);
+    }
+  );
+
   it.skipIf(process.platform !== 'linux')(
     'atomically replaces a live executable without truncating its inode',
     async () => {

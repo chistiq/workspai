@@ -4,6 +4,7 @@ export function resolveCargoTargetDirectory(
   options?: { env?: NodeJS.ProcessEnv; useMetadata?: boolean }
 ): string;
 export function packagingCargoTargetRoot(repositoryRoot: string): string;
+export function hostBinaryBasename(binName: string, platform?: string): string;
 export function releaseBinaryPath(targetRoot: string, binName: string): string;
 export function packagedComposeGraphBasename(platform?: string, arch?: string): string | undefined;
 export function packagedComposeGraphPath(

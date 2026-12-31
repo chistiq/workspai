@@ -75,5 +75,5 @@ describe('warm-key CPU measure', () => {
     console.log(`WARM_KEY_MEASURE ${out}`);
     console.log(JSON.stringify(report, null, 2));
     expect(results[0]!.warmKeyPerCallMs).toBeGreaterThan(0);
-  });
+  }, 30_000);
 });

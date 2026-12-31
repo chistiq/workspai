@@ -358,3 +358,67 @@ describe.skipIf(
     expect(receiptJson.includes('composeDiagnostic')).toBe(false);
   }, 900_000);
 });
+
+it('distinguishes missing, malformed and cross-snapshot diagnostics', () => {
+  const expected = { binaryDigest: 'binary', snapshotDigest: 'snapshot', buildSequence: 4 };
+  const envelope = {
+    ...expected,
+    schema: RUST_COMPOSE_DIAGNOSTIC_STDERR_SCHEMA,
+    rust: sampleRustBuckets(),
+    timedRegionMs: 1,
+  };
+  const line = (value: unknown) => NATIVE_COMPOSE_DIAG_STDERR_PREFIX + JSON.stringify(value);
+  for (const patch of [
+    { binaryDigest: '' },
+    { snapshotDigest: null },
+    { buildSequence: '4' },
+    { rust: null },
+    { rust: { rustBuildWallMs: -1 } },
+    { timedRegionMs: null },
+  ]) {
+    expect(parseRustComposeDiagnosticLine(line({ ...envelope, ...patch }))).toBeUndefined();
+  }
+  expect(parseRustComposeDiagnosticLine(line(null))).toBeUndefined();
+  expect(
+    validateRustComposeDiagnosticStderr(line({ ...envelope, buildSequence: 3 }), expected)
+  ).toEqual({ ok: false, problem: 'missing' });
+  expect(
+    validateRustComposeDiagnosticStderr(line({ ...envelope, snapshotDigest: 'another' }), expected)
+  ).toEqual({ ok: false, problem: 'mismatch' });
+});
+it('keeps unobserved spans distinct from measured zero-percent coverage', () => {
+  const build = new NativeComposeDiagnosticBuild();
+  build.resetForBuild();
+  build.addPullMs(NaN);
+  build.addOrchestrationMs('streamCompletionMs', -1);
+  build.recordProviderPull('', 1);
+  build.noteProviderYieldCompleted('');
+  build.recordProviderConsumerResumeGap('missing', 0);
+  build.recordProviderConsumerResumeGap('missing', 1);
+  build.noteProviderYieldBatch({
+    providerId: 'missing',
+    partitionCount: 1,
+    factCount: 1,
+    inputOccurrences: 1,
+    reportedInputBytes: 1,
+  });
+  expect(build.providerPullGapBeforeNext('missing')).toBeUndefined();
+  build.recordProviderPull('provider', 2);
+  const record = build.finishRecord({
+    binaryDigest: 'binary',
+    buildSequence: 1,
+    snapshotDigest: 'digest',
+    rustTimedRegionMs: 0,
+    rust: sampleRustBuckets(),
+  });
+  expect(attachProductCompositionScope(record, NaN)).toBe(record);
+  expect(
+    attachProductCompositionScope(record, 5).compositionScope?.rustShareOfCommitWait
+  ).toBeNull();
+  expect(buildComposeDiagnosticAccountingSample(record)).toMatchObject({
+    nodeRemainderPct: null,
+    nodeKnownCoveragePct: null,
+    rustRemainderPct: null,
+    rustKnownCoveragePct: null,
+  });
+});

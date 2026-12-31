@@ -1,3 +1,4 @@
+import { fsyncDirectory } from './native-directory-sync.js';
 import { noteNativeSourceEdges } from './native-source-edge-telemetry.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -919,15 +920,6 @@ function writeManifestExclusive(directory: string, manifest: SessionManifest): b
     closeSync(fd);
   }
   return true;
-}
-
-function fsyncDirectory(directory: string): void {
-  const fd = openSync(directory, 'r');
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
 }
 
 function recoverInterruptedClaim(directory: string): void {

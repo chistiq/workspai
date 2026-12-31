@@ -26,9 +26,10 @@ describe('metrics test-result collection', () => {
     const measure = () => measureDistribution(root, env);
     await fs.outputFile(path.join(root, 'index.js'), 'x');
     await fs.outputFile(path.join(native, 'graph-engine.wasm'), Buffer.alloc(1023));
+    const suffix = process.platform === 'win32' ? '.exe' : '';
     for (const name of [
-      'graph-compose-graph',
-      'graph-compose-session',
+      'graph-compose-graph' + suffix,
+      'graph-compose-session' + suffix,
       packagedComposeGraphBasename(),
     ]) {
       await fs.outputFile(path.join(native, name), 'x');
@@ -39,11 +40,11 @@ describe('metrics test-result collection', () => {
       totalBytes: 1027,
       passed: true,
     });
-    const sidecar = path.join(native, 'graph-compose-graph.sha256');
+    const sidecar = path.join(native, 'graph-compose-graph' + suffix + '.sha256');
     await fs.outputFile(sidecar, 'x');
     expect(measure()).toMatchObject({ cliBytes: 1025, hostBytes: 3, passed: false });
     await fs.remove(sidecar);
-    const session = path.join(native, 'graph-compose-session');
+    const session = path.join(native, 'graph-compose-session' + suffix);
     await fs.truncate(session, measure().hostLimit);
     expect(measure().passed).toBe(false);
     await fs.truncate(session, 0);

@@ -1,7 +1,7 @@
+import '../helpers/compose-fixture-process.js';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -17,7 +17,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
-import { fileURLToPath } from 'node:url';
+import { ensureComposeBinary } from '../helpers/ensure-compose-binary.js';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -296,42 +296,22 @@ describe('owned composition framing', () => {
   });
 
   it('kills a child without waiting for a long timeout', async () => {
-    const child = spawn('sleep', ['30'], { stdio: 'ignore' });
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+      stdio: 'ignore',
+    });
+    await once(child, 'spawn');
     const started = Date.now();
-    child.kill('SIGKILL');
-    await once(child, 'close');
+    const closed = once(child, 'close');
+    expect(child.kill('SIGKILL')).toBe(true);
+    await closed;
     expect(Date.now() - started).toBeLessThan(2_000);
-    expect(child.exitCode === null || child.signalCode === 'SIGKILL').toBe(true);
+    expect(child.killed).toBe(true);
   });
 });
 
 describe('owned composition parity', () => {
   isolateNativeRoots();
-  beforeAll(() => {
-    const binary = fileURLToPath(
-      new URL('../../../../target/release/graph-compose-graph', import.meta.url)
-    );
-    if (existsSync(binary)) return;
-    const env = { ...process.env };
-    delete env.CARGO_TARGET_DIR;
-    execFileSync(
-      'cargo',
-      [
-        'build',
-        '--offline',
-        '--release',
-        '-p',
-        'workspai-graph-engine',
-        '--bin',
-        'graph-compose-graph',
-      ],
-      {
-        cwd: fileURLToPath(new URL('../../../../', import.meta.url)),
-        env,
-        stdio: 'inherit',
-      }
-    );
-  }, 180_000);
+  beforeAll(ensureComposeBinary, 180_000);
   it('retains structured provider admission evidence on a fail-closed native result', async () => {
     const request: GraphCompositionRequest = {
       ontology,
@@ -583,7 +563,7 @@ describe('owned composition parity', () => {
   it('falls back to the original facts when native acknowledgement never arrives', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'workspai-compose-fail-'));
     const binary = join(directory, 'fail-before-ack.mjs');
-    writeFileSync(binary, '#!/usr/bin/env node\nprocess.exit(1)\n');
+    writeFileSync(binary, 'process.exit(1)\n');
     chmodSync(binary, 0o755);
     const request: GraphCompositionRequest = {
       ontology,
@@ -683,31 +663,7 @@ describe('owned composition parity', () => {
 
 describe('owned composition protocol faults', () => {
   isolateNativeRoots();
-  beforeAll(() => {
-    const binary = fileURLToPath(
-      new URL('../../../../target/release/graph-compose-graph', import.meta.url)
-    );
-    if (existsSync(binary)) return;
-    const env = { ...process.env };
-    delete env.CARGO_TARGET_DIR;
-    execFileSync(
-      'cargo',
-      [
-        'build',
-        '--offline',
-        '--release',
-        '-p',
-        'workspai-graph-engine',
-        '--bin',
-        'graph-compose-graph',
-      ],
-      {
-        cwd: fileURLToPath(new URL('../../../../', import.meta.url)),
-        env,
-        stdio: 'inherit',
-      }
-    );
-  }, 180_000);
+  beforeAll(ensureComposeBinary, 180_000);
 
   it('pages the native snapshot without treating it as an empty graph', async () => {
     const request: GraphCompositionRequest = {
@@ -783,8 +739,7 @@ describe('owned composition protocol faults', () => {
       const binary = join(directory, 'fault-child.mjs');
       writeFileSync(
         binary,
-        `#!/usr/bin/env node
-import { readSync, writeSync } from 'node:fs';
+        `import { readSync, writeSync } from 'node:fs';
 const mode = process.env.WORKSPAI_GRAPH_CHILD_FAULT;
 function readExact(n) {
   const out = Buffer.alloc(n);
@@ -906,31 +861,7 @@ describe('owned composition binary digest', () => {
 
 describe('native partition session', () => {
   isolateNativeRoots();
-  beforeAll(() => {
-    const binary = fileURLToPath(
-      new URL('../../../../target/release/graph-compose-graph', import.meta.url)
-    );
-    if (existsSync(binary)) return;
-    const env = { ...process.env };
-    delete env.CARGO_TARGET_DIR;
-    execFileSync(
-      'cargo',
-      [
-        'build',
-        '--offline',
-        '--release',
-        '-p',
-        'workspai-graph-engine',
-        '--bin',
-        'graph-compose-graph',
-      ],
-      {
-        cwd: fileURLToPath(new URL('../../../../', import.meta.url)),
-        env,
-        stdio: 'inherit',
-      }
-    );
-  }, 180_000);
+  beforeAll(ensureComposeBinary, 180_000);
 
   it('matches a full compose and does not recompute an identical partition', async () => {
     const request: GraphCompositionRequest = {
@@ -1728,7 +1659,7 @@ describe('native partition session', () => {
     expect(residentSessionKey(request)).not.toBe(residentSessionKey(symmetric));
     const root = mkdtempSync(join(tmpdir(), 'graph-repo-'));
     const alias = join(tmpdir(), `graph-link-${process.pid}-${Date.now()}`);
-    symlinkSync(root, alias);
+    symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
     try {
       expect(canonicalRepositoryIdentity({ kind: 'project' }, alias)).toBe(
         canonicalRepositoryIdentity({ kind: 'project' }, root)

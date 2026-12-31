@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { hostBinaryBasename } from './cargo-target-root.mjs';
 import {
   measurementIdentity,
   verifyPackagedComposeGraphForMeasurement,
@@ -79,7 +80,11 @@ export function recordSourceDeclarationsPrepareProfileArtifact(openBotRoot, arti
         WORKSPAI_GRAPH_SOURCE_PREPARE_PROFILE_ARTIFACT: profilePath,
         WORKSPAI_GRAPH_RUST_STRUCTURAL_SOURCE: '1',
         WORKSPAI_GRAPH_OPENBOT_REQUIRE_COMPLETE: '1',
-        WORKSPAI_GRAPH_COMPOSE_BIN: path.join(packageRoot, 'dist/native/graph-compose-graph'),
+        WORKSPAI_GRAPH_COMPOSE_BIN: path.join(
+          packageRoot,
+          'dist/native',
+          hostBinaryBasename('graph-compose-graph')
+        ),
       },
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,

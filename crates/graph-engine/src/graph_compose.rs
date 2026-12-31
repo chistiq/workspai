@@ -8,7 +8,8 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -3154,6 +3155,7 @@ struct SnapshotSections {
 struct RememberedSegment {
     digest: [u8; 32],
     len: u64,
+    #[cfg(unix)]
     inode: u64,
     mtime: std::time::SystemTime,
 }
@@ -3163,6 +3165,7 @@ impl RememberedSegment {
         Self {
             digest: [0; 32],
             len: 0,
+            #[cfg(unix)]
             inode: 0,
             mtime: std::time::SystemTime::UNIX_EPOCH,
         }
@@ -3550,16 +3553,44 @@ fn snapshot_fault(point: &str) -> Result<(), ComposeFailure> {
     Ok(())
 }
 
+fn open_snapshot_temporary(path: &Path) -> Result<File, ComposeFailure> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path).map_err(|_| ComposeFailure::Io)
+}
+
+// Windows has no stable std inode API on the pinned toolchain. Verify the
+// content address with bounded memory instead of trusting size and time alone.
+#[cfg(any(not(unix), test))]
+fn verify_segment_digest(path: &Path, expected: &[u8; 32]) -> Result<(), ComposeFailure> {
+    let mut file = File::open(path).map_err(|_| ComposeFailure::Io)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 16 * 1024];
+    loop {
+        let n = file.read(&mut buffer).map_err(|_| ComposeFailure::Io)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    if &hasher.finish() != expected {
+        return Err(ComposeFailure::Io);
+    }
+    Ok(())
+}
+
 fn remembered_metadata(
     path: &Path,
     digest: [u8; 32],
     len: u64,
 ) -> Result<RememberedSegment, ComposeFailure> {
-    use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(path).map_err(|_| ComposeFailure::Io)?;
     Ok(RememberedSegment {
         digest,
         len,
+        #[cfg(unix)]
         inode: meta.ino(),
         mtime: meta.modified().map_err(|_| ComposeFailure::Io)?,
     })
@@ -3584,16 +3615,11 @@ fn install_segment(
     if !reused {
         snapshot_fault("segment-write")?;
         let temporary = directory.join(format!(".{name}.partial"));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temporary)
-            .map_err(|_| ComposeFailure::Io)?;
+        let mut file = open_snapshot_temporary(&temporary)?;
         file.write_all(bytes).map_err(|_| ComposeFailure::Io)?;
         snapshot_fault("segment-sync")?;
         file.sync_all().map_err(|_| ComposeFailure::Io)?;
+        drop(file);
         snapshot_fault("segment-rename")?;
         fs::rename(&temporary, &destination).map_err(|_| ComposeFailure::Io)?;
     }
@@ -3609,14 +3635,19 @@ fn install_reused_segment(
     remembered: &RememberedSegment,
     manifest: &mut Vec<u8>,
 ) -> Result<RememberedSegment, ComposeFailure> {
-    use std::os::unix::fs::MetadataExt;
     snapshot_fault("segment-open")?;
     let destination = directory.join(hex32(&remembered.digest));
     let meta = fs::metadata(&destination).map_err(|_| ComposeFailure::Io)?;
     let mtime = meta.modified().map_err(|_| ComposeFailure::Io)?;
-    if meta.len() != remembered.len || meta.ino() != remembered.inode || mtime != remembered.mtime {
+    if meta.len() != remembered.len || mtime != remembered.mtime {
         return Err(ComposeFailure::Io);
     }
+    #[cfg(unix)]
+    if meta.ino() != remembered.inode {
+        return Err(ComposeFailure::Io);
+    }
+    #[cfg(not(unix))]
+    verify_segment_digest(&destination, &remembered.digest)?;
     manifest.push(kind);
     manifest.extend_from_slice(&remembered.len.to_le_bytes());
     manifest.extend_from_slice(&remembered.digest);
@@ -3685,15 +3716,10 @@ fn install_planned_snapshot(
             .and_then(|name| name.to_str())
             .unwrap_or("graph")
     ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temporary)
-        .map_err(|_| ComposeFailure::Io)?;
+    let mut file = open_snapshot_temporary(&temporary)?;
     file.write_all(&manifest).map_err(|_| ComposeFailure::Io)?;
     file.sync_all().map_err(|_| ComposeFailure::Io)?;
+    drop(file);
     snapshot_fault("manifest-rename")?;
     fs::rename(&temporary, path).map_err(|_| ComposeFailure::Io)?;
     if let Ok(directory_file) = File::open(parent) {
@@ -3887,9 +3913,26 @@ mod tests {
     }
 
     #[test]
+    fn portable_segment_verification_detects_same_length_replacement() {
+        let root = std::env::temp_dir().join(format!("workspai-verify-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("segment");
+        let mut bytes = vec![42u8; 32769];
+        let digest = crate::sha256::sha256(&bytes);
+        fs::write(&path, &bytes).unwrap();
+        verify_segment_digest(&path, &digest).unwrap();
+        bytes[32768] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            verify_segment_digest(&path, &digest),
+            Err(ComposeFailure::Io)
+        ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn unchanged_segment_keeps_inode_mtime_and_bytes() {
         let _guard = SNAPSHOT_TEST.lock().unwrap();
-        use std::os::unix::fs::MetadataExt;
         let root = std::env::temp_dir().join(format!(
             "workspai-segment-{}-{}",
             std::process::id(),
@@ -3906,6 +3949,7 @@ mod tests {
         let second = sample_sections(b"strings-b");
         install_segmented_snapshot(packed.to_str().unwrap(), &second).unwrap();
         let after = fs::metadata(&nodes).unwrap();
+        #[cfg(unix)]
         assert_eq!(before.ino(), after.ino());
         assert_eq!(before.modified().unwrap(), after.modified().unwrap());
         assert_eq!(fs::read(&nodes).unwrap(), b"nodes");

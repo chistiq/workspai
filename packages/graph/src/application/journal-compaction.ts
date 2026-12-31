@@ -1,3 +1,4 @@
+import { fsyncDirectory } from './native-directory-sync.js';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -502,15 +503,6 @@ function appendRecord(
   const chainDigest = createHash('sha256').update(chain).update(prefix).digest();
   writeAll(fd, Buffer.concat([prefix, chainDigest]));
   return chainDigest;
-}
-
-function fsyncDirectory(directory: string): void {
-  const fd = openSync(directory, 'r');
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
 }
 
 /** Atomically replace the journal with a self-contained current-state image. */
