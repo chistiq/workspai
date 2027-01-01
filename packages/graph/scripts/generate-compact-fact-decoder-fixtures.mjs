@@ -1,15 +1,16 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { vitestEntry } from './vitest-entry.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(packageRoot, '../..');
 const write = process.argv.includes('--write');
 
 const result = spawnSync(
-  'npx',
+  process.execPath,
   [
-    'vitest',
+    vitestEntry,
     'run',
     'test/application/compact-fact-decoder-fixtures.test.ts',
     ...(write ? ['-t', 'write decoder fixtures'] : []),
@@ -48,9 +49,9 @@ if (write) {
 }
 
 const check = spawnSync(
-  'npx',
+  process.execPath,
   [
-    'vitest',
+    vitestEntry,
     'run',
     'test/application/compact-fact-decoder-fixtures.test.ts',
     'test/application/compact-fact-decoder-negative.test.ts',

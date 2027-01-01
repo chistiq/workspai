@@ -46,7 +46,7 @@ describe('forensic resume quarantine', () => {
     expect(() => quarantineFailedResumeSession(missing, new Error('original-resume'))).toThrow(
       'original-resume'
     );
-  });
+  }, 30_000);
 });
 
 describe.skipIf(!verifiedComposeBinaryReady())('forensic resume via resident acquire', () => {

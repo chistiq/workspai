@@ -143,15 +143,18 @@ describe.skipIf(!verifiedComposeBinaryReady())('transactional replay checkpoints
     async (_label, resolveIndex) => {
       const request = requestForFacts(17);
       const evaluatedAt = '2026-09-22T00:00:00.000Z';
-      const session = await NativePartitionSession.open(request, evaluatedAt);
+      let session = await NativePartitionSession.open(request, evaluatedAt);
       try {
         const digest = await completeStreamBuild(session, request, evaluatedAt);
         const sessionId = journalSessionId(session.directory);
-        let keep = 0;
         await completeStreamBuild(session, request, evaluatedAt);
-        keep = (resolveIndex as (dir: string, sid: string) => number)(session.directory, sessionId);
+        const keep = (resolveIndex as (dir: string, sid: string) => number)(
+          session.directory,
+          sessionId
+        );
+        await session.shutdown();
         truncateJournalAfterRecordCount(session.directory, sessionId, keep);
-        await session.restartFromDurableJournal();
+        session = await NativePartitionSession.resume(session.directory);
         await session.beginBuild();
         const warm = await session.commit(request, evaluatedAt);
         expect(warm.factDigest).toBe(digest);
@@ -316,12 +319,12 @@ describe.skipIf(!verifiedComposeBinaryReady())('transactional replay checkpoints
         JSON.stringify({ request, evaluatedAt })
       );
       const sessionId = journalSessionId(session.directory);
-      truncateJournalAfterRecordCount(
-        session.directory,
-        sessionId,
-        frameIndexWhere(session.directory, sessionId, (k) => k === BUILD_FINALIZE, 0)
-      );
       const directory = await session.abandon();
+      truncateJournalAfterRecordCount(
+        directory,
+        sessionId,
+        frameIndexWhere(directory, sessionId, (k) => k === BUILD_FINALIZE, 0)
+      );
       const manifestPath = join(directory, 'session.json');
       const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
         pid: number;
@@ -331,7 +334,7 @@ describe.skipIf(!verifiedComposeBinaryReady())('transactional replay checkpoints
       manifest.startTicks = '1';
       writeFileSync(manifestPath, JSON.stringify(manifest));
       const worker = fileURLToPath(new URL('./helpers/resume-session-commit.ts', import.meta.url));
-      const output = execFileSync('npx', ['tsx', worker, directory], {
+      const output = execFileSync(process.execPath, ['--import', 'tsx', worker, directory], {
         cwd: fileURLToPath(new URL('../..', import.meta.url)),
         env: {
           ...process.env,
@@ -343,7 +346,7 @@ describe.skipIf(!verifiedComposeBinaryReady())('transactional replay checkpoints
       const parsed = JSON.parse(output.trim()) as { factDigest: string };
       expect(parsed.factDigest).toBe(digest);
     } finally {
-      rmSync(session.directory, { recursive: true, force: true });
+      await session.close();
     }
   }, 120_000);
 

@@ -532,6 +532,9 @@ export function compactReplayJournal(journal: ReplayJournalType, directory: stri
     });
     if (validated.length !== selected.length) throw new Error('journal-compact-validate');
     fsyncDirectory(directory);
+    // An open writer can block replacement on Windows. Keep the live path
+    // intact and release its handle only after verifying the synced image.
+    journal.close();
     renameSync(nextPath, path);
     fsyncDirectory(directory);
   } catch (error) {
@@ -539,14 +542,7 @@ export function compactReplayJournal(journal: ReplayJournalType, directory: stri
     rmSync(nextPath, { force: true });
     throw error;
   }
-  // Replacement is durable on disk. Close the old descriptor, then open the
-  // replacement. If reopen fails, the caller must recover the handle before reuse.
-  try {
-    journal.close();
-  } catch {
-    // already closed
-  }
-  return ReplayJournal.reopen(directory);
+  return ReplayJournal.reopen(directory, journal.sessionId);
 }
 
 /** Test and recovery helper: keep the first records and atomically replace the journal. */

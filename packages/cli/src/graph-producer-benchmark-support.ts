@@ -66,6 +66,10 @@ const MODULE_IMPORTER_LOCATOR = '.__workspai_graph_bench_mod_user.ts';
 const FRAMEWORK_ROUTE_LOCATOR = '.__workspai_graph_bench_route.ts';
 const CONFIGURATION_LOCATOR = '.__workspai_graph_bench_tsconfig.json';
 
+// Keep benchmark input bytes independent of the host checkout policy. Apply
+// only to these Git invocations, leaving the source repository config intact.
+const BENCHMARK_GIT_CONFIG = ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf'];
+
 function git(
   cwd: string,
   args: readonly string[],
@@ -77,6 +81,10 @@ function git(
     timeout: timeoutMs,
   });
   return { stdout: result.stdout ?? '', status: result.status ?? 1 };
+}
+
+function isolatedGit(cwd: string, args: readonly string[], timeoutMs?: number) {
+  return git(cwd, [...BENCHMARK_GIT_CONFIG, ...args], timeoutMs);
 }
 
 export function inspectReferenceRepository(repoRoot: string): {
@@ -145,10 +153,10 @@ export async function createPinnedCommitWorktree(repoRoot: string): Promise<{
   const inspection = inspectReferenceRepository(repoRoot);
   const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'wspai-gbench-'));
   const root = path.join(parent, 'tree');
-  const added = spawnSync(
-    'git',
-    ['-C', repoRoot, 'worktree', 'add', '--detach', root, inspection.commit],
-    { encoding: 'utf8', timeout: 120_000 }
+  const added = isolatedGit(
+    repoRoot,
+    ['worktree', 'add', '--detach', root, inspection.commit],
+    120_000
   );
   if (added.status !== 0) {
     await fs.rm(parent, { recursive: true, force: true });
@@ -161,10 +169,7 @@ export async function createPinnedCommitWorktree(repoRoot: string): Promise<{
     dirtyCount: inspection.dirtyCount,
     kind: 'pinned-commit-worktree',
     cleanup: async () => {
-      spawnSync('git', ['-C', repoRoot, 'worktree', 'remove', '--force', root], {
-        encoding: 'utf8',
-        timeout: 120_000,
-      });
+      git(repoRoot, ['worktree', 'remove', '--force', root], 120_000);
       await fs.rm(parent, { recursive: true, force: true });
     },
   };
@@ -182,21 +187,17 @@ export async function createCopiedEvaluationTree(sourceRoot: string): Promise<{
   const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'wspai-gbench-'));
   const root = path.join(parent, 'tree');
   await fs.cp(sourceRoot, root, { recursive: true });
-  const initialized = spawnSync(
-    'git',
-    ['-c', 'user.email=bench@example.test', '-c', 'user.name=Benchmark', 'init'],
-    { cwd: root, encoding: 'utf8', timeout: 15_000 }
-  );
+  const initialized = isolatedGit(root, ['init'], 15_000);
   if (initialized.status !== 0) {
     await fs.rm(parent, { recursive: true, force: true });
     throw new Error('Isolated evaluation tree could not be initialized as Git.');
   }
-  if (git(root, ['add', '-A']).status !== 0) {
+  if (isolatedGit(root, ['add', '-A']).status !== 0) {
     await fs.rm(parent, { recursive: true, force: true });
     throw new Error('Isolated evaluation tree could not be staged.');
   }
-  const committed = spawnSync(
-    'git',
+  const committed = isolatedGit(
+    root,
     [
       '-c',
       'user.email=bench@example.test',
@@ -206,7 +207,7 @@ export async function createCopiedEvaluationTree(sourceRoot: string): Promise<{
       '-m',
       'isolated-evaluation',
     ],
-    { cwd: root, encoding: 'utf8', timeout: 15_000 }
+    15_000
   );
   if (committed.status !== 0) {
     await fs.rm(parent, { recursive: true, force: true });
@@ -228,7 +229,7 @@ export async function createCopiedEvaluationTree(sourceRoot: string): Promise<{
 }
 
 export async function resetPinnedWorktree(worktreeRoot: string): Promise<void> {
-  const reset = git(worktreeRoot, ['reset', '--hard', 'HEAD']);
+  const reset = isolatedGit(worktreeRoot, ['reset', '--hard', 'HEAD']);
   if (reset.status !== 0) throw new Error('Pinned worktree could not be reset.');
   const clean = git(worktreeRoot, ['clean', '-fd']);
   if (clean.status !== 0) throw new Error('Pinned worktree could not be cleaned.');

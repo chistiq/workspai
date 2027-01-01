@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { isolatedGitEnvironment } from '../../src/adapters/node/git-change-journal.js';
 import {
   buildNodeIncrementalRepoGraph,
   buildNodeRepoGraph,
@@ -20,17 +21,11 @@ afterEach(async () => {
 
 function gitEnv(): NodeJS.ProcessEnv {
   return {
-    PATH: process.env.PATH,
+    ...isolatedGitEnvironment(),
     GIT_AUTHOR_NAME: 'Graph Test',
     GIT_AUTHOR_EMAIL: 'graph-test@example.invalid',
     GIT_COMMITTER_NAME: 'Graph Test',
     GIT_COMMITTER_EMAIL: 'graph-test@example.invalid',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: os.devNull,
-    GIT_CONFIG_SYSTEM: os.devNull,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_OPTIONAL_LOCKS: '1',
-    LC_ALL: 'C',
   };
 }
 

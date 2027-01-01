@@ -2,7 +2,6 @@ import { fsyncDirectory } from './native-directory-sync.js';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
-  existsSync,
   fstatSync,
   fsyncSync,
   mkdirSync,
@@ -149,12 +148,15 @@ export class ReplayJournal {
     return journal;
   }
 
-  static reopen(directory: string): ReplayJournal {
-    recoverAuthoritativeJournalTornSuffix(directory);
+  static reopen(directory: string, expectedSessionId?: string): ReplayJournal {
+    recoverAuthoritativeJournalTornSuffix(directory, expectedSessionId);
     const path = join(directory, 'journal.rjnl');
     const fd = openSync(path, 'r+');
     try {
       const scanned = scanJournal(fd);
+      if (expectedSessionId !== undefined && scanned.sessionId !== expectedSessionId) {
+        throw new Error('journal-session');
+      }
       if (scanned.tornSuffixBytes > 0) throw new Error('journal-torn-unrecoverable');
       if (scanned.finished) throw new Error('journal-finished');
       const journal = new ReplayJournal(
@@ -476,7 +478,10 @@ export function readReplayJournal(
  * prefix. Incomplete trailing bytes are copied to `journal.rjnl.torn` before
  * an atomic truncate/replace. Interior digest/chain failures are not recovered.
  */
-export function recoverAuthoritativeJournalTornSuffix(directory: string): JournalScanResult {
+export function recoverAuthoritativeJournalTornSuffix(
+  directory: string,
+  expectedSessionId?: string
+): JournalScanResult {
   const path = join(directory, 'journal.rjnl');
   const fd = openSync(path, 'r');
   let scanned: JournalScanResult;
@@ -484,6 +489,10 @@ export function recoverAuthoritativeJournalTornSuffix(directory: string): Journa
     scanned = scanJournal(fd);
   } finally {
     closeSync(fd);
+  }
+  // A stale owner must never repair another session's bytes.
+  if (expectedSessionId !== undefined && scanned.sessionId !== expectedSessionId) {
+    throw new Error('journal-session');
   }
   if (scanned.tornSuffixBytes <= 0) return scanned;
   if (scanned.validEnd < HEADER_BYTES) {
@@ -669,10 +678,6 @@ function u32(value: number): Buffer {
   const buffer = Buffer.allocUnsafe(4);
   buffer.writeUInt32LE(value, 0);
   return buffer;
-}
-
-export function journalFileExists(directory: string): boolean {
-  return existsSync(join(directory, 'journal.rjnl'));
 }
 
 export function readJournalBytes(path: string): Buffer {

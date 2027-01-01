@@ -171,7 +171,7 @@ describe.skipIf(!verifiedComposeBinaryReady())('native journal replay restart', 
       manifest.startTicks = '1';
       writeFileSync(manifestPath, JSON.stringify(manifest));
       const worker = fileURLToPath(new URL('./helpers/resume-session-commit.ts', import.meta.url));
-      const output = execFileSync('npx', ['tsx', worker, directory], {
+      const output = execFileSync(process.execPath, ['--import', 'tsx', worker, directory], {
         cwd: fileURLToPath(new URL('../..', import.meta.url)),
         env: {
           ...process.env,

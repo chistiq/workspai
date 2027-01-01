@@ -131,9 +131,7 @@ async function runOnceInProcess(label: string, rustStructural: boolean): Promise
     const wallMs = Math.round(performance.now() - started);
     peakRssMb = Math.max(peakRssMb, rssMb());
     const diag = cold.metrics.compositionTimings?.ownedComposeDiagnostic;
-    const phases = (diag?.providerPullPhaseMs ?? undefined) as
-      | Record<string, number>
-      | undefined;
+    const phases = (diag?.providerPullPhaseMs ?? undefined) as Record<string, number> | undefined;
     const esmPull = diag?.providerPullByProvider?.find(
       (row: { providerId: string }) =>
         row.providerId === 'workspai.graph.provider.ecmascript-imports'
@@ -171,8 +169,8 @@ async function runOnceInProcess(label: string, rustStructural: boolean): Promise
 function spawnFreshRun(label: string, rustStructural: boolean): RunRow {
   const script = fileURLToPath(import.meta.url);
   const result = spawnSync(
-    'npx',
-    ['tsx', script, '--worker-run', label, rustStructural ? '1' : '0'],
+    process.execPath,
+    ['--import', 'tsx', script, '--worker-run', label, rustStructural ? '1' : '0'],
     {
       cwd: packageRoot,
       encoding: 'utf8',
@@ -222,11 +220,11 @@ for (const step of order) {
 }
 
 const complete = runs.every((run) => run.status === 'complete');
-const nonemptyDigests = runs.map((run) => run.factDigest).filter((value): value is string => Boolean(value));
+const nonemptyDigests = runs
+  .map((run) => run.factDigest)
+  .filter((value): value is string => Boolean(value));
 const digestMatch =
-  complete &&
-  nonemptyDigests.length === runs.length &&
-  new Set(nonemptyDigests).size === 1;
+  complete && nonemptyDigests.length === runs.length && new Set(nonemptyDigests).size === 1;
 
 const report = {
   schema: 'workspai.graph.openbot-esm-specifier-ab.v2',

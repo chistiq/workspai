@@ -9,7 +9,10 @@ import {
   parseGitStatusPorcelainV2Z,
   scopeChangeJournalToGraphRoot,
 } from '../../src/application/index.js';
-import { createNodeGitChangeJournalPort } from '../../src/adapters/node/git-change-journal.js';
+import {
+  createNodeGitChangeJournalPort,
+  isolatedGitEnvironment,
+} from '../../src/adapters/node/git-change-journal.js';
 import { GRAPH_GIT_WORKTREE_BASELINE_SCHEMA } from '../../src/ports/index.js';
 import type { GraphGitWorktreeBaseline } from '../../src/ports/index.js';
 
@@ -23,17 +26,11 @@ afterEach(async () => {
 
 function gitEnv(): NodeJS.ProcessEnv {
   return {
-    PATH: process.env.PATH,
+    ...isolatedGitEnvironment(),
     GIT_AUTHOR_NAME: 'Graph Test',
     GIT_AUTHOR_EMAIL: 'graph-test@example.invalid',
     GIT_COMMITTER_NAME: 'Graph Test',
     GIT_COMMITTER_EMAIL: 'graph-test@example.invalid',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: os.devNull,
-    GIT_CONFIG_SYSTEM: os.devNull,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_OPTIONAL_LOCKS: '1',
-    LC_ALL: 'C',
   };
 }
 

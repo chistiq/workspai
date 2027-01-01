@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   GRAPH_PRODUCER_BENCHMARK_SCHEMA,
@@ -24,7 +24,15 @@ import {
 
 const temporary: string[] = [];
 
+beforeEach(() => {
+  // Exercise checkout and reset with the Windows Git default on every host.
+  vi.stubEnv('GIT_CONFIG_COUNT', '1');
+  vi.stubEnv('GIT_CONFIG_KEY_0', 'core.autocrlf');
+  vi.stubEnv('GIT_CONFIG_VALUE_0', 'true');
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const directory of temporary.splice(0)) {
     await fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
@@ -126,27 +134,25 @@ describe('graph producer benchmark support', () => {
     );
   });
 
-  it('copies a non-git fixture instead of mutating the original tree', async () => {
-    const source = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-graph-bench-src-'));
-    temporary.push(source);
-    await fs.writeFile(path.join(source, 'index.ts'), 'export const original = 1;\n');
-    const copy = await createCopiedEvaluationTree(source);
-    temporary.push(copy.root);
-    try {
-      expect(copy.kind).toBe('copied-fixture');
-      await applyIncrementalMutation(copy.root, 'one-file-edit');
-      expect(await fs.readFile(path.join(copy.root, 'index.ts'), 'utf8')).toBe(
-        'export const original = 1;\n\n'
-      );
-      expect(await fs.readFile(path.join(source, 'index.ts'), 'utf8')).toBe(
-        'export const original = 1;\n'
-      );
-      await copy.reset();
-      expect(await fs.readFile(path.join(copy.root, 'index.ts'), 'utf8')).toBe(
-        'export const original = 1;\n'
-      );
-    } finally {
-      await copy.cleanup();
+  it.each(['\n', '\r\n'])(
+    'preserves the copied fixture line ending %j after reset',
+    async (eol) => {
+      const source = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-graph-bench-src-'));
+      temporary.push(source);
+      const original = 'export const original = 1;' + eol;
+      await fs.writeFile(path.join(source, 'index.ts'), original);
+      const copy = await createCopiedEvaluationTree(source);
+      temporary.push(copy.root);
+      try {
+        expect(copy.kind).toBe('copied-fixture');
+        await applyIncrementalMutation(copy.root, 'one-file-edit');
+        expect(await fs.readFile(path.join(copy.root, 'index.ts'), 'utf8')).toBe(original + '\n');
+        expect(await fs.readFile(path.join(source, 'index.ts'), 'utf8')).toBe(original);
+        await copy.reset();
+        expect(await fs.readFile(path.join(copy.root, 'index.ts'), 'utf8')).toBe(original);
+      } finally {
+        await copy.cleanup();
+      }
     }
-  });
+  );
 });

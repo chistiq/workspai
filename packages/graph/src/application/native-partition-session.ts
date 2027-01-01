@@ -117,8 +117,6 @@ import {
   replayJournalRecords,
   readReplayJournal,
   ReplayJournal,
-  recoverAuthoritativeJournalTornSuffix,
-  journalFileExists,
   type ReplayFrame,
 } from './replay-journal.js';
 import { compactReplayJournal } from './journal-compaction.js';
@@ -1945,7 +1943,7 @@ export class NativePartitionSession {
       this.journalMaintenanceFailed = true;
       this.journalMaintenanceFailureReason =
         error instanceof Error ? error.message : 'journal-maintenance-failed';
-      // compactReplayJournal may have closed the old fd after a durable rename.
+      // Replacement can fail on either side of rename. Recover from the live path.
       this.journalHandleNeedsRecovery =
         this.journal.isClosed() || this.journalMaintenanceFailureReason.includes('reopen');
       this.recoverJournalHandleAfterMaintenanceFailure();
@@ -1963,7 +1961,7 @@ export class NativePartitionSession {
           // ignore
         }
       }
-      this.journal = ReplayJournal.reopen(this.directory);
+      this.journal = ReplayJournal.reopen(this.directory, this.journal.sessionId);
       this.journalHandleNeedsRecovery = false;
     } catch (error) {
       this.journalHandleNeedsRecovery = true;
@@ -2332,8 +2330,7 @@ export class NativePartitionSession {
     let journal: ReplayJournal | undefined;
     try {
       const binary = requireVerifiedComposeBinary();
-      journal = ReplayJournal.reopen(directory);
-      if (journal.sessionId !== manifest.sessionId) throw new Error('journal-session');
+      journal = ReplayJournal.reopen(directory, manifest.sessionId);
       const packedPath = join(directory, 'graph.wgp');
       child = spawnResidentComposeChild(binary.path, directory);
       child.stdin.on('error', () => undefined);
@@ -3145,6 +3142,12 @@ export class NativePartitionSession {
    * alive. This does not discover a journal after the Node process itself exits.
    */
   async restartFromDurableJournal(): Promise<void> {
+    // Reopening repairs torn tails and binds the append position and chain to
+    // the verified prefix. Resume and compaction already use a fresh handle.
+    this.journal.endGroupFsyncDeferral();
+    this.journal.close();
+    this.journalReplayUsable = false;
+    this.journal = ReplayJournal.reopen(this.directory, this.journal.sessionId);
     await this.replayDurableJournalFromWire();
   }
 
@@ -3211,9 +3214,6 @@ export class NativePartitionSession {
     const backup = this.captureLocalStateBackup();
     this.replayTransaction = new ReplayTransactionController();
     await killChildAndWait(this.child);
-    if (journalFileExists(this.directory)) {
-      recoverAuthoritativeJournalTornSuffix(this.directory);
-    }
     this.spawnReplayChild();
     try {
       // Node journal.rjnl is the recovery source of truth. Rust partition.rwal

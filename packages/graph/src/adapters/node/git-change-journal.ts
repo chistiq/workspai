@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 import {
@@ -63,14 +62,16 @@ const GIT_CONFIG_FLAGS = Object.freeze([
   'advice.detachedHead=false',
 ]);
 
-function gitEnv(): NodeJS.ProcessEnv {
+export function isolatedGitEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '1',
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: os.devNull,
-    GIT_CONFIG_SYSTEM: os.devNull,
+    // Git recognizes /dev/null on every host. Node's Windows device path
+    // is rejected by Git for Windows before the first repository probe.
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
     GIT_ASKPASS: '',
     GIT_EDITOR: 'true',
     GIT_PAGER: 'cat',
@@ -101,7 +102,7 @@ function spawnGit(
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: GIT_MAX_BUFFER,
     windowsHide: true,
-    env: gitEnv(),
+    env: isolatedGitEnvironment(),
     ...(options?.input ? { input: options.input } : {}),
   });
   // Node can report a secondary spawn error while still returning an exit

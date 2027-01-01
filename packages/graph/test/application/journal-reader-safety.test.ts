@@ -82,6 +82,21 @@ describe('authoritative journal reader safety', () => {
     expect(frames.at(-1)?.kind).toBe(23);
   });
 
+  it('rejects another session before repairing or overwriting a torn tail', () => {
+    const directory = tempDir();
+    const journal = ReplayJournal.create(directory);
+    journal.append(1, Buffer.from('ok'));
+    journal.close();
+    const torn = Buffer.concat([readFileSync(journal.path), Buffer.of(1, 2)]);
+    writeFileSync(journal.path, torn);
+    expect(() => ReplayJournal.reopen(directory, 'other')).toThrow('journal-session');
+    expect(readFileSync(journal.path)).toEqual(torn);
+    expect(existsSync(join(directory, 'journal.rjnl.torn'))).toBe(false);
+    const reopened = ReplayJournal.reopen(directory, journal.sessionId);
+    reopened.close();
+    expect(readFileSync(join(directory, 'journal.rjnl.torn'))).toEqual(Buffer.of(1, 2));
+  });
+
   it('closes descriptors when reopen scanning fails', () => {
     const directory = tempDir();
     writeFileSync(join(directory, 'journal.rjnl'), Buffer.from('not-a-journal'), { mode: 0o600 });

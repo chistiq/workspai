@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { hostBinaryBasename } from './cargo-target-root.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
@@ -56,7 +57,7 @@ export function auditLocalCutover() {
   );
   if (registry?.cliRuntimeIntegration !== 'package-primary-local')
     failures.push('Registry missing local primary mode');
-  for (const name of ['graph-engine.wasm', 'graph-compose-graph']) {
+  for (const name of ['graph-engine.wasm', hostBinaryBasename('graph-compose-graph')]) {
     const file = path.join(root, 'packages/graph/dist/native', name);
     if (!fs.existsSync(file) || !fs.existsSync(`${file}.sha256`)) {
       failures.push(`Missing offline native artifact: ${name}`);

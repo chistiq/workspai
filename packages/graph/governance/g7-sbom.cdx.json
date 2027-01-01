@@ -1,7 +1,7 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:d1b2474d-4aa0-8640-be4a-7efe4550d5ee",
+  "serialNumber": "urn:uuid:eec1b043-4eb7-88b6-bb2f-d4518bbda80a",
   "version": 1,
   "metadata": {
     "component": {
@@ -409,6 +409,31 @@
         {
           "name": "npm:integrity",
           "value": "sha512-xtgkqwdhpKWr3tKPmCkvYmS9xnQK3m3XgxZHwSUjvfTjp7YfXe5tT3GgWi0F2N+ZSMsOeWeZFh7ZZFg5iPhing=="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/tsx@4.23.0",
+      "name": "tsx",
+      "version": "4.23.0",
+      "purl": "pkg:npm/tsx@4.23.0",
+      "scope": "excluded",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "workspai:dependencyKind",
+          "value": "development"
+        },
+        {
+          "name": "npm:integrity",
+          "value": "sha512-eUdUIaCr963q2h5u3+QwvYp0+eqPvn+egeqZUm0hwERCqqx1E3kK5ehbGCvqSE5MQAULr67ww0cA3jKc3YkM1w=="
         }
       ]
     },

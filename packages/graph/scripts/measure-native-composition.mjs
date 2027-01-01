@@ -11,6 +11,7 @@ import {
   portableIdentifierCodecDigestFromContract,
 } from '../contracts/load-portable-identifier-codec.mjs';
 import { packagedComposeGraphPath } from './cargo-target-root.mjs';
+import { vitestEntry } from './vitest-entry.mjs';
 import {
   readBinaryEvidence,
   verifyComposeGraphBuildEvidence,
@@ -614,8 +615,8 @@ async function runSample(root, mode) {
   const journalRoot = mkdtempSync(path.join(tmpdir(), 'workspai-measure-journal-'));
   const snapshotRoot = mkdtempSync(path.join(tmpdir(), 'workspai-measure-snapshot-'));
   const child = spawn(
-    'npx',
-    ['vitest', 'run', 'test/application/native-composition-sample.test.ts', '--reporter=dot'],
+    process.execPath,
+    [vitestEntry, 'run', 'test/application/native-composition-sample.test.ts', '--reporter=dot'],
     {
       cwd: packageRoot,
       env: {

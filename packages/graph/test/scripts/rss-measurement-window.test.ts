@@ -1,7 +1,6 @@
 import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 const { attachMeasurementEnd, waitForMeasurementEndAck } = createRequire(import.meta.url)(
   '../../scripts/rss-measurement-window.mjs'
@@ -44,9 +43,7 @@ describe('live RSS measurement completion', () => {
   });
 
   it('keeps the real worker alive through completion, then permits exit', async () => {
-    const path = fileURLToPath(
-      new URL('../../scripts/rss-measurement-window.mjs', import.meta.url)
-    );
+    const path = new URL('../../scripts/rss-measurement-window.mjs', import.meta.url).href;
     const child = spawn(
       process.execPath,
       [
@@ -77,9 +74,7 @@ it.skipIf(process.platform !== 'linux')(
     const { sampleProcessTreeRss } = createRequire(import.meta.url)(
       '../../scripts/process-tree-rss.mjs'
     ) as { sampleProcessTreeRss: (pid: number) => { coverage: string } };
-    const path = fileURLToPath(
-      new URL('../../scripts/rss-measurement-window.mjs', import.meta.url)
-    );
+    const path = new URL('../../scripts/rss-measurement-window.mjs', import.meta.url).href;
     const coverage: string[] = [];
     for (let index = 0; index < 20; index++) {
       const child = spawn(

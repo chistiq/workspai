@@ -52,7 +52,7 @@ describe.skipIf(!verifiedComposeBinaryReady())('prepared vs committed transactio
   it('does not reuse abandoned prepared output after journal cut before FINALIZE', async () => {
     const request = requestForFacts(1);
     const evaluatedAt = '2026-10-02T00:00:00.000Z';
-    const session = await NativePartitionSession.open(request, evaluatedAt);
+    let session = await NativePartitionSession.open(request, evaluatedAt);
     try {
       const source = projectExplicitPartitions(request.sources[0]!)[0]!;
       const id = partitionIdFor(source);
@@ -86,9 +86,10 @@ describe.skipIf(!verifiedComposeBinaryReady())('prepared vs committed transactio
         .filter((index) => index >= 0)
         .at(-1);
       expect(lastPrepare).toBeDefined();
+      await session.shutdown();
       truncateJournalAfterRecordCount(session.directory, manifest.sessionId, lastPrepare! + 1);
 
-      await session.restartFromDurableJournal();
+      session = await NativePartitionSession.resume(session.directory);
       await session.beginBuild();
       const after = await session.commit(request, evaluatedAt);
       expect(after.factDigest).toBe(cold.factDigest);
