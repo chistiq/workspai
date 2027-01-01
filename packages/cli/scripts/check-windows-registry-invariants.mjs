@@ -27,7 +27,7 @@ function fail(message) {
   failures.push(message);
 }
 
-function extractFunctionBody(content, functionName) {
+function extractFunctionBlock(content, functionName) {
   const sourceFile = ts.createSourceFile(
     'workspace-invariants.ts',
     content,
@@ -46,9 +46,22 @@ function extractFunctionBody(content, functionName) {
   visit(sourceFile);
   if (!body) {
     fail(`Missing function: ${functionName}`);
-    return '';
   }
-  return content.slice(body.getStart(sourceFile) + 1, body.end - 1);
+  return body;
+}
+
+function extractFunctionBody(content, functionName) {
+  return extractFunctionBlock(content, functionName)?.getText().slice(1, -1) ?? '';
+}
+
+// Keep lock and retry checks scoped to executable code and independent of
+// comments, indentation, and host line endings.
+const printer = ts.createPrinter({ removeComments: true });
+function normalizedCode(node) {
+  if (!node) return '';
+  return printer
+    .printNode(ts.EmitHint.Unspecified, node, node.getSourceFile())
+    .replace(/\s+/gu, ' ');
 }
 
 function assertIncludes(haystack, needle, message) {
@@ -331,38 +344,53 @@ assertIncludes(
   'await fs.copyFile(registryFile, corruptBackup)',
   'Corrupt registry backup must copy the original file before overwriting.'
 );
-assertIncludes(
-  source.workspace,
-  "await fs.open(lockPath, 'wx')",
+const registryLock = extractFunctionBlock(source.workspace, 'withWorkspaceRegistryLock');
+const mutation = registryLock?.statements.find(ts.isTryStatement);
+const release = normalizedCode(mutation?.finallyBlock);
+assertMatch(
+  normalizedCode(registryLock?.statements.find(ts.isWhileStatement)),
+  /lockHandle = await retryRegistryLockIo\(\(\) => fs\.open\(lockPath, ['"]wx['"]\)\)/u,
   'Registry mutations must keep an exclusive lock for concurrent CLI registrations.'
 );
+assertOrdered(
+  normalizedCode(mutation?.tryBlock),
+  [
+    'await lockHandle.writeFile(',
+    'await syncWorkspaceRegistryHandle(lockHandle)',
+    'return await operation()',
+  ],
+  'Registry mutations must await the operation under the initialized lock.'
+);
+assertOrdered(
+  release,
+  [
+    'await lockHandle.close()',
+    'await retryRegistryLockIo(async () =>',
+    'await fs.readFile(lockPath,',
+    'if (payload.lockId === lockId) await fs.unlink(lockPath)',
+  ],
+  'Registry cleanup must close the handle and verify lock ownership on each removal attempt.'
+);
 assertIncludes(
-  source.workspace,
-  'await fs.rm(lockPath, { force: true }).catch(() => undefined)',
-  'Registry lock must be removed after mutations.'
+  release,
+  'if (sameRegistryLock(current, partial)) { await fs.unlink(lockPath); }',
+  'An incomplete lock may be removed only after checking file identity.'
 );
 assertIncludes(
   source.workspace,
   "new Set(['EPERM', 'EBUSY', 'EACCES'])",
   'Registry replace must retry Windows EPERM, EBUSY and EACCES failures.'
 );
-assertIncludes(
-  source.workspace,
-  'async function replaceWorkspaceRegistryFile',
-  'Registry publication must isolate replace/retry from the durable write.'
-);
-assertIncludes(
-  source.workspace,
-  'if (!isTransientWorkspaceRegistryReplaceError(moveError)) {\n          throw moveError;\n        }',
+assertOrdered(
+  normalizedCode(extractFunctionBlock(source.workspace, 'replaceWorkspaceRegistryFile')),
+  [
+    'await fsExtra.move(',
+    'catch (moveError)',
+    'if (!isTransientWorkspaceRegistryIoError(moveError)) { throw moveError; }',
+    'await waitForWorkspaceRegistryRetry(attempt)',
+  ],
   'Registry overwrite retry must decide from the move error alone.'
 );
-if (
-  source.workspace.includes(
-    '!isTransientWorkspaceRegistryReplaceError(error) &&\n          !isTransientWorkspaceRegistryReplaceError(moveError)'
-  )
-) {
-  fail('Registry overwrite retry must not inherit the earlier rename error.');
-}
 
 const rawSyncOccurrences = [...source.workspace.matchAll(/await\s+[\w.]+\.sync\(\)/g)].map(
   (match) => match[0]
