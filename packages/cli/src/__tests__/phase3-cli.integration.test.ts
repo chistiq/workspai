@@ -10,7 +10,7 @@ import { WORKSPAI_AGENT_ENTRY_START } from '../project-agent-entry.js';
 import { readWorkspaceKnowledgeGraphSnapshot } from '../workspace-knowledge-graph-snapshot.js';
 
 const PROCESS_INTEGRATION_TIMEOUT_MS = process.platform === 'win32' ? 120_000 : 20_000;
-const ADOPT_PROCESS_INTEGRATION_TIMEOUT_MS = process.platform === 'win32' ? 120_000 : 60_000;
+const WORKSPACE_LIFECYCLE_TIMEOUT_MS = process.platform === 'win32' ? 120_000 : 60_000;
 
 function cliEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env = { ...process.env };
@@ -227,7 +227,7 @@ describe('Phase 3 commands - CLI process integration', () => {
         fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       }
     },
-    ADOPT_PROCESS_INTEGRATION_TIMEOUT_MS
+    WORKSPACE_LIFECYCLE_TIMEOUT_MS
   );
 
   it.each([
@@ -282,7 +282,7 @@ describe('Phase 3 commands - CLI process integration', () => {
         fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       }
     },
-    ADOPT_PROCESS_INTEGRATION_TIMEOUT_MS
+    WORKSPACE_LIFECYCLE_TIMEOUT_MS
   );
 
   it('lists registered workspaces via workspace list', () => {
@@ -452,14 +452,29 @@ describe('Phase 3 commands - CLI process integration', () => {
           USERPROFILE: isolatedHome,
         });
 
-        const createWorkspace = spawnSync(
-          process.execPath,
-          [dist, 'create', 'workspace', workspaceName, '--yes', '--profile', 'minimal'],
-          {
-            cwd: tempDir,
+        // Bound each child directly. Vitest cannot interrupt a blocking spawnSync.
+        const runStep = (cwd: string, ...args: string[]) => {
+          const result = spawnSync(process.execPath, [dist, ...args], {
+            cwd,
             encoding: 'utf8',
             env,
+            timeout: PROCESS_INTEGRATION_TIMEOUT_MS,
+          });
+          if (result.error || result.signal) {
+            throw new Error(
+              `workspai ${args.join(' ')} failed: ${result.error?.message ?? result.signal}\n${result.stderr}`
+            );
           }
+          return result;
+        };
+        const createWorkspace = runStep(
+          tempDir,
+          'create',
+          'workspace',
+          workspaceName,
+          '--yes',
+          '--profile',
+          'minimal'
         );
         expect(createWorkspace.status).toBe(0);
 
@@ -470,10 +485,13 @@ describe('Phase 3 commands - CLI process integration', () => {
         );
         fs.writeFileSync(path.join(nestedProjectDir, 'pom.xml'), '<project />');
 
-        const sync = spawnSync(
-          process.execPath,
-          [dist, 'workspace', 'sync', '--project-grounding', 'off', '--json'],
-          { cwd: workspaceDir, encoding: 'utf8', env }
+        const sync = runStep(
+          workspaceDir,
+          'workspace',
+          'sync',
+          '--project-grounding',
+          'off',
+          '--json'
         );
         expect(
           sync.status,
@@ -518,11 +536,7 @@ describe('Phase 3 commands - CLI process integration', () => {
           });
         }
 
-        const list = spawnSync(process.execPath, [dist, 'workspace', 'list'], {
-          cwd: tempDir,
-          encoding: 'utf8',
-          env,
-        });
+        const list = runStep(tempDir, 'workspace', 'list');
 
         expect(list.status).toBe(0);
         const output = `${list.stdout || ''}\n${list.stderr || ''}`;
@@ -537,11 +551,7 @@ describe('Phase 3 commands - CLI process integration', () => {
         const authoredContent = `${WORKSPAI_AGENT_ENTRY_START}\nAuthored instructions\n`;
         fs.mkdirSync(path.dirname(authoredInstructions));
         fs.writeFileSync(authoredInstructions, authoredContent);
-        const managedSync = spawnSync(process.execPath, [dist, 'workspace', 'sync', '--json'], {
-          cwd: workspaceDir,
-          encoding: 'utf8',
-          env,
-        });
+        const managedSync = runStep(workspaceDir, 'workspace', 'sync', '--json');
         expect(
           managedSync.status,
           `workspace sync failed\nstdout:\n${managedSync.stdout}\nstderr:\n${managedSync.stderr}`
@@ -565,7 +575,7 @@ describe('Phase 3 commands - CLI process integration', () => {
         fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       }
     },
-    PROCESS_INTEGRATION_TIMEOUT_MS
+    WORKSPACE_LIFECYCLE_TIMEOUT_MS
   );
 
   it(

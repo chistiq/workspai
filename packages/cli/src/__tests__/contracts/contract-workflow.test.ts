@@ -16,6 +16,88 @@ function readMonorepo(relativePath: string): string {
 }
 
 describe('shared contracts workflow (Wave A + B)', () => {
+  it('prepares the pinned Graph toolchain before installing each CLI build lane', () => {
+    for (const name of [
+      'ci',
+      'e2e-smoke',
+      'frontend-generator-smoke',
+      'release-npm-manual',
+      'windows-bridge-e2e',
+      'workspace-e2e-matrix',
+    ]) {
+      const { jobs } = YAML.parse(readMonorepo(`.github/workflows/${name}.yml`));
+      type Step = { uses?: string; run?: string };
+      let builds = 0;
+      for (const { steps } of Object.values(jobs) as { steps: Step[] }[]) {
+        const install = steps.findIndex((step) => step.run?.trim() === 'npm ci');
+        if (install === -1) continue;
+        const setup = steps.findIndex(
+          (step) => step.uses === './.github/actions/setup-graph-toolchain'
+        );
+        expect(setup, name).toBeGreaterThanOrEqual(0);
+        expect(setup, name).toBeLessThan(install);
+        expect(
+          steps.some((step) => step.uses === 'actions/setup-python@v4'),
+          name
+        ).toBe(false);
+        builds++;
+      }
+      expect(builds, name).toBeGreaterThan(0);
+    }
+  });
+
+  it('qualifies the independent Graph branch even when GitHub cannot test a PR merge', () => {
+    const workflow = YAML.parse(readMonorepo('.github/workflows/ci.yml'));
+    const branch = 'feature/graph-independent-worktree';
+    const { jobs } = workflow;
+    expect(workflow.on.push.branches).toContain(branch);
+    expect(workflow.on.pull_request.types).toContain('synchronize');
+    expect(workflow.on.pull_request_target).toBeUndefined();
+    for (const lane of ['heavy', 'phase4']) {
+      expect(jobs.changes.outputs[lane]).toContain(
+        `github.ref == 'refs/heads/${branch}' && 'true' || steps.filter.outputs.${lane}`
+      );
+    }
+    for (const lane of ['graph-g7-release-candidate', 'graph-g8-real-workspace-parity']) {
+      const commands = jobs[lane].steps.map((step: { run?: string }) => step.run).join(' ');
+      expect(commands).toContain('--run-id "${{ github.run_id }}"');
+      expect(commands).toContain('--event "${{ github.event_name }}"');
+      expect(jobs.gate.needs).toContain(lane);
+    }
+    expect(jobs.gate.needs).toContain('graph-package-attestation');
+    expect(jobs.gate.steps[0].env.SIGNING_REQUIRED).toContain("github.ref == 'refs/heads/main'");
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects failed and skipped Graph checks in the actual CI gate',
+    () => {
+      const gate = YAML.parse(readMonorepo('.github/workflows/ci.yml')).jobs.gate.steps[0];
+      const defaults = Object.fromEntries(
+        Object.keys(gate.env).map((name) => [name, name.endsWith('_RESULT') ? 'success' : 'true'])
+      );
+      const run = (inputs: Record<string, string>) =>
+        spawnSync('bash', ['-c', gate.run], {
+          env: {
+            ...process.env,
+            ...defaults,
+            DOCS_REQUIRED: 'false',
+            DOCS_RESULT: 'skipped',
+            SIGNING_REQUIRED: 'false',
+            SIGNING_RESULT: 'skipped',
+            ...inputs,
+          },
+        }).status;
+      expect(run({})).toBe(0);
+      for (const name of Object.keys(defaults).filter((key) => key.startsWith('GRAPH_'))) {
+        expect(run({ [name]: 'skipped' })).toBe(1);
+        expect(run({ [name]: 'failure' })).toBe(1);
+      }
+      expect(run({ SIGNING_RESULT: 'success' })).toBe(1);
+      expect(run({ SIGNING_REQUIRED: 'true' })).toBe(1);
+      expect(run({ SIGNING_REQUIRED: 'true', SIGNING_RESULT: 'success' })).toBe(0);
+    }
+  );
+
   it('requires every Windows CLI shard while preserving Linux coverage and macOS tests', () => {
     const workflow = YAML.parse(readMonorepo('.github/workflows/ci.yml'));
     const jobs = workflow.jobs;

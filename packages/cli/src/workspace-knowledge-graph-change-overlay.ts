@@ -70,7 +70,39 @@ function compareById<T extends { id: string }>(
 }
 
 function stableProof(proof: WorkspaceKnowledgeProof): WorkspaceKnowledgeProof {
-  return { ...proof, observedAt: '1970-01-01T00:00:00.000Z', freshness: 'fresh' };
+  let detail = proof.detail;
+  if (detail) {
+    try {
+      const parsed: unknown = JSON.parse(detail);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const body = parsed as Record<string, unknown>;
+        const provenance = body.canonicalProvenance;
+        if (provenance && typeof provenance === 'object' && !Array.isArray(provenance)) {
+          const normalized: Record<string, unknown> = {
+            ...(provenance as Record<string, unknown>),
+            evaluatedAt: null,
+          };
+          const freshness = normalized.freshness;
+          if (freshness && typeof freshness === 'object' && !Array.isArray(freshness)) {
+            normalized.freshness = {
+              ...(freshness as Record<string, unknown>),
+              evaluatedAt: null,
+            };
+          }
+          detail = JSON.stringify({ ...body, canonicalProvenance: normalized });
+        }
+      }
+    } catch {
+      // Opaque legacy details remain byte-compared; only structured package
+      // provenance has a documented observation-time field to normalize.
+    }
+  }
+  return {
+    ...proof,
+    observedAt: '1970-01-01T00:00:00.000Z',
+    freshness: 'fresh',
+    ...(detail !== undefined ? { detail } : {}),
+  };
 }
 
 function compareProofs(
@@ -155,6 +187,9 @@ export function buildWorkspaceKnowledgeGraphChangeOverlay(
     ]),
   ]
     .filter((artifact): artifact is string => Boolean(artifact))
+    // Host identity evidence is a virtual input, never a filesystem effect
+    // that a change receipt can cover. Keep its proof/entity deltas above.
+    .filter((artifact) => !/(?:^|\/)workspai\.workspace-identity$/u.test(artifact))
     .sort();
   const destructive = entities.removed.length + relations.removed.length + proofs.removed.length;
   const total =

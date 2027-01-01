@@ -10,6 +10,35 @@ export const GRAPH_ENTITY_IDENTITY_CONTRACT = defineWisContract({
   version: '0.1.0-candidate',
 });
 
+export const GRAPH_LOCATOR_IDENTITY_CONTRACT = defineWisContract({
+  id: 'workspai.graph.locator-identity',
+  version: '1',
+});
+
+export const GRAPH_OPAQUE_DECLARED_LOCATOR_PREFIXES = Object.freeze([
+  'encoded',
+  'targets',
+] as const);
+
+export const MAX_GRAPH_URI_DECODE_ROUNDS = 8;
+
+export const GRAPH_RELATIVE_LOCATOR_CLASSES = Object.freeze([
+  'portable',
+  'opaque',
+  'unsafe',
+] as const);
+
+export const GRAPH_LOCATOR_IDENTITY_LAW = Object.freeze({
+  contract: GRAPH_LOCATOR_IDENTITY_CONTRACT,
+  opaqueDeclaredPrefixes: GRAPH_OPAQUE_DECLARED_LOCATOR_PREFIXES,
+  maxUriDecodeRounds: MAX_GRAPH_URI_DECODE_ROUNDS,
+  classes: GRAPH_RELATIVE_LOCATOR_CLASSES,
+});
+
+export type GraphOpaqueDeclaredLocatorPrefix =
+  (typeof GRAPH_OPAQUE_DECLARED_LOCATOR_PREFIXES)[number];
+export type GraphRelativeLocatorClass = (typeof GRAPH_RELATIVE_LOCATOR_CLASSES)[number];
+
 export const GRAPH_FACT_BATCH_CONTRACT = defineWisContract({
   id: 'workspai.graph.fact-batch',
   version: '0.1.0-candidate',
@@ -87,10 +116,45 @@ export interface GraphTruthLifecycle {
   readonly invalidatedBy: readonly ('input-change' | 'deletion' | 'expiry' | 'provider-change')[];
 }
 
-export interface GraphUnknownZone {
+export type GraphUnknownCompleteness =
+  'complete' | 'bounded' | 'partial' | 'unsupported' | 'failed';
+
+export type GraphUnknownBound =
+  'policy-bounded' | 'unsupported' | 'partial' | 'failed' | 'resource-limited';
+
+export type GraphUnknownAdmissionImpact = 'blocking';
+
+export interface GraphUnknownObservationFields {
+  readonly cause?: string;
+  readonly stage?: string;
+  readonly provider?: string;
+  readonly language?: string;
+  readonly completeness?: GraphUnknownCompleteness;
+  readonly bound?: GraphUnknownBound;
+  readonly severity?: 'info' | 'warning' | 'error';
+  readonly admissionImpact?: GraphUnknownAdmissionImpact;
+  readonly evidence?: readonly string[];
+  readonly classificationOrigin?: 'structured-producer' | 'legacy-fallback';
+}
+
+export interface GraphUnknownZone extends GraphUnknownObservationFields {
   readonly code: string;
   readonly scope: string;
   readonly reason: string;
+}
+
+export type GraphObservationOrigin = 'source' | 'provider' | 'build-clock';
+
+/**
+ * Explicit partition ownership. Locator identity is not a content digest:
+ * two files with identical bytes remain different partitions.
+ * `build-clock` may be replaced by the first trusted observation for an
+ * unchanged input. `source` and `provider` stay semantic even when the
+ * timestamp equals the build clock.
+ */
+export interface GraphPartitionOwner {
+  readonly locator: string;
+  readonly observationOrigin: GraphObservationOrigin;
 }
 
 export interface GraphWorkspaceFact {
@@ -108,6 +172,8 @@ export interface GraphWorkspaceFact {
   readonly freshness: GraphFactFreshness;
   readonly truthLifecycle: GraphTruthLifecycle;
   readonly observedAt: string;
+  /** @deprecated Native composition promotes this provider hint to its source envelope. */
+  readonly partitionOwner?: GraphPartitionOwner;
   readonly inputDigest: WisDigestReference;
   readonly unknownZones: readonly GraphUnknownZone[];
   readonly extensions?: Readonly<Record<string, unknown>>;
@@ -148,7 +214,7 @@ export interface GraphCoverageObservation {
   readonly expected?: number;
 }
 
-export interface GraphUnsupportedZone {
+export interface GraphUnsupportedZone extends GraphUnknownObservationFields {
   readonly code: string;
   readonly scope: string;
   readonly reason: string;
@@ -187,6 +253,30 @@ export interface GraphFactBatch {
   readonly redaction: GraphRedactionSummary;
   readonly status: 'complete' | 'partial' | 'failed' | 'cancelled';
   readonly processing: readonly GraphInputProcessingRecord[];
+  /**
+   * Bounded semantic slice of one source locator. Zero is the unsplit source.
+   * The value is transport ownership, not a semantic fact field.
+   */
+  readonly semanticSubpartition?: number;
+  /**
+   * Pre-encoded native compact fact batch (WGF2) for this yield. Transport only:
+   * when set, `facts` may be empty and composition must ingest these bytes
+   * without rebuilding GraphWorkspaceFact trees in TypeScript.
+   */
+  readonly nativeCompactBatch?: Readonly<{
+    readonly bytes: Uint8Array;
+    readonly factCount: number;
+    readonly factIds: readonly string[];
+    /**
+     * Bound by Rust semantic admission to these exact bytes. Present only after
+     * `admitGraphProviderOutput` with a compact admit port succeeds.
+     */
+    readonly admissionReceipt?: Readonly<{
+      readonly contentDigestHex: string;
+      readonly factCount: number;
+      readonly factIds: readonly string[];
+    }>;
+  }>;
 }
 
 export interface GraphValidationIssue {

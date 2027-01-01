@@ -154,16 +154,20 @@ jobs:
           fi
 
           if (( ${#SELECT_ARGS[@]} == 0 )); then
-            echo 'generators=' >> "$GITHUB_OUTPUT"
-            echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
-            echo 'run_official=false' >> "$GITHUB_OUTPUT"
+            {
+              echo 'generators='
+              echo 'matrix={"include":[]}'
+              echo 'run_official=false'
+            } >> "$GITHUB_OUTPUT"
           else
             SELECTED_JSON="$(node scripts/smoke-official-generators.mjs --list "${SELECT_ARGS[@]}")"
             SELECTED_CSV="$(node -e 'const values=JSON.parse(process.argv[1]); process.stdout.write(values.join(","))' "$SELECTED_JSON")"
             MATRIX="$(node scripts/smoke-official-generators.mjs --matrix --matrix-mode "$MODE" "${SELECT_ARGS[@]}")"
-            echo "generators=$SELECTED_CSV" >> "$GITHUB_OUTPUT"
-            echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-            echo 'run_official=true' >> "$GITHUB_OUTPUT"
+            {
+              echo "generators=$SELECTED_CSV"
+              echo "matrix=$MATRIX"
+              echo 'run_official=true'
+            } >> "$GITHUB_OUTPUT"
           fi
 
           echo "run_native=$RUN_NATIVE" >> "$GITHUB_OUTPUT"
@@ -184,6 +188,9 @@ jobs:
           node-version: "24.15.0"
           cache: npm
           cache-dependency-path: package-lock.json
+
+      - name: Prepare Graph build toolchain
+        uses: ./.github/actions/setup-graph-toolchain
 
       - name: Install dependencies
         run: npm ci
@@ -269,17 +276,25 @@ jobs:
           path: ${{ runner.temp }}/composer-cache
           key: official-generator-composer-${{ runner.os }}-v1
 
+      - name: Prepare Graph build toolchain
+        uses: ./.github/actions/setup-graph-toolchain
+
       - name: Install Workspai dependencies
         run: npm ci
 
+      - name: Build CLI with the pinned Graph toolchain
+        run: npm --workspace workspai run build
+
       - name: Execute and verify official generator
         env:
+          # Generated Tauri projects use their own stable toolchain.
+          RUSTUP_TOOLCHAIN: stable
           COMPOSER_CACHE_DIR: ${{ runner.temp }}/composer-cache
           RAPIDKIT_OFFICIAL_GENERATOR_SMOKE: network
           RAPIDKIT_OFFICIAL_GENERATOR_TIMEOUT_MS: "600000"
           RAPIDKIT_OFFICIAL_GENERATOR_REPORT: ${{ runner.temp }}/official-generator-smoke-report.json
           RAPIDKIT_OFFICIAL_GENERATOR_WORKSPACE_ROOT: ${{ github.workspace }}/.official-generator-smoke
-        run: npm --workspace workspai run smoke:official-generators:network -- --generators "${{ matrix.generator }}"
+        run: npm --workspace workspai run smoke:official-generators:no-build -- --execute --generators "${{ matrix.generator }}"
 
       - name: Upload generator smoke report
         if: ${{ always() }}

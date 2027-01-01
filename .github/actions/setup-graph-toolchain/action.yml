@@ -1,0 +1,14 @@
+name: Prepare the Workspai Graph build toolchain
+description: Install the pinned Rust host compiler, formatter and WASM standard library
+runs:
+  using: composite
+  steps:
+    - name: Install host and WASM targets
+      shell: bash
+      env:
+        GRAPH_RUST_VERSION: "1.85.1"
+      run: |
+        set -euo pipefail
+        rustup toolchain install "$GRAPH_RUST_VERSION" --profile minimal --component rustfmt --target wasm32-unknown-unknown --no-self-update
+        rustup run "$GRAPH_RUST_VERSION" rustc --version
+        echo "RUSTUP_TOOLCHAIN=$GRAPH_RUST_VERSION" >> "$GITHUB_ENV"

@@ -1,3 +1,4 @@
+import { sealWorkspaceKnowledgeGraph } from '../workspace-knowledge-graph-generation.js';
 import os from 'node:os';
 import path from 'node:path';
 import fsExtra from 'fs-extra';
@@ -55,7 +56,7 @@ describe('revision-bound graph search consumer view', () => {
       );
       await fsExtra.outputFile(
         path.join(root, name, 'tests/slug.test.ts'),
-        'createArticleSlug("test");\n'
+        '// hiddenCommentIdentifier()\ncreateArticleSlug("hiddenLiteralIdentifier()");\n'
       );
     }
     const model = await buildWorkspaceModel({ workspacePath: root });
@@ -195,6 +196,15 @@ describe('revision-bound graph search consumer view', () => {
     expect(view.matches.length).toBeGreaterThan(0);
     expect(view.scope).toEqual({ workspace: 'lab', project: 'api', kind: null });
     expect(view.matches.some((match) => match.role === 'test')).toBe(true);
+    expect(
+      baseline.entities.find((entity) => entity.attributes.artifact === 'api/tests/slug.test.ts')
+        ?.attributes
+    ).toMatchObject({
+      role: 'test',
+      language: 'typescript',
+      referenceSemantics: 'lexical-only',
+      referencedIdentifiers: ['createArticleSlug'],
+    });
     expect(view.matches.some((match) => match.packageManifests.includes('api/package.json'))).toBe(
       true
     );
@@ -252,11 +262,18 @@ describe('revision-bound graph search consumer view', () => {
     expect(finding).toBeDefined();
     expect(finding.entityIds).toEqual([foreignProject.id]);
     const view = complete();
-    expect(view.diagnostics).not.toContainEqual(finding);
+    const foreignFindings = graph.diagnostics.filter(
+      (diagnostic) =>
+        diagnostic.entityIds?.length === 1 &&
+        diagnostic.entityIds[0] === foreignProject.id &&
+        !diagnostic.relationIds?.length
+    );
+    expect(foreignFindings).toContainEqual(finding);
+    for (const foreign of foreignFindings) expect(view.diagnostics).not.toContainEqual(foreign);
     expect(view.diagnosticSelection).toMatchObject({
       mode: 'project-and-unscoped',
       aggregateScope: 'workspace',
-      omittedForeign: 1,
+      omittedForeign: foreignFindings.length,
     });
     const full = buildWorkspaceGraphSearchView(graph, { query: 'createArticleSlug' });
     if (full.status !== 'results') throw new Error('Expected workspace view');
@@ -555,7 +572,7 @@ describe('revision-bound graph search consumer view', () => {
     try {
       await fsExtra.outputJson(
         path.join(root, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph),
-        changed
+        sealWorkspaceKnowledgeGraph(changed)
       );
       const blocked = await execa(process.execPath, [cli, ...args], { cwd: root, reject: false });
       expect(blocked.exitCode).toBe(2);

@@ -254,6 +254,17 @@ describe('model gateway workflows', () => {
       expect(workflow).not.toMatch(/OPENROUTER_API_KEY:\s*\$\{\{/);
       const uses = [...workflow.matchAll(/uses:\s+([^\s#]+)/g)].map((match) => match[1]!);
       for (const reference of uses) {
+        if (reference.startsWith('./')) {
+          const actionDirectory = path.resolve(repositoryRoot, reference);
+          const relativeActionDirectory = path.relative(repositoryRoot, actionDirectory);
+          expect(relativeActionDirectory).not.toBe('..');
+          expect(relativeActionDirectory.startsWith(`..${path.sep}`)).toBe(false);
+          expect(
+            fs.existsSync(path.join(actionDirectory, 'action.yml')) ||
+              fs.existsSync(path.join(actionDirectory, 'action.yaml'))
+          ).toBe(true);
+          continue;
+        }
         expect(reference).toMatch(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[a-f0-9]{40}$/);
       }
     }

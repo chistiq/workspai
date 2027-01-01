@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   WorkspaceKnowledgeGraph,
   WorkspaceKnowledgeProof,
@@ -8,8 +9,8 @@ import {
   knowledgeProofMatchesProjectScope,
   searchKnowledgeGraph,
   type WorkspaceKnowledgeSearchOptions,
-} from './workspace-knowledge-graph-query.js';
-import { hashCanonicalJson } from './workspace-model-hash.js';
+} from './graph-package-query-adapter.js';
+import { hashCanonicalJson, stableStringify } from './workspace-model-hash.js';
 import { assertJsonSchemaContract } from './utils/json-schema-contract.js';
 
 export const WORKSPACE_GRAPH_SEARCH_VIEW_SCHEMA_VERSION = 'workspace-graph-search-view.v1' as const;
@@ -29,19 +30,39 @@ export function graphSearchByteBudget(value?: string | number): number {
 
 /** Stable across observation timestamps; includes source content and extractor generations. */
 export function workspaceKnowledgeGraphRevision(graph: WorkspaceKnowledgeGraph): string {
-  return hashCanonicalJson({
-    source: graph.source,
-    workspace: graph.workspace,
-    entities: graph.entities,
-    relations: graph.relations,
-    proofs: graph.proofs.map(({ observedAt: _observedAt, ...proof }) => proof),
-    providers: graph.providers
-      .filter((provider) => provider.id !== 'incremental-project-cache')
-      .map(({ id, version }) => ({ id, version }))
-      .sort((a, b) => a.id.localeCompare(b.id)),
-    quality: graph.quality,
-    diagnostics: graph.diagnostics,
-  });
+  const hash = createHash('sha256');
+  function rows(values: Iterable<unknown>) {
+    hash.update('[');
+    let separator = '';
+    for (const value of values) {
+      hash.update(separator + stableStringify(value));
+      separator = ',';
+    }
+    hash.update(']');
+  }
+  // Keep the canonical field order and exact v1 digest. Serialize one record
+  // at a time so search and evidence expansion do not clone the entire graph.
+  hash.update('{"diagnostics":');
+  rows(graph.diagnostics);
+  hash.update(',"entities":');
+  rows(graph.entities);
+  hash.update(',"proofs":');
+  rows(
+    (function* () {
+      for (const { observedAt: _observedAt, ...proof } of graph.proofs) yield proof;
+    })()
+  );
+  const providers = graph.providers
+    .filter((provider) => provider.id !== 'incremental-project-cache')
+    .map(({ id, version }) => ({ id, version }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  hash.update(',"providers":' + stableStringify(providers));
+  hash.update(',"quality":' + stableStringify(graph.quality));
+  hash.update(',"relations":');
+  rows(graph.relations);
+  hash.update(',"source":' + stableStringify(graph.source));
+  hash.update(',"workspace":' + stableStringify(graph.workspace) + '}');
+  return hash.digest('hex');
 }
 
 type CompactProof = Omit<WorkspaceKnowledgeProof, 'detail' | 'observedAt'>;
@@ -219,10 +240,16 @@ export function buildWorkspaceGraphSearchView(
       options.query,
       options.matchFileSymbols && options.projectId ? graph : undefined
     );
+    // Keep the full identity on the entity. The compact view already carries
+    // the artifact in its proof, so present the declaration name to the agent.
+    const shortName =
+      entity.kind === 'symbol' && primary?.provider === entity.projectId + ':workspai.graph.package'
+        ? /^symbol:.+:(?:function|method|type|value):([^:]+)$/u.exec(entity.label)?.[1]
+        : undefined;
     return {
       id: entity.id,
       kind: entity.kind,
-      label: entity.label,
+      label: shortName ?? entity.label,
       ...(entity.projectId ? { project: entity.projectId } : {}),
       ...(typeof entity.attributes.role === 'string' ? { role: entity.attributes.role } : {}),
       packageManifests: Array.isArray(manifests)

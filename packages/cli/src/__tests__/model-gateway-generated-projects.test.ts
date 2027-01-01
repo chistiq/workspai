@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fsExtra from 'fs-extra';
 
 import * as create from '../create.js';
+import { disposeResidentSessions } from '../graph-package-runtime.js';
 import * as index from '../index.js';
 import {
   generateModelGatewayProject,
@@ -19,6 +20,7 @@ const roots: string[] = [];
 const NPM_INSTALL_TIMEOUT_MS = 240_000;
 
 afterEach(async () => {
+  await disposeResidentSessions();
   for (const root of roots.splice(0)) {
     await rm(path.resolve(root), {
       recursive: true,
@@ -38,6 +40,15 @@ function isolatedRegistryEnv(cacheRoot: string): NodeJS.ProcessEnv {
   env.PIP_CACHE_DIR = path.join(cacheRoot, 'pip');
   env.PIP_DISABLE_PIP_VERSION_CHECK = '1';
   return env;
+}
+
+class CommandFailure extends Error {
+  constructor(
+    message: string,
+    readonly stderr: string
+  ) {
+    super(message);
+  }
 }
 
 function run(
@@ -63,7 +74,10 @@ function run(
     throw new Error(`${command} ${args.join(' ')} failed (${String(result.error)})\n${output}`);
   }
   if (result.status !== 0) {
-    throw new Error(`${command} ${args.join(' ')} failed (${result.status})\n${output}`);
+    throw new CommandFailure(
+      `${command} ${args.join(' ')} failed (${result.status})\n${output}`,
+      result.stderr ?? ''
+    );
   }
   return output;
 }
@@ -105,6 +119,81 @@ function npmCommand(): { command: string; prefix: string[] } {
   return { command: 'npm', prefix: [] };
 }
 
+function installGatewayDependencies(
+  root: string,
+  cacheRoot: string,
+  timeoutMs: number,
+  execute = run
+): void {
+  const npm = npmCommand();
+  const args = [...npm.prefix, 'install'];
+  const deadline = performance.now() + timeoutMs;
+  try {
+    execute(npm.command, args, root, timeoutMs, cacheRoot);
+  } catch (error) {
+    // Retry a broken registry transfer once, retaining verified cache entries
+    // and sharing the original install deadline across both processes.
+    const remaining = Math.floor(deadline - performance.now());
+    if (
+      !(error instanceof CommandFailure) ||
+      !/^npm (?:error|ERR!) code (?:ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC|ECONNRESET|ETIMEDOUT|EAI_AGAIN)\s*$/m.test(
+        error.stderr
+      ) ||
+      remaining <= 0
+    )
+      throw error;
+    console.warn('Gateway npm install interrupted during transfer. Retrying once.');
+    execute(
+      npm.command,
+      [...args, '--prefer-offline', '--maxsockets=1'],
+      root,
+      remaining,
+      cacheRoot
+    );
+  }
+}
+
+describe('gateway npm install recovery', () => {
+  const interrupted = new CommandFailure(
+    'transfer failed',
+    'npm error code ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC'
+  );
+  it('reuses the isolated cache and remaining budget for one retry', () => {
+    const execute = vi
+      .fn<typeof run>()
+      .mockImplementationOnce(() => {
+        throw interrupted;
+      })
+      .mockReturnValue('ok');
+    installGatewayDependencies('project', 'cache', 1000, execute);
+    expect(execute).toHaveBeenCalledTimes(2);
+    const [, args, cwd, timeout, cache] = execute.mock.calls[1];
+    expect(args).toContain('--maxsockets=1');
+    expect([cwd, cache]).toEqual(['project', 'cache']);
+    expect(timeout).toBeGreaterThan(0);
+    expect(timeout).toBeLessThanOrEqual(1000);
+  });
+
+  it.each(['EINTEGRITY', 'CERT_HAS_EXPIRED', 'ERESOLVE', '1'])('does not retry %s', (code) => {
+    const failure = new CommandFailure('install failed', `npm error code ${code}`);
+    const execute = vi.fn<typeof run>(() => {
+      throw failure;
+    });
+    expect(() => installGatewayDependencies('project', 'cache', 1000, execute)).toThrow(failure);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails when the retry also fails', () => {
+    const execute = vi.fn<typeof run>(() => {
+      throw interrupted;
+    });
+    expect(() => installGatewayDependencies('project', 'cache', 1000, execute)).toThrow(
+      interrupted
+    );
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('generated OpenRouter gateway projects', () => {
   it('installs and verifies the TypeScript starter without a live API key', async () => {
     const kit = listModelGatewayProjectKits().find(
@@ -120,7 +209,7 @@ describe('generated OpenRouter gateway projects', () => {
       kit,
     });
     const npm = npmCommand();
-    run(npm.command, [...npm.prefix, 'install'], root, NPM_INSTALL_TIMEOUT_MS, cacheRoot);
+    installGatewayDependencies(root, cacheRoot, NPM_INSTALL_TIMEOUT_MS);
     run(npm.command, [...npm.prefix, 'run', 'typecheck'], root, 120_000, cacheRoot);
     run(npm.command, [...npm.prefix, 'run', 'build'], root, 120_000, cacheRoot);
     const testOutput = run(npm.command, [...npm.prefix, 'test'], root, 120_000, cacheRoot);
@@ -313,7 +402,7 @@ describe('generated OpenRouter gateway projects', () => {
       kit,
     });
     const npm = npmCommand();
-    run(npm.command, [...npm.prefix, 'install'], root, 120_000, cacheRoot);
+    installGatewayDependencies(root, cacheRoot, 120_000);
     const smoke = run(npm.command, [...npm.prefix, 'run', 'smoke'], root, 120_000, cacheRoot);
     expect(smoke).toMatch(/smoke-ok|smoke/);
   }, 180_000);

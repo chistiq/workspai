@@ -6,7 +6,7 @@ import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-gr
 import {
   searchKnowledgeGraph,
   type WorkspaceKnowledgeSearchResult,
-} from './workspace-knowledge-graph-query.js';
+} from './graph-package-query-adapter.js';
 
 const CHARS_PER_ESTIMATED_TOKEN = 4;
 export const WORKSPACE_GRAPH_TOKEN_EFFICIENCY_SCHEMA_VERSION =

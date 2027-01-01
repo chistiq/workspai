@@ -13,7 +13,9 @@ vi.mock('execa', () => {
 });
 
 import { execa } from 'execa';
+import * as graphSnapshot from '../workspace-knowledge-graph-snapshot.js';
 import { resolveWorkspaceRunStageTimeoutMs, runWorkspaceStage } from '../workspace-run';
+import { assignStableGraphProjectIdentities } from '../graph-project-identity.js';
 
 async function createProject(workspacePath: string, relPath: string) {
   const projectPath = path.join(workspacePath, relPath);
@@ -61,6 +63,51 @@ function noGateMock(extraArgs?: Record<string, { exitCode: number; stdout: strin
 describe('workspace-run', { timeout: 30_000 }, () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('selects a stable duplicate scope ID and its external root without selecting its namesake', async () => {
+    const root = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'workspai-run-duplicate-'));
+    const external = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'workspai-run-external-'));
+    try {
+      const a = await createProject(root, 'a');
+      const b = await createProject(external, 'b');
+      for (const project of [a, b])
+        await fsExtra.outputJson(path.join(project, '.rapidkit/context.json'), {
+          name: 'shared',
+          runtime: 'node',
+        });
+      const projects = [
+        { name: 'shared', path: 'a' },
+        { name: 'shared', path: 'external/b', absolutePath: b },
+      ];
+      const identities = assignStableGraphProjectIdentities(
+        projects.map((project) => ({ ...project, id: project.name }))
+      );
+      await fsExtra.outputJson(path.join(root, '.workspai/reports/workspace-model.json'), {
+        projects,
+      });
+      noGateMock();
+      const report = await runWorkspaceStage({
+        workspacePath: root,
+        stage: 'test',
+        scope: `project:${identities[1]!.id}`,
+        planOnly: true,
+        json: true,
+      });
+      expect(report.summary.selectedCount).toBe(1);
+      expect(report.projects.find((project) => project.selected)?.path).toBe(b);
+      await expect(
+        runWorkspaceStage({
+          workspacePath: root,
+          stage: 'test',
+          scope: 'project:shared',
+          planOnly: true,
+          json: true,
+        })
+      ).rejects.toThrow('scope is ambiguous');
+    } finally {
+      await Promise.all([fsExtra.remove(root), fsExtra.remove(external)]);
+    }
   });
 
   it('gates a scoped run using only its project Doctor, without workspace release gates', async () => {
@@ -1138,49 +1185,84 @@ describe('workspace-run', { timeout: 30_000 }, () => {
     }
   );
 
-  it('expands affected set with blast-radius dependency graph', async () => {
-    const workspacePath = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'rk-workspace-run-'));
-    await createProject(workspacePath, 'apps/api-a');
-    await createProject(workspacePath, 'apps/api-b');
-    await fsExtra.ensureDir(path.join(workspacePath, '.rapidkit'));
-    await fsExtra.writeJSON(
-      path.join(workspacePath, '.rapidkit', 'workspace-dependency-graph.json'),
-      {
-        projects: [
-          { path: 'apps/api-a', dependsOn: [] },
-          { path: 'apps/api-b', dependsOn: ['apps/api-a'] },
-        ],
+  it.each(['independent', 'legacy-file-only', 'stale'] as const)(
+    'uses canonical graph authority for blast radius (%s)',
+    async (mode) => {
+      const workspacePath = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'rk-workspace-run-'));
+      await createProject(workspacePath, 'apps/api-a');
+      await createProject(workspacePath, 'apps/api-b');
+      await fsExtra.ensureDir(path.join(workspacePath, '.rapidkit'));
+      await fsExtra.writeJSON(
+        path.join(workspacePath, '.rapidkit', 'workspace-dependency-graph.json'),
+        {
+          projects: [
+            { path: 'apps/api-a', dependsOn: [] },
+            { path: 'apps/api-b', dependsOn: ['apps/api-a'] },
+          ],
+        }
+      );
+
+      if (mode === 'stale') {
+        await fsExtra.outputJson(path.join(workspacePath, '.rapidkit/workspace.contract.json'), {
+          projects: [
+            { slug: 'a', relativePath: 'apps/api-a', contracts: { dependsOn: [] } },
+            { slug: 'b', relativePath: 'apps/api-b', contracts: { dependsOn: ['a'] } },
+          ],
+        });
       }
-    );
 
-    const execaMock = execa as unknown as ReturnType<typeof vi.fn>;
-    execaMock.mockImplementation(async (_cmd: string, args: string[]) => {
-      if (args.includes('diff')) {
-        return { exitCode: 0, stdout: 'apps/api-a/src/users.ts\n', stderr: '' };
-      }
-      if (args.includes('test')) {
-        return { exitCode: 0, stdout: 'ok', stderr: '' };
-      }
-      return { exitCode: 0, stdout: '{}', stderr: '' };
-    });
+      const snapshot =
+        mode === 'independent'
+          ? {
+              status: 'hit',
+              model: {
+                projects: [
+                  { name: 'api-a', path: 'apps/api-a' },
+                  { name: 'api-b', path: 'apps/api-b' },
+                ],
+              },
+              graph: {
+                projectTopology: { edges: [] },
+                entities: [
+                  { id: 'a', projectId: 'api-a' },
+                  { id: 'b', projectId: 'api-b' },
+                ],
+                relations: [{ from: 'b', to: 'a', kind: 'imports' }],
+              },
+            }
+          : { status: 'miss', reason: mode === 'stale' ? 'live-input-mismatch' : 'missing-graph' };
+      vi.spyOn(graphSnapshot, 'readWorkspaceKnowledgeGraphSnapshot').mockResolvedValue(
+        snapshot as Awaited<ReturnType<typeof graphSnapshot.readWorkspaceKnowledgeGraphSnapshot>>
+      );
+      const execaMock = execa as unknown as ReturnType<typeof vi.fn>;
+      execaMock.mockImplementation(async (_cmd: string, args: string[]) => {
+        if (args.includes('diff')) {
+          return { exitCode: 0, stdout: 'apps/api-a/src/users.ts\n', stderr: '' };
+        }
+        if (args.includes('test')) {
+          return { exitCode: 0, stdout: 'ok', stderr: '' };
+        }
+        return { exitCode: 0, stdout: '{}', stderr: '' };
+      });
 
-    const report = await runWorkspaceStage({
-      workspacePath,
-      stage: 'test',
-      affected: true,
-      blastRadius: true,
-      enforceGates: false,
-      json: true,
-    });
+      const report = await runWorkspaceStage({
+        workspacePath,
+        stage: 'test',
+        affected: true,
+        blastRadius: true,
+        enforceGates: false,
+        json: true,
+      });
 
-    expect(
-      report.projects.filter((item) => item.selected).map((item) => item.relativePath)
-    ).toEqual(['apps/api-a', 'apps/api-b']);
-    expect(report.summary.selectedCount).toBe(2);
-    expect(report.summary.passed).toBe(2);
+      expect(
+        report.projects.filter((item) => item.selected).map((item) => item.relativePath)
+      ).toEqual(mode === 'independent' ? ['apps/api-a', 'apps/api-b'] : ['apps/api-a']);
+      expect(report.summary.selectedCount).toBe(mode === 'independent' ? 2 : 1);
+      expect(report.summary.passed).toBe(mode === 'independent' ? 2 : 1);
 
-    await fsExtra.remove(workspacePath);
-  });
+      await fsExtra.remove(workspacePath);
+    }
+  );
 
   it('expands affected set with workspace contract dependencies and events', async () => {
     const workspacePath = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'rk-workspace-run-'));
@@ -1382,6 +1464,21 @@ describe('workspace-run', { timeout: 30_000 }, () => {
       }
     );
 
+    vi.spyOn(graphSnapshot, 'readWorkspaceKnowledgeGraphSnapshot').mockResolvedValue({
+      status: 'hit',
+      model: {
+        projects: [
+          { name: 'a', path: 'apps/api-a' },
+          { name: 'b', path: 'apps/api-b' },
+        ],
+      },
+      graph: {
+        projectTopology: { edges: [{ from: 'b', to: 'a' }] },
+        entities: [],
+        relations: [],
+      },
+    } as unknown as Awaited<ReturnType<typeof graphSnapshot.readWorkspaceKnowledgeGraphSnapshot>>);
+
     const execaMock = execa as unknown as ReturnType<typeof vi.fn>;
     execaMock.mockImplementation(async (_cmd: string, args: string[]) => {
       if (args.includes('diff')) {
@@ -1440,7 +1537,7 @@ describe('workspace-run', { timeout: 30_000 }, () => {
     await fsExtra.remove(workspacePath);
   });
 
-  it('blast-radius graph invalid JSON: falls back to affected set with graphStatus=invalid', async () => {
+  it('ignores an invalid obsolete dependency graph file when canonical graph is missing', async () => {
     const workspacePath = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'rk-workspace-run-'));
     await createProject(workspacePath, 'apps/api-a');
     await fsExtra.ensureDir(path.join(workspacePath, '.rapidkit'));
@@ -1467,7 +1564,7 @@ describe('workspace-run', { timeout: 30_000 }, () => {
       json: true,
     });
 
-    expect(report.selection.graphStatus).toBe('invalid');
+    expect(report.selection.graphStatus).toBe('missing');
 
     await fsExtra.remove(workspacePath);
   });

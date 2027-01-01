@@ -39,16 +39,20 @@ describe('workspace git observation', () => {
 
   it('strips host Git worktree variables from fixture process environments', async () => {
     const { buildCleanGitEnv: buildScriptGitEnv } = await import('../../scripts/clean-git-env.mjs');
-    const cleaned = buildScriptGitEnv({
+    const hookEnvironment = {
       GIT_DIR: '/tmp/host.git',
       GIT_WORK_TREE: '/tmp/host',
       GIT_INDEX_FILE: '/tmp/host.index',
+      GIT_CONFIG_PARAMETERS: "'core.worktree'='/tmp/host'",
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.worktree',
+      GIT_CONFIG_VALUE_0: '/tmp/host',
+      GIT_IMPLICIT_WORK_TREE: '1',
+      GIT_NO_REPLACE_OBJECTS: '1',
       PATH: '/usr/bin',
-    });
-    expect(cleaned.GIT_DIR).toBeUndefined();
-    expect(cleaned.GIT_WORK_TREE).toBeUndefined();
-    expect(cleaned.GIT_INDEX_FILE).toBeUndefined();
-    expect(cleaned.PATH).toBe('/usr/bin');
+    };
+    expect(buildScriptGitEnv(hookEnvironment)).toEqual({ PATH: '/usr/bin' });
+    expect(buildCleanGitEnv(hookEnvironment)).toEqual({ PATH: '/usr/bin' });
   });
 
   it('keeps the adversarial workspace-intelligence fixture off the host worktree', async () => {

@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
+import { loadNodeBundledGraphNativePort } from '../../src/adapters/node/index.js';
 
 import {
   GRAPH_FACT_BATCH_CONTRACT,
@@ -27,6 +31,11 @@ import type {
   GraphWorkerTaskRequest,
   GraphWorkerTaskResult,
 } from '../../src/ports/index.js';
+import {
+  disposeResidentSessions,
+  residentBuildObservations,
+} from '../../src/application/native-partition-session.js';
+import { encodeGraphPartitionIdentity } from '../../src/conformance/portable-identifier-codec.js';
 import {
   createPackageJsonProvider,
   createRepositoryFilesProvider,
@@ -68,10 +77,12 @@ function ports(
   contents: Readonly<Record<string, string>> = { [input.locator]: 'export const ok = 1;' }
 ): GraphProductHostPorts {
   return {
+    loadNative: loadNodeBundledGraphNativePort,
     clock: { now: () => new Date('2026-09-09T12:00:00.000Z') },
     digest: {
       algorithm: 'sha256',
       digest: async (value) => createHash('sha256').update(value).digest('hex'),
+      digestSync: (value) => createHash('sha256').update(value).digest('hex'),
     },
     cancellation: { aborted: false, throwIfAborted: () => undefined },
     scheduler: { yield: async () => undefined },
@@ -230,9 +241,11 @@ describe('buildRepoGraph', () => {
   it('extracts evidence-backed literal routes across supported framework surfaces', async () => {
     const contents = {
       'src/server.ts':
-        "// router.get('/commented-out', handler);\nrouter.get('/node-health', handler);\nrouter.get(dynamicRoute, handler);\n",
-      'api.py': "@app.post('/python-orders')\ndef orders(): pass\n",
-      'main.go': 'package main\nfunc routes() { router.DELETE("/go-items/:id", handler) }\n',
+        "import express from 'express';\nconst router = express.Router();\n// router.get('/commented-out', handler);\nrouter.get('/node-health', handler);\nrouter.get(dynamicRoute, handler);\n",
+      'api.py':
+        "from flask import Flask\napp = Flask(__name__)\n@app.post('/python-orders')\ndef orders(): pass\n",
+      'main.go':
+        'package main\nimport "net/http"\nfunc routes() { http.HandleFunc("/go-items/:id", handler) }\n',
       'Api.java': '@PutMapping("/java-users/{id}")\nvoid update() {}\n',
       'Program.cs': 'app.MapPatch("/dotnet-jobs/{id}", Handler);\n',
     };
@@ -272,8 +285,155 @@ describe('buildRepoGraph', () => {
     );
   });
 
+  it('preserves real provider observation time across an unchanged rebuild', async () => {
+    const journal = mkdtempSync(join(tmpdir(), 'workspai-journal-'));
+    const snapshot = mkdtempSync(join(tmpdir(), 'workspai-snapshot-'));
+    const previousJournal = process.env.WORKSPAI_GRAPH_JOURNAL_ROOT;
+    const previousSnapshot = process.env.WORKSPAI_GRAPH_SNAPSHOT_ROOT;
+    const previousKernel = process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL;
+    process.env.WORKSPAI_GRAPH_JOURNAL_ROOT = journal;
+    process.env.WORKSPAI_GRAPH_SNAPSHOT_ROOT = snapshot;
+    process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL = '1';
+    let millis = Date.parse('2026-09-22T00:00:00.000Z');
+    const contents: Record<string, string> = {
+      'src/a.ts': 'export const a = 1;\n',
+      'src/b.ts': 'export const b = 2;\n',
+    };
+    const inputFor = (locator: string): GraphProviderInput => {
+      const content = contents[locator] ?? '';
+      const bytes = new TextEncoder().encode(content);
+      return {
+        locator,
+        mediaType: 'text/typescript',
+        byteLength: bytes.byteLength,
+        digest: { algorithm: 'sha256', value: createHash('sha256').update(bytes).digest('hex') },
+      };
+    };
+    const base = ports([], contents);
+    const host: GraphProductHostPorts = {
+      ...base,
+      clock: { now: () => new Date(millis) },
+      fileSource: {
+        inventory: async () => {
+          const inputs = [inputFor('src/a.ts'), inputFor('src/b.ts')];
+          return {
+            status: 'complete',
+            inputs,
+            diagnostics: [],
+            omittedFiles: 0,
+            omittedBytes: 0,
+            unknownZones: [],
+            unsupportedZones: [],
+          };
+        },
+        read: (root, requested, options) => base.fileSource.read(root, requested, options),
+      },
+    };
+    const build = () =>
+      buildRepoGraph({
+        ...request(createStandardRepositoryProviders(), host),
+        ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+      });
+    try {
+      const first = await build();
+      const opened = residentBuildObservations().at(-1);
+      expect(first.nativeSnapshot).toBeDefined();
+      expect(opened?.encodedPartitions).toBeGreaterThan(0);
+      const snapshotId = first.nativeSnapshot?.snapshotId;
+      millis += 60_000;
+      const second = await build();
+      const warmed = residentBuildObservations().at(-1);
+      expect(second.nativeSnapshot?.snapshotId).toBe(snapshotId);
+      expect(warmed?.encodedPartitions).toBe(0);
+      expect(warmed?.boundaryBytes).toBe(0);
+      expect(warmed?.recomputed).toBe(false);
+      expect(warmed?.snapshotIno).toBe(opened?.snapshotIno);
+      contents['src/b.ts'] = 'export const b = 3;\n';
+      const third = await build();
+      const edited = residentBuildObservations().at(-1);
+      expect(third.nativeSnapshot).toBeDefined();
+      const identitiesFor = (locator: string) =>
+        new Set(
+          third.providers.map((provider) =>
+            encodeGraphPartitionIdentity(provider.provider.id, provider.provider.version, [locator])
+          )
+        );
+      const changedFileIds = identitiesFor('src/b.ts');
+      const unchangedFileIds = identitiesFor('src/a.ts');
+      const receiptIds = identitiesFor('synthetic:receipt');
+      expect(edited?.encodedPartitionIds.some((id) => changedFileIds.has(id))).toBe(true);
+      expect(edited?.encodedPartitionIds.some((id) => unchangedFileIds.has(id))).toBe(false);
+      expect(
+        edited?.encodedPartitionIds.every((id) => changedFileIds.has(id) || receiptIds.has(id))
+      ).toBe(true);
+    } finally {
+      await disposeResidentSessions();
+      if (previousJournal === undefined) delete process.env.WORKSPAI_GRAPH_JOURNAL_ROOT;
+      else process.env.WORKSPAI_GRAPH_JOURNAL_ROOT = previousJournal;
+      if (previousSnapshot === undefined) delete process.env.WORKSPAI_GRAPH_SNAPSHOT_ROOT;
+      else process.env.WORKSPAI_GRAPH_SNAPSHOT_ROOT = previousSnapshot;
+      if (previousKernel === undefined) delete process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL;
+      else process.env.WORKSPAI_GRAPH_COMPOSE_KERNEL = previousKernel;
+      rmSync(journal, { recursive: true, force: true });
+      rmSync(snapshot, { recursive: true, force: true });
+    }
+  });
+
+  it('does not treat ordinary Map.get or headers.get as unsupported routes', async () => {
+    const source =
+      'const headers = new Headers();\nheaders.get("content-type");\nconst values = new Map<string, string>();\nvalues.get("id");\n';
+    const sourceInput: GraphProviderInput = {
+      locator: 'src/util.ts',
+      mediaType: 'text/typescript',
+      byteLength: new TextEncoder().encode(source).byteLength,
+      digest: {
+        algorithm: 'sha256',
+        value: createHash('sha256').update(source).digest('hex'),
+      },
+    };
+    const result = await buildRepoGraph({
+      ...request(
+        createStandardRepositoryProviders(),
+        ports([sourceInput], { 'src/util.ts': source })
+      ),
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+    });
+
+    expect(result.graph?.nodes.some((node) => node.kind === 'endpoint')).toBe(false);
+    expect(result.quality.unknownZones).not.toContainEqual(
+      expect.objectContaining({ code: 'graph.dynamic-route-unsupported' })
+    );
+  });
+
+  it('admits an ASP.NET root route as a non-empty endpoint identity', async () => {
+    const source = 'app.MapGet("/", () => Results.Ok());\napp.MapHealthChecks("/health/live");\n';
+    const sourceInput: GraphProviderInput = {
+      locator: 'Program.cs',
+      mediaType: 'text/plain',
+      byteLength: new TextEncoder().encode(source).byteLength,
+      digest: {
+        algorithm: 'sha256',
+        value: createHash('sha256').update(source).digest('hex'),
+      },
+    };
+    const result = await buildRepoGraph({
+      ...request(
+        createStandardRepositoryProviders(),
+        ports([sourceInput], { 'Program.cs': source })
+      ),
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+    });
+
+    const endpoints = result.graph?.nodes.filter((node) => node.kind === 'endpoint') ?? [];
+    expect(endpoints.length).toBeGreaterThanOrEqual(1);
+    expect(result.quality.unknownZones).not.toContainEqual(
+      expect.objectContaining({ code: 'graph.literal-route-identity-unsupported' })
+    );
+  });
+
   it('marks computed routes unknown instead of inventing an endpoint', async () => {
-    const source = 'router.get(routeFromConfiguration, handler);\n';
+    const source =
+      "import express from 'express';\nconst router = express.Router();\nrouter.get(routeFromConfiguration, handler);\n";
     const sourceInput: GraphProviderInput = {
       locator: 'src/server.ts',
       mediaType: 'text/typescript',
@@ -295,6 +455,205 @@ describe('buildRepoGraph', () => {
     expect(result.graph?.nodes.some((node) => node.kind === 'endpoint')).toBe(false);
     expect(result.quality.unknownZones).toContainEqual(
       expect.objectContaining({ code: 'graph.dynamic-route-unsupported' })
+    );
+  });
+
+  it('binds aliased Express routers and does not omit their dynamic paths', async () => {
+    const source =
+      "import express from 'express';\nconst api = express.Router();\napi.get('/items', handler);\napi.get(routeFromConfig, handler);\n";
+    const sourceInput: GraphProviderInput = {
+      locator: 'src/api.ts',
+      mediaType: 'text/typescript',
+      byteLength: new TextEncoder().encode(source).byteLength,
+      digest: {
+        algorithm: 'sha256',
+        value: createHash('sha256').update(source).digest('hex'),
+      },
+    };
+    const result = await buildRepoGraph({
+      ...request(
+        createStandardRepositoryProviders(),
+        ports([sourceInput], { 'src/api.ts': source })
+      ),
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+    });
+
+    expect(result.graph?.nodes.some((node) => node.kind === 'endpoint')).toBe(true);
+    expect(result.quality.unknownZones).toContainEqual(
+      expect.objectContaining({
+        code: 'graph.dynamic-route-unsupported',
+        scope: 'src/api.ts',
+      })
+    );
+    expect(result.quality.unknownZones).not.toContainEqual(
+      expect.objectContaining({ code: 'graph.route-receiver-unproven' })
+    );
+  });
+
+  it('binds require() and named Router construction as proven receivers', async () => {
+    const source =
+      "import * as express from 'express';\nconst { Router } = require('express');\nconst app = express();\nconst api = Router();\napp.get('/star-health', handler);\napi.post('/named-items', handler);\n";
+    const sourceInput: GraphProviderInput = {
+      locator: 'src/require.ts',
+      mediaType: 'text/javascript',
+      byteLength: new TextEncoder().encode(source).byteLength,
+      digest: {
+        algorithm: 'sha256',
+        value: createHash('sha256').update(source).digest('hex'),
+      },
+    };
+    const result = await buildRepoGraph({
+      ...request(
+        createStandardRepositoryProviders(),
+        ports([sourceInput], { 'src/require.ts': source })
+      ),
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+    });
+    expect(
+      result.graph?.nodes.filter((node) => node.kind === 'endpoint').length
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('binds require()() factory invocation as a proven Express or Fastify receiver', async () => {
+    const source =
+      "const app = require('express')();\nconst server = require('fastify')({ logger: true });\napp.get('/health', handler);\nserver.get('/ready', handler);\n";
+    const sourceInput: GraphProviderInput = {
+      locator: 'src/cjs-app.ts',
+      mediaType: 'text/javascript',
+      byteLength: new TextEncoder().encode(source).byteLength,
+      digest: {
+        algorithm: 'sha256',
+        value: createHash('sha256').update(source).digest('hex'),
+      },
+    };
+    const result = await buildRepoGraph({
+      ...request(
+        createStandardRepositoryProviders(),
+        ports([sourceInput], { 'src/cjs-app.ts': source })
+      ),
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+    });
+    expect(
+      result.graph?.nodes.filter((node) => node.kind === 'endpoint').length
+    ).toBeGreaterThanOrEqual(2);
+    expect(result.quality.unknownZones).not.toContainEqual(
+      expect.objectContaining({ code: 'graph.route-receiver-unproven' })
+    );
+  });
+
+  it('binds chained factory and constructor HTTP calls from import evidence', async () => {
+    const contents = {
+      'src/express-chain.ts':
+        "import express from 'express';\nexpress().get('/express-chain', handler);\nexpress.Router().post('/express-router', handler);\nconst app = express();\napp.get('/fluent-get', handler).post('/fluent-post', handler);\n",
+      'src/hono-chain.ts':
+        "import { Hono } from 'hono';\nnew Hono().get('/hono-chain', handler);\n",
+      'src/hono-generic.ts':
+        "import { Hono } from 'hono';\nconst app = new Hono<{ Variables: { id: string } }>();\napp.get('/hono-generic', handler);\n",
+      'src/cjs-chain.ts': "require('express')().get('/cjs-chain', handler);\n",
+    };
+    const inputs = Object.entries(contents).map(([locator, content]) => ({
+      locator,
+      mediaType: 'text/plain',
+      byteLength: new TextEncoder().encode(content).byteLength,
+      digest: {
+        algorithm: 'sha256' as const,
+        value: createHash('sha256').update(content).digest('hex'),
+      },
+    }));
+    const result = await buildRepoGraph({
+      ...request(createStandardRepositoryProviders(), ports(inputs, contents)),
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+    });
+    expect(
+      result.graph?.nodes.filter((node) => node.kind === 'endpoint').length
+    ).toBeGreaterThanOrEqual(7);
+    expect(result.quality.unknownZones).not.toContainEqual(
+      expect.objectContaining({ code: 'graph.route-receiver-unproven' })
+    );
+  });
+
+  it('keeps nested Hono generics proven without treating store calls as routes', async () => {
+    const contents = {
+      'src/hono-nested.ts':
+        "import { Hono } from 'hono';\n" +
+        'type Env<T> = { Variables: { value: T }; Bindings: Record<string, T> };\n' +
+        'const app = new Hono<Env<{ id: string; tags: string[] }>>();\n' +
+        "app.get('/nested', requireUser, nestedHandler);\n" +
+        "app.post('/inline', async (context) => context.json({ ok: true }));\n",
+      'src/store.ts': 'const store = createStore();\n' + 'store.get(routeFromConfig, value);\n',
+    };
+    const inputs = Object.entries(contents).map(([locator, content]) => ({
+      locator,
+      mediaType: 'text/typescript',
+      byteLength: new TextEncoder().encode(content).byteLength,
+      digest: {
+        algorithm: 'sha256' as const,
+        value: createHash('sha256').update(content).digest('hex'),
+      },
+    }));
+    const result = await buildRepoGraph({
+      ...request(createStandardRepositoryProviders(), ports(inputs, contents)),
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+    });
+
+    expect(result.graph?.nodes.filter((node) => node.kind === 'endpoint')).toHaveLength(2);
+    expect(result.quality.unknownZones).not.toContainEqual(
+      expect.objectContaining({ code: 'graph.route-receiver-unproven', scope: 'src/store.ts' })
+    );
+  });
+
+  it('does not invent Python or Go routes from unproven receiver names', async () => {
+    const contents = {
+      'api.py': "@app.get('/python-unproven')\ndef orders(): pass\n",
+      'main.go': 'package main\nfunc routes() { router.GET("/go-unproven", handler) }\n',
+    };
+    const inputs = Object.entries(contents).map(([locator, content]) => ({
+      locator,
+      mediaType: 'text/plain',
+      byteLength: new TextEncoder().encode(content).byteLength,
+      digest: {
+        algorithm: 'sha256' as const,
+        value: createHash('sha256').update(content).digest('hex'),
+      },
+    }));
+    const result = await buildRepoGraph({
+      ...request(createStandardRepositoryProviders(), ports(inputs, contents)),
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+    });
+    expect(result.graph?.nodes.some((node) => node.kind === 'endpoint')).toBe(false);
+    expect(result.quality.unknownZones).toContainEqual(
+      expect.objectContaining({ code: 'graph.route-receiver-unproven', scope: 'api.py' })
+    );
+    expect(result.quality.unknownZones).toContainEqual(
+      expect.objectContaining({ code: 'graph.route-receiver-unproven', scope: 'main.go' })
+    );
+  });
+
+  it('does not mark uncertain route-shaped calls complete and does not invent endpoints', async () => {
+    const source = 'const api = createSurface();\napi.get(routeFromConfig, handler);\n';
+    const sourceInput: GraphProviderInput = {
+      locator: 'src/surface.ts',
+      mediaType: 'text/typescript',
+      byteLength: new TextEncoder().encode(source).byteLength,
+      digest: {
+        algorithm: 'sha256',
+        value: createHash('sha256').update(source).digest('hex'),
+      },
+    };
+    const result = await buildRepoGraph({
+      ...request(
+        createStandardRepositoryProviders(),
+        ports([sourceInput], { 'src/surface.ts': source })
+      ),
+      ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
+    });
+
+    expect(result.graph?.nodes.some((node) => node.kind === 'endpoint')).toBe(false);
+    expect(result.quality.unknownZones).toContainEqual(
+      expect.objectContaining({
+        code: 'graph.route-receiver-unproven',
+        scope: 'src/surface.ts',
+      })
     );
   });
 
@@ -342,6 +701,22 @@ describe('buildRepoGraph', () => {
     if (!result.graph) throw new Error(JSON.stringify(result.diagnostics, null, 2));
 
     expect(result.status).toBe('complete');
+    expect(result.metrics.compositionTimings).toEqual(
+      expect.objectContaining({
+        admitMs: expect.any(Number),
+        workerMs: expect.any(Number),
+        semanticDigestMs: expect.any(Number),
+        edgeProofMs: expect.any(Number),
+        contentDigestMs: expect.any(Number),
+      })
+    );
+    expect(result.metrics.providerTimings?.length).toBeGreaterThan(0);
+    expect(result.metrics.phaseTimings?.some((timing) => timing.phase === 'inventory')).toBe(true);
+    expect(result.metrics.phaseTimings?.some((timing) => timing.phase === 'composition')).toBe(
+      true
+    );
+    expect(result.metrics.cacheHits).toBeGreaterThanOrEqual(0);
+    expect(result.metrics.cacheMisses).toBeGreaterThanOrEqual(0);
     expect(result.graph.nodes).toContainEqual(expect.objectContaining({ kind: 'branch' }));
     expect(result.graph.edges).toContainEqual(
       expect.objectContaining({ relation: 'contains', state: 'accepted' })
@@ -459,7 +834,14 @@ describe('buildRepoGraph', () => {
       })
     );
     expect(result.graph.nodes.filter((node) => node.kind === 'test')).toHaveLength(3);
-    expect(read).not.toHaveBeenCalled();
+    expect(read.mock.calls.map((call) => call[1]?.locator).sort()).toEqual([
+      '.github/workflows/ci.yml',
+      'Dockerfile',
+      'contracts/openapi.yaml',
+    ]);
+    expect(
+      read.mock.calls.every((call) => !String(call[1]?.locator ?? '').includes('fixture'))
+    ).toBe(true);
   });
 
   it('links static source imports to local files and external module specifiers', async () => {
@@ -484,8 +866,7 @@ describe('buildRepoGraph', () => {
       ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
     });
     if (!result.graph) throw new Error(JSON.stringify(result.diagnostics, null, 2));
-
-    expect(result).toMatchObject({ status: 'complete', metrics: { providerFacts: 7 } });
+    expect(result).toMatchObject({ status: 'complete', metrics: { providerFacts: 10 } });
     const importEdges = result.graph.edges.filter((edge) => edge.relation === 'imports');
     expect(importEdges).toHaveLength(2);
     expect(result.graph.nodes).toContainEqual(expect.objectContaining({ kind: 'module' }));
@@ -575,7 +956,7 @@ describe('buildRepoGraph', () => {
       request(createStandardRepositoryProviders(), ports([sourceInput], { 'src/index.ts': source }))
     );
 
-    expect(result.status).toBe('partial');
+    expect(result.status).toBe('complete');
     expect(result.quality.unknownZones).toContainEqual(
       expect.objectContaining({ code: 'graph.ecmascript-dynamic-import-unsupported' })
     );
@@ -861,6 +1242,8 @@ describe('buildRepoGraph', () => {
 
       expect(result.status).toBe(status);
       expect(result.quality.unknownZones).toHaveLength(1);
+      expect(result.metrics.omittedFiles).toBe(1);
+      expect(result.metrics.omittedBytes).toBe(10);
       expect(detect).not.toHaveBeenCalled();
     }
   );

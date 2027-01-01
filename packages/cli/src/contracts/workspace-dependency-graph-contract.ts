@@ -14,6 +14,10 @@
  */
 export const WORKSPACE_DEPENDENCY_GRAPH_SCHEMA_VERSION = 'workspace-dependency-graph.v1' as const;
 
+/** Stable cross-target ordering used by the Rust topology engine. */
+export const WORKSPACE_DEPENDENCY_GRAPH_ORDERING_POLICY_VERSION =
+  'workspai.workspace-topology-order.v1' as const;
+
 /**
  * Typed relationship between two projects. Aligned with the JSON schema
  * `edges.items.properties.kind.enum`.
@@ -145,6 +149,8 @@ export type WorkspaceDependencyGraphDiagnostic = {
 
 export type WorkspaceDependencyGraph = {
   schemaVersion: typeof WORKSPACE_DEPENDENCY_GRAPH_SCHEMA_VERSION;
+  /** Present on graphs finalized by the independent Rust engine. */
+  orderingPolicy?: typeof WORKSPACE_DEPENDENCY_GRAPH_ORDERING_POLICY_VERSION;
   generatedAt: string;
   nodes: WorkspaceGraphNode[];
   edges: WorkspaceGraphEdge[];

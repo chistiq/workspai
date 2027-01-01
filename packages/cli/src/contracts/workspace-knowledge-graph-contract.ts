@@ -1,3 +1,7 @@
+import type {
+  WorkspaceKnowledgeGraphGeneration,
+  WorkspaceKnowledgeGraphIntegrity,
+} from '../workspace-knowledge-graph-generation.js';
 import type { WorkspaceDependencyGraph } from './workspace-dependency-graph-contract.js';
 
 import {
@@ -209,6 +213,8 @@ export type WorkspaceKnowledgeGraphInputFingerprint = {
 export type WorkspaceKnowledgeGraph = {
   schemaVersion: typeof WORKSPACE_KNOWLEDGE_GRAPH_SCHEMA_VERSION;
   generatedAt: string;
+  generation?: WorkspaceKnowledgeGraphGeneration;
+  integrity?: WorkspaceKnowledgeGraphIntegrity;
   source: {
     /** The integrated CLI always derives the graph from the canonical Workspace Model. */
     kind: 'workspace-model';

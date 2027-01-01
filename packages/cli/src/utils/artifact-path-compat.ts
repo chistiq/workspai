@@ -4,7 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, link, open } from 'node:fs/promises';
 import fsExtra from 'fs-extra';
 import { assertWorkspaceArtifactContract } from '../contracts/artifact-contract-registry.js';
-import { WORKSPACE_SUPPLEMENTAL_ARTIFACTS } from '../contracts/workspace-intelligence-runtime-registry.js';
+import {
+  WORKSPACE_INTELLIGENCE_ARTIFACTS,
+  WORKSPACE_SUPPLEMENTAL_ARTIFACTS,
+} from '../contracts/workspace-intelligence-runtime-registry.js';
+import { replaceExistingPathWithTemporary } from './atomic-file-replace.js';
+import { ArtifactByteLimitError, writeJsonFrames } from './write-json-frames.js';
 import { toLegacyRapidkitArtifactPath, toWorkspaiArtifactPath } from './workspace-paths.js';
 
 function assertWorkspaceContainedPath(workspacePath: string, relativePath: string): string {
@@ -389,18 +394,7 @@ async function replaceArtifactAtomically(
     if (Number.isFinite(testDelayMs) && testDelayMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(testDelayMs, 30_000)));
     }
-    try {
-      await fsExtra.rename(temporaryPath, primaryPath);
-      markChanged?.();
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'EEXIST' && code !== 'EPERM') {
-        throw error;
-      }
-      // Overwrite may remove the primary before the move itself succeeds.
-      markChanged?.();
-      await fsExtra.move(temporaryPath, primaryPath, { overwrite: true });
-    }
+    await replaceExistingPathWithTemporary(temporaryPath, primaryPath, markChanged);
   } finally {
     await fsExtra.remove(temporaryPath).catch(() => undefined);
   }
@@ -523,6 +517,33 @@ export async function firstExistingWorkspaceArtifactPath(
   return null;
 }
 
+// Graph snapshots are machine data. Keep indentation out of the byte budget
+// and reject oversized replacements while the previous snapshot can be restored.
+async function writeArtifactFrames(temporaryPath: string, relativePath: string, payload: unknown) {
+  const normalized = path.posix.normalize(toWorkspaiArtifactPath(relativePath.trim()));
+  if (normalized !== WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph)
+    return writeJsonFrames(temporaryPath, payload);
+  const { GRAPH_WORKSPACE_SNAPSHOT_MAX_BYTES } = await import('../graph-package-runtime.js');
+  try {
+    await writeJsonFrames(temporaryPath, payload, {
+      compact: true,
+      maxBytes: GRAPH_WORKSPACE_SNAPSHOT_MAX_BYTES,
+    });
+  } catch (error) {
+    if (error instanceof ArtifactByteLimitError) {
+      const guidance =
+        GRAPH_WORKSPACE_SNAPSHOT_MAX_BYTES < 2 * 1024 ** 3
+          ? 'Reduce graph scope or use a Node heap of at least 8 GiB for snapshots up to 2 GiB.'
+          : 'Reduce graph scope and retry.';
+      throw new Error(
+        `Workspace graph snapshot exceeds the ${GRAPH_WORKSPACE_SNAPSHOT_MAX_BYTES} byte limit. ${guidance}`,
+        { cause: error }
+      );
+    }
+    throw error;
+  }
+}
+
 export async function writeWorkspaceArtifactJson(
   workspacePath: string,
   relativePath: string,
@@ -532,7 +553,7 @@ export async function writeWorkspaceArtifactJson(
   const primaryPath = resolveWorkspaceArtifactPath(workspacePath, relativePath);
 
   await replaceArtifactAtomically(workspacePath, primaryPath, (temporaryPath) =>
-    fsExtra.writeJson(temporaryPath, payload, { spaces: 2 })
+    writeArtifactFrames(temporaryPath, relativePath, payload)
   );
 
   emitActivityArtifact({ workspacePath, relativePath });
@@ -630,7 +651,8 @@ export async function writeWorkspaceArtifactJsonSetAcrossRoots(
         await replaceArtifactAtomically(
           artifact.rootPath,
           artifact.path,
-          (temporaryPath) => fsExtra.writeJson(temporaryPath, artifact.payload, { spaces: 2 }),
+          (temporaryPath) =>
+            writeArtifactFrames(temporaryPath, artifact.relativePath, artifact.payload),
           () => {
             preimages[index].changed = true;
           }

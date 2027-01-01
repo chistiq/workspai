@@ -75,7 +75,7 @@ import {
 import { readWorkspaceContract } from './utils/workspace-contract.js';
 import { firstExistingWorkspaceArtifactPath } from './utils/artifact-path-compat.js';
 import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
-import { assertWorkspaceKnowledgeGraphSourceBinding } from './workspace-knowledge-graph.js';
+import { readWorkspaceKnowledgeGraphSnapshot } from './workspace-knowledge-graph-snapshot.js';
 import { resolveRepositoryLocalSymlinkFile } from './utils/repository-local-symlink.js';
 import {
   buildWorkspaceModel,
@@ -741,25 +741,10 @@ async function resolveGraphForOperationalSkills(
   workspacePath: string,
   model: WorkspaceModel
 ): Promise<WorkspaceKnowledgeGraph | null> {
-  const graphPath = await firstExistingWorkspaceArtifactPath(
-    workspacePath,
-    WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph
-  );
-  if (!graphPath) return null;
-  try {
-    const raw = (await fsExtra.readJson(graphPath)) as Record<string, unknown>;
-    assertWorkspaceArtifactContract(
-      WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph,
-      raw,
-      graphPath
-    );
-    const graph = raw as WorkspaceKnowledgeGraph;
-    if (graph.proofs.some((proof) => proof.freshness === 'stale')) return null;
-    assertWorkspaceKnowledgeGraphSourceBinding(graph, model);
-    return graph;
-  } catch {
-    return null;
-  }
+  const snapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath, {
+    expectedModel: model,
+  });
+  return snapshot.status === 'hit' ? snapshot.graph : null;
 }
 
 function isSafeWorkspaceRelativePath(relativePath: string): boolean {

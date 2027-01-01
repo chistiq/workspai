@@ -1,11 +1,18 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { isOwnedImmutableGraph } from './graph-owned-immutability.js';
+import {
+  executeWorkspaceAlgorithm,
+  openWorkspaceSearchIndex,
+  openWorkspaceQueryIndex,
+} from './graph-package-workspace-algorithms.js';
 import type {
   WorkspaceKnowledgeEntity,
-  WorkspaceKnowledgeEntityKind,
   WorkspaceKnowledgeGraph,
   WorkspaceKnowledgeProof,
   WorkspaceKnowledgeRelation,
 } from './contracts/workspace-knowledge-graph-contract.js';
-import path from 'node:path';
+import { resolveGraphProjectScopeId } from './graph-project-identity.js';
 
 export const WORKSPACE_KNOWLEDGE_SEARCH_SCHEMA_VERSION = 'workspace-knowledge-search.v1' as const;
 
@@ -19,74 +26,156 @@ function normalized(value: string): string {
 }
 
 type WorkspaceKnowledgeQueryIndex = {
-  entitiesById: Map<string, WorkspaceKnowledgeEntity>;
-  relationsById: Map<string, WorkspaceKnowledgeRelation>;
-  entitiesByAlias: Map<string, WorkspaceKnowledgeEntity[]>;
+  request: Record<string, unknown>;
+  handles: Map<string, number>;
   proofsById: Map<string, WorkspaceKnowledgeProof>;
-  adjacency: Map<string, WorkspaceKnowledgePathHop[]>;
-  projectScopes: Map<string, Set<string>>;
   projectRoots: Array<{ id: string; path: string }>;
 };
 
+function entityLanguage(entity: WorkspaceKnowledgeEntity): string | null {
+  const language = entity.attributes.language;
+  return typeof language === 'string' ? normalized(language) : null;
+}
+
 /** Query indexes are scoped to an immutable graph object and discarded automatically. */
 const QUERY_INDEX_CACHE = new WeakMap<WorkspaceKnowledgeGraph, WorkspaceKnowledgeQueryIndex>();
+type SearchIndexOwnerState = {
+  ownerKey: string;
+  eligibleEntities?: WorkspaceKnowledgeEntity[];
+  eligiblePositions?: number[];
+};
+const SEARCH_INDEX_KEY_BY_GRAPH = new WeakMap<
+  WorkspaceKnowledgeGraph,
+  Map<string, SearchIndexOwnerState>
+>();
+const MAX_SEARCH_INDEX_CONTEXT_KEYS = 8;
 
+function searchIndexOwnerState(
+  graph: WorkspaceKnowledgeGraph,
+  cacheable: boolean,
+  projectId: string | undefined,
+  kind: string | undefined,
+  matchFileSymbols: boolean
+): SearchIndexOwnerState {
+  const contextKey = JSON.stringify([projectId ?? null, kind ?? null, matchFileSymbols]);
+  if (cacheable) {
+    const keys = SEARCH_INDEX_KEY_BY_GRAPH.get(graph);
+    const cached = keys?.get(contextKey);
+    if (cached && keys) {
+      // Keep host ordinal bindings aligned with the bounded native LRU.
+      keys.delete(contextKey);
+      keys.set(contextKey, cached);
+      return cached;
+    }
+  }
+  const state: SearchIndexOwnerState = {
+    ownerKey: randomUUID(),
+  };
+  if (cacheable) {
+    const keys = SEARCH_INDEX_KEY_BY_GRAPH.get(graph) ?? new Map<string, SearchIndexOwnerState>();
+    if (keys.size >= MAX_SEARCH_INDEX_CONTEXT_KEYS) {
+      const oldest = keys.keys().next().value;
+      if (oldest !== undefined) keys.delete(oldest);
+    }
+    keys.set(contextKey, state);
+    SEARCH_INDEX_KEY_BY_GRAPH.set(graph, keys);
+  }
+  return state;
+}
+
+/** Packs opaque identifiers and host presentation order; Rust owns the indexes. */
 function queryIndex(graph: WorkspaceKnowledgeGraph): WorkspaceKnowledgeQueryIndex {
   const cached = QUERY_INDEX_CACHE.get(graph);
   if (cached) return cached;
-  const relationsById = new Map(graph.relations.map((relation) => [relation.id, relation]));
-  const entitiesById = new Map(graph.entities.map((entity) => [entity.id, entity]));
-  const proofsById = new Map(graph.proofs.map((proof) => [proof.id, proof]));
-  const entitiesByAlias = new Map<string, WorkspaceKnowledgeEntity[]>();
-  const adjacency = new Map<string, WorkspaceKnowledgePathHop[]>();
-  const appendHop = (id: string, hop: WorkspaceKnowledgePathHop): void => {
-    const list = adjacency.get(id) ?? [];
-    list.push(hop);
-    adjacency.set(id, list);
+  const strings: string[] = [];
+  const handles = new Map<string, number>();
+  const intern = (value: string): number => {
+    const prior = handles.get(value);
+    if (prior !== undefined) return prior;
+    const handle = strings.length;
+    handles.set(value, handle);
+    strings.push(value);
+    return handle;
   };
-  for (const entity of graph.entities) {
-    const aliases = [
+  const entities = graph.entities.map((entity) => ({
+    id: intern(entity.id),
+    aliases: [
       entity.id,
       entity.label,
       entity.identity.key,
+      ...(entity.kind === 'file' && typeof entity.attributes.artifact === 'string'
+        ? [entity.attributes.artifact]
+        : []),
       ...(entity.kind === 'project' && entity.projectId ? [entity.projectId] : []),
       ...entity.identity.aliases,
-    ];
-    for (const alias of new Set(aliases.map(normalized))) {
-      const matches = entitiesByAlias.get(alias) ?? [];
-      matches.push(entity);
-      entitiesByAlias.set(alias, matches);
-    }
+    ].map((alias) => intern(normalized(alias))),
+    ...(entity.kind === 'project'
+      ? {
+          scopes: [entity.label, ...(entity.projectId === undefined ? [] : [entity.projectId])].map(
+            intern
+          ),
+        }
+      : {}),
+  }));
+  const relations = graph.relations.map(({ from, to }) => [intern(from), intern(to)]);
+  const entityProjects = graph.entities.map((entity) =>
+    entity.projectId === undefined ? null : intern(entity.projectId)
+  );
+  const entityKinds = graph.entities.map((entity) => intern(entity.kind));
+  const relationIds = graph.relations.map((relation) => intern(relation.id));
+  const entityProofs = graph.entities.map((entity) => entity.proofIds.map(intern));
+  const relationProofs = graph.relations.map((relation) => relation.proofIds.map(intern));
+  const proofIds = graph.proofs.map((proof) => intern(proof.id));
+  const entityOrder: number[] = [];
+  const displayEntities = graph.entities
+    .map((entity, position) => ({ entity, position }))
+    .sort(
+      (a, b) =>
+        a.entity.kind.localeCompare(b.entity.kind) || a.entity.label.localeCompare(b.entity.label)
+    );
+  let displayRank = 0;
+  let previousEntity: WorkspaceKnowledgeEntity | undefined;
+  for (const row of displayEntities) {
+    if (
+      previousEntity &&
+      (previousEntity.kind.localeCompare(row.entity.kind) ||
+        previousEntity.label.localeCompare(row.entity.label))
+    )
+      displayRank += 1;
+    entityOrder[row.position] = displayRank;
+    previousEntity = row.entity;
   }
-  for (const relation of graph.relations) {
-    appendHop(relation.from, {
-      from: relation.from,
-      to: relation.to,
-      relationId: relation.id,
-      kind: relation.kind,
-      direction: 'forward',
-      proofIds: relation.proofIds,
-    });
-    appendHop(relation.to, {
-      from: relation.to,
-      to: relation.from,
-      relationId: relation.id,
-      kind: relation.kind,
-      direction: 'reverse',
-      proofIds: relation.proofIds,
-    });
+  // ICU ordering is a host presentation contract. Send ordinal ranks once,
+  // rather than returning and re-packing the complete adjacency on every path.
+  const ordered = strings
+    .map((text, handle) => ({ text, handle }))
+    .sort((a, b) => a.text.localeCompare(b.text));
+  const order: number[] = [];
+  let rank = 0;
+  let previousText: string | undefined;
+  for (const row of ordered) {
+    if (previousText !== undefined && previousText.localeCompare(row.text) !== 0) rank += 1;
+    order[row.handle] = rank;
+    previousText = row.text;
   }
-  for (const matches of entitiesByAlias.values()) matches.sort((a, b) => a.id.localeCompare(b.id));
-  for (const hops of adjacency.values()) {
-    hops.sort((a, b) => a.to.localeCompare(b.to) || a.relationId.localeCompare(b.relationId));
-  }
-  const index = {
-    entitiesById,
-    relationsById,
-    entitiesByAlias,
-    proofsById,
-    adjacency,
-    projectScopes: new Map<string, Set<string>>(),
+  const index: WorkspaceKnowledgeQueryIndex = {
+    request: {
+      operation: 'workspace-query-index',
+      ownerKey: randomUUID(),
+      entities,
+      relations,
+      entityProjects,
+      entityKinds,
+      relationIds,
+      entityProofs,
+      relationProofs,
+      proofIds,
+      entityOrder,
+      order,
+      stringCount: strings.length,
+    },
+    handles,
+    proofsById: new Map(graph.proofs.map((proof) => [proof.id, proof])),
     projectRoots: graph.entities
       .flatMap((entity) =>
         entity.kind === 'project' && entity.projectId && typeof entity.attributes.path === 'string'
@@ -102,30 +191,110 @@ function queryIndex(graph: WorkspaceKnowledgeGraph): WorkspaceKnowledgeQueryInde
       )
       .sort((a, b) => b.path.length - a.path.length),
   };
-  QUERY_INDEX_CACHE.set(graph, index);
+  const result = openWorkspaceQueryIndex(index.request) as { ready?: unknown };
+  if (result.ready !== true) throw new Error('GRAPH_QUERY_INDEX_OPEN_RESPONSE');
+  const pending: unknown[] = isOwnedImmutableGraph(graph) ? [] : [graph];
+  const seen = new Set<object>();
+  let immutable = true;
+  while (pending.length && immutable) {
+    const value = pending.pop();
+    if (!value || typeof value !== 'object' || seen.has(value)) continue;
+    seen.add(value);
+    if (!Object.isFrozen(value)) {
+      immutable = false;
+      break;
+    }
+    for (const child of Object.values(value)) pending.push(child);
+  }
+  if (immutable) QUERY_INDEX_CACHE.set(graph, index);
   return index;
 }
 
-function projectBoundEntityIds(graph: WorkspaceKnowledgeGraph, projectId: string): Set<string> {
-  const index = queryIndex(graph);
-  const cached = index.projectScopes.get(projectId);
-  if (cached) return cached;
-  const projectEntityIds = new Set(
-    graph.entities
-      .filter(
-        (entity) =>
-          entity.kind === 'project' &&
-          (entity.projectId === projectId || entity.label === projectId)
-      )
-      .map((entity) => entity.id)
-  );
-  const scoped = new Set<string>(projectEntityIds);
-  for (const relation of graph.relations) {
-    if (projectEntityIds.has(relation.from)) scoped.add(relation.to);
-    if (projectEntityIds.has(relation.to)) scoped.add(relation.from);
+// Missing scope/kind handles must remain distinct from an unscoped query.
+const UNKNOWN_QUERY_HANDLE = Number.MAX_SAFE_INTEGER;
+function optionalHandle(
+  index: WorkspaceKnowledgeQueryIndex,
+  value: string | undefined
+): number | null {
+  return value === undefined ? null : (index.handles.get(value) ?? UNKNOWN_QUERY_HANDLE);
+}
+function selectNative(
+  index: WorkspaceKnowledgeQueryIndex,
+  request: Record<string, unknown>
+): Record<string, unknown> {
+  const control = {
+    operation: 'workspace-query-select',
+    ownerKey: index.request.ownerKey,
+    ...request,
+  };
+  let result = executeWorkspaceAlgorithm(control) as Record<string, unknown>;
+  if (result.ready === false) {
+    const opened = openWorkspaceQueryIndex(index.request) as { ready?: unknown };
+    if (opened.ready !== true) throw new Error('GRAPH_QUERY_INDEX_OPEN_RESPONSE');
+    result = executeWorkspaceAlgorithm(control) as Record<string, unknown>;
   }
-  index.projectScopes.set(projectId, scoped);
-  return scoped;
+  if (result.ready !== true) throw new Error('GRAPH_QUERY_INDEX_SELECT_RESPONSE');
+  return result;
+}
+function decodePositions<T>(positions: unknown, rows: readonly T[]): T[] {
+  if (!Array.isArray(positions)) throw new Error('GRAPH_QUERY_INDEX_POSITIONS');
+  return positions.map((position: unknown) => {
+    if (
+      !Number.isSafeInteger(position) ||
+      (position as number) < 0 ||
+      (position as number) >= rows.length
+    )
+      throw new Error('GRAPH_QUERY_INDEX_POSITION');
+    return rows[position as number] as T;
+  });
+}
+function selectedEntityPositions(
+  index: WorkspaceKnowledgeQueryIndex,
+  projectId?: string,
+  kind?: string
+): number[] {
+  const result = selectNative(index, {
+    query: 'entities',
+    project: optionalHandle(index, projectId),
+    kind: optionalHandle(index, kind),
+  });
+  if (!Array.isArray(result.positions)) throw new Error('GRAPH_QUERY_INDEX_POSITIONS');
+  return result.positions as number[];
+}
+function resolveKnowledgeTargetWithIndex(
+  graph: WorkspaceKnowledgeGraph,
+  query: string,
+  projectId: string | undefined,
+  index: WorkspaceKnowledgeQueryIndex
+): WorkspaceKnowledgeResolvedTarget {
+  const result = selectNative(index, {
+    query: 'resolve',
+    project: optionalHandle(index, projectId),
+    exact: index.handles.get(query) ?? null,
+    alias: index.handles.get(normalized(query)) ?? null,
+  });
+  if (result.found === false)
+    return {
+      found: false,
+      query,
+      candidates: decodePositions(result.positions, graph.entities)
+        .map((entity) => entity.id)
+        .sort(),
+    };
+  if (result.found !== true) throw new Error('GRAPH_QUERY_INDEX_RESOLVE_RESPONSE');
+  if (result.targetType === 'entity')
+    return {
+      found: true,
+      targetType: 'entity',
+      entity: decodePositions([result.position], graph.entities)[0],
+    };
+  if (result.targetType === 'relation')
+    return {
+      found: true,
+      targetType: 'relation',
+      relation: decodePositions([result.position], graph.relations)[0],
+    };
+  throw new Error('GRAPH_QUERY_INDEX_RESOLVE_RESPONSE');
 }
 
 export function entityMatchesProjectScope(
@@ -134,9 +303,16 @@ export function entityMatchesProjectScope(
   projectId?: string
 ): boolean {
   if (!projectId) return true;
-  if (entity.projectId === projectId) return true;
-  if (entity.projectId !== undefined) return false;
-  return projectBoundEntityIds(graph, projectId).has(entity.id);
+  projectId = resolveGraphProjectScopeId(graph, projectId);
+  const index = queryIndex(graph);
+  const result = selectNative(index, {
+    query: 'scope',
+    project: optionalHandle(index, projectId),
+    id: index.handles.get(entity.id) ?? null,
+    entityProject: optionalHandle(index, entity.projectId),
+  });
+  if (typeof result.matches !== 'boolean') throw new Error('GRAPH_QUERY_INDEX_SCOPE_RESPONSE');
+  return result.matches;
 }
 
 /** Workspace-level evidence is shared; another project's source proof is not. */
@@ -146,6 +322,7 @@ export function knowledgeProofMatchesProjectScope(
   projectId?: string
 ): boolean {
   if (!projectId) return true;
+  if (typeof proof.artifact !== 'string') return false;
   const artifact = path.posix.normalize(proof.artifact.replace(/\\/gu, '/'));
   if (
     artifact === '..' ||
@@ -165,27 +342,9 @@ export function resolveKnowledgeTarget(
   query: string,
   projectId?: string
 ): WorkspaceKnowledgeResolvedTarget {
+  if (projectId) projectId = resolveGraphProjectScopeId(graph, projectId);
   const index = queryIndex(graph);
-  const exactRelation = index.relationsById.get(query);
-  if (
-    exactRelation &&
-    (!projectId ||
-      [exactRelation.from, exactRelation.to].some((id) => {
-        const entity = index.entitiesById.get(id);
-        return entity && entityMatchesProjectScope(graph, entity, projectId);
-      }))
-  )
-    return { found: true, targetType: 'relation', relation: exactRelation };
-  const needle = normalized(query);
-  const matches = (index.entitiesByAlias.get(needle) ?? []).filter((entity) =>
-    entityMatchesProjectScope(graph, entity, projectId)
-  );
-  if (matches.length === 1) return { found: true, targetType: 'entity', entity: matches[0] };
-  return {
-    found: false,
-    query,
-    candidates: matches.map((entity) => entity.id).sort(),
-  };
+  return resolveKnowledgeTargetWithIndex(graph, query, projectId, index);
 }
 
 export type WorkspaceKnowledgeEvidenceQuery = {
@@ -201,7 +360,9 @@ export function queryKnowledgeEvidence(
   query: string,
   projectId?: string
 ): WorkspaceKnowledgeEvidenceQuery {
-  const resolved = resolveKnowledgeTarget(graph, query, projectId);
+  if (projectId) projectId = resolveGraphProjectScopeId(graph, projectId);
+  const index = queryIndex(graph);
+  const resolved = resolveKnowledgeTargetWithIndex(graph, query, projectId, index);
   if (!resolved.found)
     return { query, found: false, target: null, proofs: [], candidates: resolved.candidates };
   const target = resolved.targetType === 'entity' ? resolved.entity : resolved.relation;
@@ -212,7 +373,7 @@ export function queryKnowledgeEvidence(
     target,
     candidates: [],
     proofs: [...proofIds]
-      .map((id) => queryIndex(graph).proofsById.get(id))
+      .map((id) => index.proofsById.get(id))
       .filter((proof): proof is WorkspaceKnowledgeProof => Boolean(proof))
       .filter((proof) => knowledgeProofMatchesProjectScope(graph, proof, projectId))
       .sort((a, b) => a.id.localeCompare(b.id)),
@@ -235,6 +396,7 @@ export function projectRouteRelationHint(
   seeds: ProjectRouteRelationAnchor[],
   options: { allowImportHint: boolean }
 ): ProjectRouteRelationHint | undefined {
+  project = resolveGraphProjectScopeId(graph, project);
   const index = queryIndex(graph);
   const seedPaths = new Set(seeds.map((seed) => seed.artifact));
   const candidates = new Map<
@@ -242,50 +404,77 @@ export function projectRouteRelationHint(
     ProjectRouteRelationHint & { sources: Set<string>; call: boolean }
   >();
   for (const seed of seeds.slice(0, 4)) {
-    const file = index.entitiesByAlias
-      .get(normalized(seed.artifact))
-      ?.find(
-        (entity) =>
-          entity.projectId === project &&
-          entity.kind === 'file' &&
-          entity.attributes.artifact === seed.artifact
-      );
-    const anchor = file ?? index.entitiesById.get(seed.id);
+    const aliasResult = selectNative(index, {
+      query: 'resolve',
+      project: optionalHandle(index, project),
+      exact: null,
+      alias: index.handles.get(normalized(seed.artifact)) ?? null,
+    });
+    const files = decodePositions(
+      aliasResult.found === true ? [aliasResult.position] : aliasResult.positions,
+      graph.entities
+    ).filter(
+      (entity) =>
+        entity.projectId === project &&
+        entity.kind === 'file' &&
+        entity.attributes.artifact === seed.artifact
+    );
+    const seedTarget =
+      files.length === 1
+        ? undefined
+        : resolveKnowledgeTargetWithIndex(graph, seed.id, project, index);
+    const anchor =
+      files.length === 1
+        ? files[0]
+        : seedTarget?.found && seedTarget.targetType === 'entity'
+          ? seedTarget.entity
+          : undefined;
     if (anchor?.projectId !== project) continue;
-    const edges = index.adjacency.get(anchor.id) ?? [];
+    const incident = selectNative(index, {
+      query: 'incident',
+      project: optionalHandle(index, project),
+      id: index.handles.get(anchor.id) ?? null,
+    });
+    const relations = decodePositions(incident.relations, graph.relations);
+    const neighbors = decodePositions(incident.neighbors, graph.entities);
+    if (neighbors.length !== relations.length || relations.length > 96)
+      throw new Error('GRAPH_ROUTE_RELATION_RESPONSE');
     const subjects = options.allowImportHint
       ? []
       : searchQualifiers(seed.terms).filter((term) => !TASK_WORKFLOW_TERMS.has(term));
-    for (const edge of edges.slice(0, 96)) {
-      const { kind } = edge;
+    for (const [position, relation] of relations.entries()) {
+      const { kind } = relation;
       if (kind !== 'imports' && kind !== 'calls' && kind !== 'tests') continue;
       if (kind === 'imports' && !options.allowImportHint) continue;
-      if (kind !== 'tests' && edge.direction !== 'forward') continue;
-      const relation = index.relationsById.get(edge.relationId);
+      if (kind !== 'tests' && relation.from !== anchor.id) continue;
       if (
-        !relation ||
         relation.confidence === 'low' ||
         relation.trust === 'ambiguous' ||
         relation.derivation === 'inferred'
       )
         continue;
-      const proofOfEdge = edge.proofIds.some((id) => {
+      const proofOfEdge = relation.proofIds.some((id) => {
         const proof = index.proofsById.get(id);
         return (
           proof?.freshness === 'fresh' && knowledgeProofMatchesProjectScope(graph, proof, project)
         );
       });
       if (!proofOfEdge) continue;
-      const other = index.entitiesById.get(edge.direction === 'forward' ? edge.to : edge.from);
+      const other = neighbors[position];
       if (other?.projectId !== project || !['file', 'symbol', 'test-suite'].includes(other.kind))
         continue;
+      const targetArtifact = other.attributes.artifact;
       const proof = other.proofIds
         .map((id) => index.proofsById.get(id))
         .find(
           (entry) =>
-            entry?.freshness === 'fresh' && knowledgeProofMatchesProjectScope(graph, entry, project)
+            entry?.freshness === 'fresh' &&
+            !seedPaths.has(entry.artifact) &&
+            !relation.proofIds.includes(entry.id) &&
+            (typeof targetArtifact !== 'string' || entry.artifact === targetArtifact) &&
+            knowledgeProofMatchesProjectScope(graph, entry, project)
         );
-      if (!proof || seedPaths.has(proof.artifact)) continue;
+      if (!proof) continue;
       // Displacing a direct match requires calls to the same target from
       // independently matched files that share a task subject.
       const keys =
@@ -347,63 +536,58 @@ export function queryKnowledgePath(
   toQuery: string,
   projectId?: string
 ): WorkspaceKnowledgePathQuery {
-  const from = resolveKnowledgeTarget(graph, fromQuery, projectId);
-  const to = resolveKnowledgeTarget(graph, toQuery, projectId);
-  if (!from.found || from.targetType !== 'entity' || !to.found || to.targetType !== 'entity') {
-    return {
-      from: fromQuery,
-      to: toQuery,
-      found: false,
-      resolvedFrom: from.found && from.targetType === 'entity' ? from.entity.id : null,
-      resolvedTo: to.found && to.targetType === 'entity' ? to.entity.id : null,
-      entityPath: [],
-      hops: [],
-      proofs: [],
-    };
-  }
+  if (projectId) projectId = resolveGraphProjectScopeId(graph, projectId);
   const index = queryIndex(graph);
-  const queue = [from.entity.id];
-  const previous = new Map<string, WorkspaceKnowledgePathHop>();
-  const visited = new Set(queue);
-  let head = 0;
-  while (head < queue.length && !visited.has(to.entity.id)) {
-    const current = queue[head++];
-    for (const hop of index.adjacency.get(current) ?? []) {
-      if (visited.has(hop.to)) continue;
-      visited.add(hop.to);
-      previous.set(hop.to, hop);
-      queue.push(hop.to);
-    }
-  }
-  if (!visited.has(to.entity.id)) {
+  const result = selectNative(index, {
+    query: 'path',
+    project: optionalHandle(index, projectId),
+    from: [index.handles.get(fromQuery) ?? null, index.handles.get(normalized(fromQuery)) ?? null],
+    to: [index.handles.get(toQuery) ?? null, index.handles.get(normalized(toQuery)) ?? null],
+  });
+  const source =
+    result.source === null ? null : decodePositions([result.source], graph.entities)[0];
+  const target =
+    result.target === null ? null : decodePositions([result.target], graph.entities)[0];
+  if (
+    typeof result.found !== 'boolean' ||
+    !Array.isArray(result.hops) ||
+    result.hops.length > graph.entities.length ||
+    (!result.found && result.hops.length !== 0)
+  )
+    throw new Error('GRAPH_NATIVE_QUERY_PATH_RESPONSE');
+  const hops: WorkspaceKnowledgePathHop[] = result.hops.map((row: unknown) => {
+    if (!Array.isArray(row) || row.length !== 2 || typeof row[1] !== 'boolean')
+      throw new Error('GRAPH_NATIVE_QUERY_HOP_HANDLE');
+    const relation = decodePositions([row[0]], graph.relations)[0];
+    return {
+      from: row[1] ? relation.to : relation.from,
+      to: row[1] ? relation.from : relation.to,
+      relationId: relation.id,
+      kind: relation.kind,
+      direction: row[1] ? 'reverse' : 'forward',
+      proofIds: relation.proofIds,
+    };
+  });
+  if (!result.found)
     return {
       from: fromQuery,
       to: toQuery,
       found: false,
-      resolvedFrom: from.entity.id,
-      resolvedTo: to.entity.id,
+      resolvedFrom: source?.id ?? null,
+      resolvedTo: target?.id ?? null,
       entityPath: [],
       hops: [],
       proofs: [],
     };
-  }
-  const hops: WorkspaceKnowledgePathHop[] = [];
-  let current = to.entity.id;
-  while (current !== from.entity.id) {
-    const hop = previous.get(current);
-    if (!hop) break;
-    hops.push(hop);
-    current = hop.from;
-  }
-  hops.reverse();
+  if (!source || !target) throw new Error('GRAPH_NATIVE_QUERY_PATH_RESPONSE');
   const proofIds = new Set(hops.flatMap((hop) => hop.proofIds));
   return {
     from: fromQuery,
     to: toQuery,
     found: true,
-    resolvedFrom: from.entity.id,
-    resolvedTo: to.entity.id,
-    entityPath: [from.entity.id, ...hops.map((hop) => hop.to)],
+    resolvedFrom: source.id,
+    resolvedTo: target.id,
+    entityPath: [source.id, ...hops.map((hop) => hop.to)],
     hops,
     proofs: [...proofIds]
       .map((id) => index.proofsById.get(id))
@@ -417,13 +601,11 @@ export function queryKnowledgeEntities(
   kind?: string,
   projectId?: string
 ): WorkspaceKnowledgeEntity[] {
-  return graph.entities
-    .filter(
-      (entity) =>
-        (!kind || entity.kind === (kind as WorkspaceKnowledgeEntityKind)) &&
-        entityMatchesProjectScope(graph, entity, projectId)
-    )
-    .sort((a, b) => a.kind.localeCompare(b.kind) || a.label.localeCompare(b.label));
+  if (projectId) projectId = resolveGraphProjectScopeId(graph, projectId);
+  const index = queryIndex(graph);
+  return decodePositions(selectedEntityPositions(index, projectId, kind), graph.entities).sort(
+    (a, b) => a.kind.localeCompare(b.kind) || a.label.localeCompare(b.label)
+  );
 }
 
 export type WorkspaceKnowledgeSearchOptions = {
@@ -487,69 +669,6 @@ const AGENT_SEARCH_LIMITS = {
   attributeArrayItems: 8,
   attributeStringCharacters: 256,
 } as const;
-
-function agentProofIds(items: Array<{ proofIds: string[] }>): string[] {
-  const selected: string[] = [];
-  const seen = new Set<string>();
-  for (
-    let offset = 0;
-    offset < AGENT_SEARCH_LIMITS.proofIdsPerItem && selected.length < AGENT_SEARCH_LIMITS.proofs;
-    offset += 1
-  ) {
-    for (const item of items) {
-      const proofId = item.proofIds[offset];
-      if (!proofId || seen.has(proofId)) continue;
-      seen.add(proofId);
-      selected.push(proofId);
-      if (selected.length >= AGENT_SEARCH_LIMITS.proofs) break;
-    }
-  }
-  return selected;
-}
-
-function projectAgentEntity(
-  entity: WorkspaceKnowledgeEntity,
-  includedProofIds: ReadonlySet<string>,
-  omitted: WorkspaceKnowledgeSearchBudget['omitted'],
-  queryTerms: string[]
-): WorkspaceKnowledgeEntity {
-  const aliases = entity.identity.aliases.slice(0, AGENT_SEARCH_LIMITS.aliasesPerEntity);
-  omitted.aliases += entity.identity.aliases.length - aliases.length;
-  const attributes = Object.fromEntries(
-    Object.entries(entity.attributes).map(([key, value]) => {
-      if (Array.isArray(value)) {
-        const relevant =
-          key === 'referencedIdentifiers'
-            ? value.filter((identifier) => {
-                const tokens = new Set(searchTokens(String(identifier)));
-                return queryTerms.some((term) => containsTokenOrPrefix(tokens, term));
-              })
-            : value;
-        const bounded = relevant.slice(0, AGENT_SEARCH_LIMITS.attributeArrayItems);
-        omitted.attributeValues += value.length - bounded.length;
-        return [key, bounded];
-      }
-      if (
-        typeof value === 'string' &&
-        value.length > AGENT_SEARCH_LIMITS.attributeStringCharacters
-      ) {
-        omitted.attributeValues += 1;
-        return [key, value.slice(0, AGENT_SEARCH_LIMITS.attributeStringCharacters)];
-      }
-      return [key, value];
-    })
-  ) as WorkspaceKnowledgeEntity['attributes'];
-  const proofIds = entity.proofIds
-    .filter((proofId) => includedProofIds.has(proofId))
-    .slice(0, AGENT_SEARCH_LIMITS.proofIdsPerItem);
-  omitted.proofReferences += entity.proofIds.length - proofIds.length;
-  return {
-    ...entity,
-    identity: { ...entity.identity, aliases },
-    attributes,
-    proofIds,
-  };
-}
 
 function searchableEntityText(entity: WorkspaceKnowledgeEntity): string {
   const attributes = Object.values(entity.attributes).flatMap((value) =>
@@ -698,123 +817,6 @@ function searchTokens(value: string): string[] {
   ];
 }
 
-type SearchDocument = {
-  entity: WorkspaceKnowledgeEntity;
-  label: string;
-  identity: string;
-  aliases: string[];
-  haystack: string;
-  labelTokens: Set<string>;
-  identityTokens: Set<string>;
-  aliasTokens: Set<string>;
-  allTokens: Set<string>;
-};
-
-type FileSymbolEvidence = { graph: WorkspaceKnowledgeGraph; terms: string[] };
-
-function searchDocument(
-  entity: WorkspaceKnowledgeEntity,
-  fileEvidence?: FileSymbolEvidence
-): SearchDocument {
-  const label = normalized(entity.label);
-  const identity = normalized(entity.identity.key);
-  const aliases = entity.identity.aliases.map(normalized);
-  const sourceText = searchableEntityText(entity);
-  const haystack = normalized(sourceText);
-  const labelTokens = new Set(searchTokens(entity.label));
-  const identityTokens = new Set(searchTokens(entity.identity.key));
-  const aliasTokens = new Set(entity.identity.aliases.flatMap(searchTokens));
-  if (
-    fileEvidence &&
-    fileEvidence.terms.length >= 2 &&
-    entity.kind === 'file' &&
-    entity.projectId &&
-    typeof entity.attributes.artifact === 'string'
-  ) {
-    const index = queryIndex(fileEvidence.graph);
-    const symbolTokens = new Set<string>();
-    for (const edge of index.adjacency.get(entity.id) ?? []) {
-      if (edge.direction !== 'forward' || edge.kind !== 'defines') continue;
-      const symbol = index.entitiesById.get(edge.to);
-      if (symbol?.kind !== 'symbol' || symbol.projectId !== entity.projectId) continue;
-      if (
-        !edge.proofIds.some((id) => {
-          const proof = index.proofsById.get(id);
-          return proof?.freshness === 'fresh' && proof.artifact === entity.attributes.artifact;
-        })
-      )
-        continue;
-      for (const token of searchTokens(symbol.label)) symbolTokens.add(token);
-    }
-    const fileTokens = new Set([
-      ...labelTokens,
-      ...identityTokens,
-      ...aliasTokens,
-      ...symbolTokens,
-    ]);
-    if (matchedSearchTerms(fileTokens, fileEvidence.terms) >= 2) {
-      for (const token of symbolTokens) identityTokens.add(token);
-    }
-  }
-  return {
-    entity,
-    label,
-    identity,
-    aliases,
-    haystack,
-    // Preserve the original casing until tokenization so identifiers such as
-    // CopilotClient remain searchable as both "copilot" and "client".
-    labelTokens,
-    identityTokens,
-    aliasTokens,
-    allTokens: new Set([
-      ...searchTokens(sourceText),
-      ...labelTokens,
-      ...identityTokens,
-      ...aliasTokens,
-    ]),
-  };
-}
-
-function matchesSearchPrefix(token: string, term: string): boolean {
-  // Short prefixes are too ambiguous for architecture retrieval (for example
-  // `auth` versus `author`). Short canonical forms still match exact tokens.
-  return term.length >= 5 && token.startsWith(term);
-}
-
-function containsTokenOrPrefix(tokens: ReadonlySet<string>, term: string): boolean {
-  return tokens.has(term) || [...tokens].some((token) => matchesSearchPrefix(token, term));
-}
-
-function documentMatchesTerm(document: SearchDocument, term: string): boolean {
-  return (
-    containsTokenOrPrefix(document.labelTokens, term) ||
-    containsTokenOrPrefix(document.identityTokens, term) ||
-    containsTokenOrPrefix(document.aliasTokens, term) ||
-    containsTokenOrPrefix(document.allTokens, term)
-  );
-}
-
-/** Lexical explanation only; it is not a semantic implementation/test binding. */
-export function knowledgeSearchMatchTerms(
-  entity: WorkspaceKnowledgeEntity,
-  query: string,
-  fileGraph?: WorkspaceKnowledgeGraph
-): string[] {
-  let fileEvidence: FileSymbolEvidence | undefined;
-  if (fileGraph && entity.kind === 'file') {
-    const projectTerms = new Set(searchTokens(entity.projectId ?? ''));
-    const subject = knowledgeSearchSubjectTerms(query).filter((term) => !projectTerms.has(term));
-    fileEvidence = { graph: fileGraph, terms: searchQualifiers(subject, query) };
-  }
-  const document = searchDocument(entity, fileEvidence);
-  return [...new Set(searchTokens(query))].filter(
-    (term) => !NATURAL_LANGUAGE_STOPWORDS.has(term) && documentMatchesTerm(document, term)
-  );
-}
-
-// Workflow words in a long end-user task should not outweigh its subject.
-// Short queries still retain these words (for example "test runner").
 const TASK_WORKFLOW_TERMS = new Set([
   'add',
   'check',
@@ -841,95 +843,6 @@ export function knowledgeSearchSubjectTerms(query: string): string[] {
   const terms = searchTokens(query).filter((term) => !NATURAL_LANGUAGE_STOPWORDS.has(term));
   const subject = terms.filter((term) => !TASK_WORKFLOW_TERMS.has(term));
   return terms.length >= 10 && subject.length >= 2 ? subject : terms;
-}
-
-function searchScore(
-  document: SearchDocument,
-  query: string,
-  terms: string[],
-  inverseDocumentFrequency: ReadonlyMap<string, number>
-): number {
-  const { label, identity, aliases, haystack } = document;
-  let score = 0;
-  // Exact canonical/alias resolution must remain stronger than every intent
-  // boost combined; otherwise a broad entity kind can displace the entity the
-  // caller named verbatim.
-  if (label === query || identity === query || aliases.includes(query)) score += 10_000;
-  if (label.startsWith(query) || identity.startsWith(query)) score += 250;
-  if (haystack.includes(query)) score += 100;
-  let matchedTerms = 0;
-  for (const term of terms) {
-    const weight = inverseDocumentFrequency.get(term) ?? 1;
-    const labelMatch = containsTokenOrPrefix(document.labelTokens, term);
-    const identityMatch = containsTokenOrPrefix(document.identityTokens, term);
-    const aliasMatch = containsTokenOrPrefix(document.aliasTokens, term);
-    const anyMatch = documentMatchesTerm(document, term);
-    if (anyMatch) matchedTerms += 1;
-    if (label === term) score += 80 * weight;
-    else if (labelMatch) score += 36 * weight;
-    if (identityMatch) score += 24 * weight;
-    if (aliasMatch) score += 20 * weight;
-    if (anyMatch) score += 10 * weight;
-  }
-  if (terms.length > 0) score += (matchedTerms / terms.length) * 120;
-  return score;
-}
-
-function generatedOrVendoredPenalty(
-  entity: WorkspaceKnowledgeEntity,
-  terms: ReadonlySet<string>
-): number {
-  const explicitGeneratedIntent = [
-    'build',
-    'compiled',
-    'dist',
-    'generated',
-    'fixture',
-    'fixtures',
-    'testdata',
-    'target',
-    'third',
-    'vendor',
-    'vendored',
-  ].some((term) => terms.has(term));
-  if (explicitGeneratedIntent) return 0;
-  if (entity.attributes.generated === true) return 5_000;
-  const artifact = typeof entity.attributes.artifact === 'string' ? entity.attributes.artifact : '';
-  const location = `${entity.label}/${entity.identity.key}/${artifact}`.toLowerCase();
-  return /(?:^|\/)(?:__fixtures__|__testfixtures__|build|compiled|dist|fixture|fixtures|generated|node_modules|target|testdata|third_party|vendor)(?:\/|$)/u.test(
-    location
-  )
-    ? 5_000
-    : 0;
-}
-
-function matchedSearchTerms(tokens: ReadonlySet<string>, terms: string[]): number {
-  // Count distinct document concepts rather than query aliases that happen to
-  // hit the same token. For example, camel-case expansion yields both
-  // "typescript" and "type"; those must not satisfy a two-term threshold by
-  // matching the single document token "typescript" twice.
-  const matchedDocumentTokens = new Set<string>();
-  for (const term of terms) {
-    const exact = tokens.has(term) ? term : undefined;
-    const prefix =
-      exact === undefined && term.length >= 3
-        ? [...tokens].find(
-            (token) => matchesSearchPrefix(token, term) && !matchedDocumentTokens.has(token)
-          )
-        : undefined;
-    const token = exact ?? prefix;
-    if (token && !matchedDocumentTokens.has(token)) matchedDocumentTokens.add(token);
-  }
-  return matchedDocumentTokens.size;
-}
-
-function matchedIdentityTerms(document: SearchDocument, terms: string[]): number {
-  const identityTokens = new Set([
-    ...document.labelTokens,
-    ...document.identityTokens,
-    ...document.aliasTokens,
-  ]);
-  return matchedSearchTerms(identityTokens, terms);
 }
 
 const LANGUAGE_QUERY_TERMS = new Map<string, string>([
@@ -996,25 +909,6 @@ function namesLanguage(query: string, term: string): boolean {
   return context.test(query);
 }
 
-function requestedLanguages(terms: Set<string>): Set<string> {
-  const languages = new Set(
-    [...terms]
-      .map((term) => LANGUAGE_QUERY_TERMS.get(term))
-      .filter((language): language is string => Boolean(language))
-  );
-  // Node.js repositories commonly author their runtime source in TypeScript.
-  // Treat an explicit Node.js/NodeJS phrase as a runtime family facet instead
-  // of filtering the graph down to JavaScript-only entities. Requiring either
-  // the compact `nodejs` token or the `node` + `js` pair avoids interpreting a
-  // generic graph "node" query as a language constraint.
-  const explicitNodeRuntime = terms.has('nodejs') || (terms.has('node') && terms.has('js'));
-  if (explicitNodeRuntime) {
-    languages.add('javascript');
-    languages.add('typescript');
-  }
-  return languages;
-}
-
 function requestedLanguageTerms(terms: string[], query?: string): Set<string> {
   const languageTerms = new Set(
     terms.filter(
@@ -1031,58 +925,6 @@ function requestedLanguageTerms(terms: string[], query?: string): Set<string> {
     languageTerms.add('nodejs');
   }
   return languageTerms;
-}
-
-function entityLanguage(entity: WorkspaceKnowledgeEntity): string | null {
-  const language = entity.attributes.language;
-  return typeof language === 'string' ? normalized(language) : null;
-}
-
-const LANGUAGE_AFFINITY_KINDS = new Set<WorkspaceKnowledgeEntityKind>([
-  'api',
-  'endpoint',
-  'module',
-  'package',
-  'service',
-]);
-
-function inferredLanguageAffinity(
-  document: SearchDocument,
-  supportingIndex: Map<string | undefined, Map<string, SearchDocument[]>>,
-  languages: ReadonlySet<string>
-): number {
-  if (languages.size === 0 || !LANGUAGE_AFFINITY_KINDS.has(document.entity.kind)) return 0;
-  const subjectTerms = [...document.labelTokens].filter(
-    (term) => term.length >= 2 && !isGenericQueryTerm(term)
-  );
-  if (subjectTerms.length === 0) return 0;
-  const byTerm = supportingIndex.get(document.entity.projectId);
-  const lists = subjectTerms.map((term) => byTerm?.get(term) ?? []);
-  const smallest = lists.reduce((left, right) => (left.length <= right.length ? left : right));
-  let count = 0;
-  for (const candidate of smallest) {
-    if (subjectTerms.every((term) => candidate.allTokens.has(term)) && ++count === 10) break;
-  }
-  return count > 0 ? 600 + count * 10 : 0;
-}
-
-function projectOverviewScore(entity: WorkspaceKnowledgeEntity): number {
-  const priorities: Partial<Record<WorkspaceKnowledgeEntityKind, number>> = {
-    project: 1_000,
-    service: 900,
-    api: 900,
-    package: 850,
-    endpoint: 800,
-    container: 700,
-    deployment: 700,
-    environment: 650,
-    pipeline: 600,
-    'test-suite': 550,
-    owner: 500,
-    decision: 450,
-    document: 400,
-  };
-  return priorities[entity.kind] ?? 0;
 }
 
 const ARCHITECTURE_INTENT_QUERY_TERMS = new Set([
@@ -1177,112 +1019,138 @@ function searchQualifiers(terms: string[], query?: string): string[] {
   return terms.filter((term) => !languages.has(term) && !isGenericQueryTerm(term));
 }
 
-function architectureIntentScore(
-  entity: WorkspaceKnowledgeEntity,
-  terms: ReadonlySet<string>
-): number {
-  const hasLanguageIntent = terms.has('language') || terms.has('languages');
-  const hasBindingIntent =
-    terms.has('binding') || terms.has('bindings') || terms.has('bridge') || terms.has('bridges');
-  const hasDependencyIntent =
-    terms.has('dependency') || terms.has('dependencies') || terms.has('depends');
-  const hasCoreIntent = terms.has('core') || terms.has('runtime');
-  const hasOwnershipIntent =
-    terms.has('owner') || terms.has('owners') || terms.has('ownership') || terms.has('maintainer');
-  const hasCiIntent =
-    terms.has('ci') || terms.has('pipeline') || terms.has('pipelines') || terms.has('workflow');
-  const hasDeploymentIntent =
-    terms.has('deploy') ||
-    terms.has('deployment') ||
-    terms.has('infrastructure') ||
-    terms.has('container');
-  const hasDocumentationIntent =
-    terms.has('doc') || terms.has('docs') || terms.has('document') || terms.has('documentation');
-  const hasServiceIntent =
-    terms.has('service') || terms.has('services') || terms.has('api') || terms.has('rpc');
-  const hasEndpointIntent =
-    terms.has('endpoint') || terms.has('endpoints') || terms.has('route') || terms.has('routes');
-  const hasSchemaIntent =
-    terms.has('schema') ||
-    terms.has('schemas') ||
-    terms.has('message') ||
-    terms.has('protobuf') ||
-    terms.has('proto') ||
-    terms.has('contract');
-  const hasBuildIntent = terms.has('build');
-  const mechanism =
-    typeof entity.attributes.mechanism === 'string' ? normalized(entity.attributes.mechanism) : '';
-  const specification =
-    typeof entity.attributes.specification === 'string'
-      ? normalized(entity.attributes.specification)
-      : '';
-  const label = normalized(entity.label);
-  let score = 0;
-  if (hasLanguageIntent && entity.kind === 'language') {
-    const fileCount =
-      typeof entity.attributes.fileCount === 'number' ? entity.attributes.fileCount : 0;
-    score += 900 + Math.min(fileCount, 10_000) / 10;
-  }
-  if (hasBindingIntent && entity.kind === 'protocol') score += 800;
-  if (hasDependencyIntent && entity.kind === 'package') score += 650;
-  if (hasCoreIntent && entity.kind === 'package' && /(?:^|[_-])core(?:$|[_-])/u.test(label)) {
-    score += 700;
-  }
-  if (hasCoreIntent && entity.kind === 'protocol' && mechanism.includes('core')) score += 300;
-  if (hasOwnershipIntent && entity.kind === 'owner') score += 850;
-  if (hasCiIntent && entity.kind === 'pipeline') score += 800;
-  if (hasDeploymentIntent && ['deployment', 'container', 'environment'].includes(entity.kind)) {
-    score += 775;
-  }
-  if (hasDocumentationIntent && ['document', 'decision'].includes(entity.kind)) score += 725;
-  if (hasServiceIntent && ['api', 'endpoint', 'service'].includes(entity.kind)) score += 700;
-  if (hasEndpointIntent && entity.kind === 'endpoint') score += 1_000;
-  if (hasBuildIntent) {
-    const artifact =
-      typeof entity.attributes.artifact === 'string' ? entity.attributes.artifact : entity.label;
-    const buildSurface = path.basename(artifact).toLowerCase();
-    const lifecycleStage =
-      typeof entity.attributes.stage === 'string' ? normalized(entity.attributes.stage) : '';
-    if (entity.kind === 'lifecycle-stage' && lifecycleStage === 'build') {
-      score += 1_100;
-    } else if (
-      entity.kind === 'file' &&
-      /^(?:cargo\.toml|composer\.json|dockerfile(?:\..+)?|go\.mod|makefile|package\.json|pom\.xml|pyproject\.toml|requirements[^/]*\.txt)$/u.test(
-        buildSurface
-      )
-    ) {
-      score += 950;
-    } else if (entity.kind === 'package' || entity.kind === 'container') {
-      score += 700;
-    }
-  }
-  if (
-    hasSchemaIntent &&
-    (entity.kind === 'schema' ||
-      ((entity.kind === 'api' || entity.kind === 'protocol') &&
-        (specification.includes('protobuf') || mechanism.includes('protobuf'))))
-  ) {
-    score += 750;
-  }
-  return score;
+function matchesSearchPrefix(token: string, term: string): boolean {
+  // Short prefixes are too ambiguous for architecture retrieval (for example
+  // `auth` versus `author`). Short canonical forms still match exact tokens.
+  return term.length >= 5 && token.startsWith(term);
 }
 
-function hasBroadArchitectureIntent(terms: ReadonlySet<string>): boolean {
-  const dimensions = [
-    terms.has('language') || terms.has('languages'),
-    terms.has('binding') || terms.has('bindings') || terms.has('bridge') || terms.has('bridges'),
-    terms.has('dependency') || terms.has('dependencies') || terms.has('depends'),
-    terms.has('core') || terms.has('runtime'),
-    terms.has('owner') || terms.has('ownership') || terms.has('maintainer'),
-    terms.has('ci') || terms.has('pipeline') || terms.has('workflow'),
-    terms.has('deploy') || terms.has('deployment') || terms.has('infrastructure'),
-    terms.has('doc') || terms.has('docs') || terms.has('documentation'),
-    terms.has('service') || terms.has('api') || terms.has('rpc'),
-    terms.has('endpoint') || terms.has('endpoints') || terms.has('route') || terms.has('routes'),
-    terms.has('schema') || terms.has('protobuf') || terms.has('proto') || terms.has('contract'),
-    terms.has('build'),
-  ];
-  return dimensions.filter(Boolean).length >= 3;
+function matchedSearchTerms(tokens: ReadonlySet<string>, terms: string[]): number {
+  // Count distinct document concepts rather than query aliases that happen to
+  // hit the same token. For example, camel-case expansion yields both
+  // "typescript" and "type"; those must not satisfy a two-term threshold by
+  // matching the single document token "typescript" twice.
+  const matchedDocumentTokens = new Set<string>();
+  for (const term of terms) {
+    const exact = tokens.has(term) ? term : undefined;
+    const prefix =
+      exact === undefined && term.length >= 3
+        ? [...tokens].find(
+            (token) => matchesSearchPrefix(token, term) && !matchedDocumentTokens.has(token)
+          )
+        : undefined;
+    const token = exact ?? prefix;
+    if (token && !matchedDocumentTokens.has(token)) matchedDocumentTokens.add(token);
+  }
+  return matchedDocumentTokens.size;
+}
+
+// Only the canonical file's fresh, local definition edges can supply extra
+// search terms. The resident Rust engine owns matching and ranking.
+const VALID_DEFINITIONS = new WeakMap<WorkspaceKnowledgeGraph, Map<string, string>>();
+function fileDefinitions(graph: WorkspaceKnowledgeGraph): Map<string, string> {
+  const cached = VALID_DEFINITIONS.get(graph);
+  if (cached) return cached;
+  const { proofsById } = queryIndex(graph);
+  const entities = new Map(graph.entities.map((entity) => [entity.id, entity]));
+  const names = new Map<string, string[]>();
+  for (const edge of graph.relations) {
+    if (edge.kind !== 'defines') continue;
+    const file = entities.get(edge.from);
+    const symbol = entities.get(edge.to);
+    if (
+      file?.kind !== 'file' ||
+      !file.projectId ||
+      symbol?.kind !== 'symbol' ||
+      symbol.projectId !== file.projectId
+    )
+      continue;
+    const artifact = file.attributes.artifact;
+    if (
+      typeof artifact !== 'string' ||
+      !edge.proofIds.some((id) => {
+        const proof = proofsById.get(id);
+        return proof?.freshness === 'fresh' && proof.artifact === artifact;
+      })
+    )
+      continue;
+    const group = names.get(file.id) ?? [];
+    group.push(symbol.label);
+    names.set(file.id, group);
+  }
+  const collected = new Map([...names].map(([key, labels]) => [key, labels.join(' ')]));
+  if (isOwnedImmutableGraph(graph)) VALID_DEFINITIONS.set(graph, collected);
+  return collected;
+}
+
+/** Lexical explanation for a returned entity. Ranking and limits are owned by the engine. */
+export function knowledgeSearchMatchTerms(
+  entity: WorkspaceKnowledgeEntity,
+  query: string,
+  fileGraph?: WorkspaceKnowledgeGraph
+): string[] {
+  const tokens = new Set(searchTokens(searchableEntityText(entity)));
+  if (fileGraph && entity.kind === 'file' && entity.projectId) {
+    const scoped = new Set(searchTokens(entity.projectId));
+    const subjects = knowledgeSearchSubjectTerms(query).filter((term) => !scoped.has(term));
+    const terms = searchQualifiers(subjects, query);
+    const definitions = fileDefinitions(fileGraph).get(entity.id);
+    if (terms.length >= 2 && definitions) {
+      const fileTokens = new Set(
+        [entity.label, entity.identity.key, ...entity.identity.aliases, definitions].flatMap(
+          searchTokens
+        )
+      );
+      if (matchedSearchTerms(fileTokens, terms) >= 2) {
+        for (const token of fileTokens) tokens.add(token);
+      }
+    }
+  }
+  return searchTokens(query).filter(
+    (term) =>
+      !NATURAL_LANGUAGE_STOPWORDS.has(term) &&
+      (tokens.has(term) ||
+        (term.length >= 5 && [...tokens].some((token) => token.startsWith(term))))
+  );
+}
+
+type NativeAgentEntityPlan = {
+  aliasCount: number;
+  attributes: Array<{ key: string; limit: number }>;
+};
+
+/** Materializes bounded slices selected by Rust without reapplying policy. */
+function projectAgentEntity(
+  entity: WorkspaceKnowledgeEntity,
+  proofPositions: unknown,
+  plan: NativeAgentEntityPlan
+): WorkspaceKnowledgeEntity {
+  if (
+    !plan ||
+    !Number.isSafeInteger(plan.aliasCount) ||
+    plan.aliasCount < 0 ||
+    plan.aliasCount > 8 ||
+    !Array.isArray(plan.attributes)
+  )
+    throw new Error('GRAPH_SEARCH_PROJECTION_PLAN_INVALID');
+  const attributes = { ...entity.attributes };
+  for (const { key, limit } of plan.attributes) {
+    const value = attributes[key];
+    if (
+      !Object.hasOwn(attributes, key) ||
+      !(Array.isArray(value) ? limit === 8 : typeof value === 'string' && limit === 256)
+    )
+      throw new Error('GRAPH_SEARCH_PROJECTION_PLAN_INVALID');
+    if (Array.isArray(value)) attributes[key] = value.slice(0, limit);
+    else if (typeof value === 'string') attributes[key] = value.slice(0, limit);
+    else throw new Error('GRAPH_SEARCH_PROJECTION_PLAN_INVALID');
+  }
+  return {
+    ...entity,
+    identity: { ...entity.identity, aliases: entity.identity.aliases.slice(0, plan.aliasCount) },
+    attributes,
+    proofIds: decodePositions(proofPositions, entity.proofIds),
+  };
 }
 
 /**
@@ -1293,289 +1161,171 @@ export function searchKnowledgeGraph(
   graph: WorkspaceKnowledgeGraph,
   options: WorkspaceKnowledgeSearchOptions
 ): WorkspaceKnowledgeSearchResult {
-  const query = normalized(options.query);
-  const namedSymbols = new Set(
-    (options.query.match(/[\p{ID_Start}_][\p{ID_Continue}]*/gu) ?? [])
-      .filter((name) => /\p{Ll}\p{Lu}|\p{L}_\p{L}/u.test(name))
-      .map(normalized)
-  );
-  const rawTerms = knowledgeSearchSubjectTerms(options.query);
-  const commandTokens = options.matchFileSymbols ? (query.match(/[\p{L}\p{N}_-]+/gu) ?? []) : [];
-  const invokedNames = new Set(
-    commandTokens.flatMap((token, index) =>
-      token === normalized(options.projectId ?? '') && commandTokens[index + 1]
-        ? [commandTokens[index + 1]]
-        : []
-    )
-  );
-  const scopeTerms = new Set(searchTokens(options.projectId ?? ''));
-  const contentTerms = options.projectId
-    ? rawTerms.filter((term) => !scopeTerms.has(term))
-    : rawTerms;
-  const scopeOnlyQuery = Boolean(
-    options.projectId && rawTerms.length > 0 && contentTerms.length === 0
-  );
-  const meaningfulTerms = contentTerms.filter((term) => !NATURAL_LANGUAGE_STOPWORDS.has(term));
-  const terms = meaningfulTerms.length > 0 ? meaningfulTerms : contentTerms;
-  const languages = requestedLanguages(requestedLanguageTerms(terms, options.query));
-  // A single named language (or an explicit Node.js runtime family) is a
-  // useful source constraint. Multiple language mentions commonly describe a
-  // cross-language topic instead, so they rank matching evidence without
-  // hiding an implementation written in another language.
-  const explicitNodeRuntime =
-    terms.includes('nodejs') || (terms.includes('node') && terms.includes('js'));
-  const hardLanguageConstraint = languages.size === 1 || explicitNodeRuntime;
-  const termSet = new Set(terms);
-  // Runtime/language words constrain the result set; they are not the subject
-  // of the question. Excluding them from qualifier evidence prevents every
-  // file under `nodejs/`, `python/`, or a similar language directory from
-  // satisfying a query whose actual subject is, for example, session events.
-  const qualifierTerms = searchQualifiers(terms, options.query);
-  const broadArchitectureIntent = hasBroadArchitectureIntent(termSet);
-  // Coordinated questions commonly name complementary graph subjects rather
-  // than synonyms on one entity (for example, "Axum router and health
-  // handler"). Allow each bounded result to satisfy one distinguishing
-  // subject so the result set can carry the answer as a small evidence bundle.
-  // Non-compound queries retain the stricter multi-term relevance threshold.
-  const compoundSubjectQuery = qualifierTerms.length >= 2 && /\b(?:and|or)\b/iu.test(options.query);
-  const defaultMinimumTermMatches = compoundSubjectQuery
-    ? 1
-    : terms.length <= 1
-      ? terms.length
-      : Math.min(2, Math.ceil(terms.length / 3));
-  const minimumTermMatches =
-    options.minimumTermMatches === undefined
-      ? defaultMinimumTermMatches
-      : Math.min(defaultMinimumTermMatches, Math.max(1, Math.trunc(options.minimumTermMatches)));
+  if (options.projectId)
+    options = { ...options, projectId: resolveGraphProjectScopeId(graph, options.projectId) };
+  const index = queryIndex(graph);
+  const cacheable = QUERY_INDEX_CACHE.get(graph) === index;
   const limit = Math.max(1, Math.min(Math.trunc(options.limit ?? 12), 100));
   const relationsPerEntity = Math.max(0, Math.min(Math.trunc(options.relationsPerEntity ?? 4), 20));
-  const fileEvidence =
-    options.matchFileSymbols && options.projectId ? { graph, terms: qualifierTerms } : undefined;
-  const documents = graph.entities
-    .filter(
-      (entity) =>
-        (!options.kind || entity.kind === options.kind) &&
-        entityMatchesProjectScope(graph, entity, options.projectId)
-    )
-    .map((entity) => searchDocument(entity, fileEvidence));
-  const inverseDocumentFrequency = new Map(
-    terms.map((term) => {
-      const documentFrequency = documents.filter((document) =>
-        documentMatchesTerm(document, term)
-      ).length;
-      return [term, Math.log((documents.length + 1) / (documentFrequency + 1)) + 1] as const;
-    })
+  const matchFileSymbols = options.matchFileSymbols === true && Boolean(options.projectId);
+  const searchState = searchIndexOwnerState(
+    graph,
+    cacheable,
+    options.projectId,
+    options.kind,
+    matchFileSymbols
   );
-  // Exact token postings preserve affinity semantics without rescanning every
-  // document for each untyped package/service. Scope is kept in the index key.
-  const supportingIndex = new Map<string | undefined, Map<string, SearchDocument[]>>();
-  if (languages.size > 0) {
-    for (const document of documents) {
-      const language = entityLanguage(document.entity);
-      if (language === null || !languages.has(language)) continue;
-      const byTerm =
-        supportingIndex.get(document.entity.projectId) ?? new Map<string, SearchDocument[]>();
-      for (const term of document.allTokens) {
-        const matches = byTerm.get(term) ?? [];
-        matches.push(document);
-        byTerm.set(term, matches);
-      }
-      supportingIndex.set(document.entity.projectId, byTerm);
+  const requestedMinimumTermMatches =
+    options.minimumTermMatches === undefined
+      ? null
+      : Number.isNaN(options.minimumTermMatches)
+        ? 'invalid'
+        : Math.max(1, Math.trunc(options.minimumTermMatches));
+  const scoreRequest = {
+    operation: 'workspace-search-index-score',
+    ownerKey: searchState.ownerKey,
+    rawQuery: options.query,
+    matchFileSymbols,
+    projectId: options.projectId ?? null,
+    minimumTermMatches: requestedMinimumTermMatches,
+    limit,
+  };
+  let scored = executeWorkspaceAlgorithm(scoreRequest) as {
+    ready: boolean;
+    broadArchitectureIntent: boolean;
+    totalMatches: number;
+    positions: number[];
+  };
+  let eligibleEntities = searchState.eligibleEntities;
+  let eligiblePositions = searchState.eligiblePositions;
+  if (!scored.ready) {
+    eligiblePositions = selectedEntityPositions(index, options.projectId, options.kind);
+    eligibleEntities = decodePositions(eligiblePositions, graph.entities);
+    const definitions = matchFileSymbols ? fileDefinitions(graph) : undefined;
+    const documents = function* () {
+      for (const entity of eligibleEntities ?? [])
+        yield {
+          id: entity.id,
+          kind: entity.kind,
+          projectId: entity.projectId ?? '',
+          language: entityLanguage(entity),
+          attributes: Object.entries(entity.attributes),
+          label: entity.label,
+          identity: entity.identity.key,
+          aliases: entity.identity.aliases,
+          ...(definitions && entity.kind === 'file' && entity.projectId === options.projectId
+            ? {
+                definitions: definitions.get(entity.id) ?? '',
+                freshFile: entity.proofIds.some(
+                  (id) => index.proofsById.get(id)?.freshness === 'fresh'
+                ),
+              }
+            : {}),
+        };
+    };
+    const opened = openWorkspaceSearchIndex(
+      searchState.ownerKey,
+      eligibleEntities.length,
+      documents()
+    ) as { ready: boolean; documentCount: number };
+    if (!opened.ready || opened.documentCount !== eligibleEntities.length)
+      throw new Error('GRAPH_SEARCH_INDEX_OPEN_RESPONSE');
+    if (cacheable) {
+      searchState.eligibleEntities = eligibleEntities;
+      searchState.eligiblePositions = eligiblePositions;
     }
+    scored = executeWorkspaceAlgorithm(scoreRequest) as {
+      ready: boolean;
+      broadArchitectureIntent: boolean;
+      totalMatches: number;
+      positions: number[];
+    };
   }
-  const taskFallback = options.matchFileSymbols && options.projectId && minimumTermMatches > 1;
-  const fallbackTerms = taskFallback ? qualifierTerms.filter((term) => term.length >= 5) : [];
-  const eligible = documents
-    .map((document) => {
-      const namedDefinition = document.entity.kind === 'symbol' && namedSymbols.has(document.label);
-      const artifact = document.entity.attributes.artifact;
-      const commandFile =
-        document.entity.kind === 'file' &&
-        typeof artifact === 'string' &&
-        invokedNames.has(path.posix.parse(normalized(artifact)).name);
-      const exactSourceAnchor = Boolean(
-        options.matchFileSymbols && (namedDefinition || commandFile)
-      );
-      const matchedTerms = matchedSearchTerms(document.allTokens, terms);
-      const matchedQualifiers = matchedSearchTerms(document.allTokens, qualifierTerms);
-      const matchedIdentityQualifiers = matchedIdentityTerms(document, qualifierTerms);
-      const language = entityLanguage(document.entity);
-      const languageBoost = language && languages.has(language) ? 400 : 0;
-      const languageAffinity =
-        language === null ? inferredLanguageAffinity(document, supportingIndex, languages) : 0;
-      const rawIntentScore = architectureIntentScore(document.entity, termSet);
-      // Intent boosts identify the requested entity class, but a generic word
-      // such as "schema" must not outrank an entity matching the caller's
-      // distinguishing phrase (for example "telemetry schema").
-      const intentScore =
-        qualifierTerms.length === 0 ||
-        qualifierTerms.some((term) => documentMatchesTerm(document, term))
-          ? rawIntentScore
-          : 0;
-      return {
-        entity: document.entity,
-        exactSourceAnchor,
-        strongFileMatch:
-          document.entity.kind === 'file' &&
-          fallbackTerms.some((term) => document.identityTokens.has(term)),
-        matchedTerms,
-        matchedQualifiers,
-        intentScore,
-        languageAffinity,
-        score: scopeOnlyQuery
-          ? projectOverviewScore(document.entity)
-          : searchScore(document, query, terms, inverseDocumentFrequency) +
-            // Attribute-heavy files must not win simply by collecting more
-            // incidental task vocabulary than a directly named source symbol.
-            Math.min(matchedQualifiers, 4) * 150 +
-            matchedIdentityQualifiers * 400 +
-            languageBoost +
-            languageAffinity +
-            intentScore -
-            generatedOrVendoredPenalty(document.entity, termSet) +
-            // A literal identifier inside a longer task carries stronger
-            // discovery intent than shared words from nearby modules.
-            (namedDefinition || commandFile ? 4_000 : 0),
-      };
-    })
-    .filter((entry) => {
-      const language = entityLanguage(entry.entity);
-      const explicitLanguageAnchor =
-        language !== null && languages.has(language) && entry.entity.kind === 'language';
-      return (
-        (languages.size === 0 ||
-          !hardLanguageConstraint ||
-          (language !== null && languages.has(language)) ||
-          entry.languageAffinity > 0) &&
-        (query.length === 0 ||
-          (entry.score > 0 &&
-            (qualifierTerms.length === 0 ||
-              entry.matchedQualifiers > 0 ||
-              explicitLanguageAnchor ||
-              entry.exactSourceAnchor)))
-      );
-    });
-  let ranked = eligible.filter(
-    (entry) =>
-      query.length === 0 ||
-      scopeOnlyQuery ||
-      entry.exactSourceAnchor ||
-      entry.matchedTerms >= minimumTermMatches ||
-      (entry.intentScore > 0 && (broadArchitectureIntent || terms.length <= 2))
-  );
-  // Relax one lexical threshold only for indexed files in a scoped task.
-  // Reuse scores and keep explicit language constraints and proof requirements.
-  if (!ranked.length && taskFallback) {
-    const index = queryIndex(graph);
-    ranked = eligible.filter(
-      ({ entity, strongFileMatch }) =>
-        strongFileMatch &&
-        entity.projectId === options.projectId &&
-        entity.proofIds.some((id) => index.proofsById.get(id)?.freshness === 'fresh')
-    );
-  }
-  ranked.sort(
-    (a, b) =>
-      b.score - a.score ||
-      a.entity.kind.localeCompare(b.entity.kind) ||
-      a.entity.label.localeCompare(b.entity.label)
-  );
-  const selectionPool = broadArchitectureIntent
-    ? (() => {
-        const selected: typeof ranked = [];
-        const deferred: typeof ranked = [];
-        const perKind = new Map<WorkspaceKnowledgeEntityKind, number>();
-        const selectedLabels = new Set<string>();
-        for (const entry of ranked) {
-          const count = perKind.get(entry.entity.kind) ?? 0;
-          const label = normalized(entry.entity.label);
-          if (count < 2 && !selectedLabels.has(label)) {
-            selected.push(entry);
-            perKind.set(entry.entity.kind, count + 1);
-            selectedLabels.add(label);
-          } else {
-            deferred.push(entry);
-          }
-        }
-        return [...selected, ...deferred];
-      })()
-    : ranked;
-  const matchedEntities = selectionPool.slice(0, limit).map((entry) => entry.entity);
-  const selectedIds = new Set(matchedEntities.map((entity) => entity.id));
-  const relationCounts = new Map<string, number>();
-  const relationCandidates = graph.relations.filter((relation) => {
-    const selected = selectedIds.has(relation.from) || selectedIds.has(relation.to);
-    if (!selected) return false;
-    const owner = selectedIds.has(relation.from) ? relation.from : relation.to;
-    const count = relationCounts.get(owner) ?? 0;
-    if (count >= relationsPerEntity) return false;
-    relationCounts.set(owner, count + 1);
-    return true;
+  if (!scored.ready) throw new Error('GRAPH_SEARCH_INDEX_STALE');
+  if (typeof scored.broadArchitectureIntent !== 'boolean')
+    throw new Error('GRAPH_SEARCH_SCORE_INTENT_INVALID');
+  if (
+    !Number.isInteger(scored.totalMatches) ||
+    scored.totalMatches < 0 ||
+    !Array.isArray(scored.positions) ||
+    scored.positions.length > limit ||
+    !eligibleEntities ||
+    !eligiblePositions
+  )
+    throw new Error('GRAPH_SEARCH_SCORE_RESULT_INVALID');
+  const searchEntities = eligibleEntities;
+  const searchPositions = eligiblePositions;
+  const seenPositions = new Set<number>();
+  const matchedEntities = scored.positions.map((position) => {
+    if (
+      !Number.isInteger(position) ||
+      position < 0 ||
+      position >= searchEntities.length ||
+      seenPositions.has(position)
+    )
+      throw new Error('GRAPH_SEARCH_SCORE_POSITION_INVALID');
+    seenPositions.add(position);
+    return searchEntities[position];
   });
   const agentProjection = options.projection === 'agent';
-  const relationSources = agentProjection
-    ? relationCandidates.slice(0, AGENT_SEARCH_LIMITS.relations)
-    : relationCandidates;
-  const index = queryIndex(graph);
-  const relatedIds = new Set(
-    relationSources
-      .flatMap((relation) => [relation.from, relation.to])
-      .filter((id) => !selectedIds.has(id))
+  const relationPlan = selectNative(index, {
+    query: 'relations',
+    project: optionalHandle(index, options.projectId),
+    selected: scored.positions.map((position) => searchPositions[position]),
+    perOwner: relationsPerEntity,
+    agent: agentProjection,
+    fileKind: index.handles.get('file') ?? null,
+    ...(agentProjection
+      ? {
+          projectionInputs: matchedEntities.map((entity) => ({
+            aliasCount: entity.identity.aliases.length,
+            attributes: Object.entries(entity.attributes),
+          })),
+        }
+      : {}),
+  });
+  const relationSources = decodePositions(relationPlan.positions, graph.relations);
+  const relatedEntities = decodePositions(relationPlan.relatedPositions, graph.entities).map(
+    ({ id, kind, label, projectId }) => ({ id, kind, label, ...(projectId ? { projectId } : {}) })
   );
-  const allRelatedEntities = [...relatedIds]
-    .map((id) => index.entitiesById.get(id))
-    .filter((entity): entity is WorkspaceKnowledgeEntity => Boolean(entity))
-    .map(({ id, kind, label, projectId }) => ({
-      id,
-      kind,
-      label,
-      ...(projectId ? { projectId } : {}),
-    }))
-    .sort((a, b) => a.kind.localeCompare(b.kind) || a.label.localeCompare(b.label));
-  const relatedEntities = agentProjection
-    ? allRelatedEntities.slice(0, AGENT_SEARCH_LIMITS.relatedEntities)
-    : allRelatedEntities;
-  const allProofIds = new Set([
-    ...matchedEntities.flatMap((entity) => entity.proofIds),
-    ...relationSources.flatMap((relation) => relation.proofIds),
-  ]);
-  const selectedAgentProofIds = agentProjection
-    ? // Source/test paths must retain evidence even when high-ranked symbols or
-      // import references consume most of the small proof budget.
-      agentProofIds([
-        ...matchedEntities.filter((entity) => entity.kind === 'file'),
-        ...matchedEntities.filter((entity) => entity.kind !== 'file'),
-        ...relationSources,
-      ])
-    : [...allProofIds];
-  const includedProofIds = new Set(selectedAgentProofIds);
+  const proofs = decodePositions(relationPlan.proofPositions, graph.proofs);
+  const nativeOmitted = relationPlan.omitted as Omit<
+    WorkspaceKnowledgeSearchBudget['omitted'],
+    'entities'
+  >;
+  if (
+    !nativeOmitted ||
+    Object.values(nativeOmitted).some((count) => !Number.isSafeInteger(count) || count < 0)
+  )
+    throw new Error('GRAPH_SEARCH_PROJECTION_PLAN_INVALID');
   const omitted: WorkspaceKnowledgeSearchBudget['omitted'] = {
-    entities: ranked.length - matchedEntities.length,
-    relations: relationCandidates.length - relationSources.length,
-    relatedEntities: allRelatedEntities.length - relatedEntities.length,
-    proofs: allProofIds.size - includedProofIds.size,
-    proofReferences: 0,
-    aliases: 0,
-    attributeValues: 0,
+    entities: scored.totalMatches - matchedEntities.length,
+    ...nativeOmitted,
   };
+  const entityPlans = relationPlan.entityPlans as NativeAgentEntityPlan[];
+  const entityProofs = relationPlan.entityProofPositions as unknown[];
+  const relationProofs = relationPlan.relationProofPositions as unknown[];
+  if (
+    agentProjection &&
+    (!Array.isArray(entityPlans) ||
+      entityPlans.length !== matchedEntities.length ||
+      !Array.isArray(entityProofs) ||
+      entityProofs.length !== matchedEntities.length ||
+      !Array.isArray(relationProofs) ||
+      relationProofs.length !== relationSources.length)
+  )
+    throw new Error('GRAPH_SEARCH_PROJECTION_PLAN_INVALID');
   const entities = agentProjection
-    ? matchedEntities.map((entity) =>
-        projectAgentEntity(entity, includedProofIds, omitted, qualifierTerms)
+    ? matchedEntities.map((entity, position) =>
+        projectAgentEntity(entity, entityProofs[position], entityPlans[position])
       )
     : matchedEntities;
   const relations = agentProjection
-    ? relationSources.map((relation) => {
-        const proofIds = relation.proofIds
-          .filter((proofId) => includedProofIds.has(proofId))
-          .slice(0, AGENT_SEARCH_LIMITS.proofIdsPerItem);
-        omitted.proofReferences += relation.proofIds.length - proofIds.length;
-        return { ...relation, proofIds };
-      })
+    ? relationSources.map((relation, position) => ({
+        ...relation,
+        proofIds: decodePositions(relationProofs[position], relation.proofIds),
+      }))
     : relationSources;
-  const proofs = [...includedProofIds]
-    .map((id) => index.proofsById.get(id))
-    .filter((proof): proof is WorkspaceKnowledgeProof => Boolean(proof))
-    .sort((a, b) => a.id.localeCompare(b.id));
   return {
     schemaVersion: WORKSPACE_KNOWLEDGE_SEARCH_SCHEMA_VERSION,
     graphSourceHash: graph.source.hash,
@@ -1583,9 +1333,9 @@ export function searchKnowledgeGraph(
     kind: options.kind ?? null,
     ...(options.projectId ? { projectId: options.projectId } : {}),
     limit,
-    totalMatches: ranked.length,
+    totalMatches: scored.totalMatches,
     truncated:
-      ranked.length > entities.length ||
+      scored.totalMatches > entities.length ||
       (agentProjection && Object.values(omitted).some((count) => count > 0)),
     entities,
     relatedEntities,

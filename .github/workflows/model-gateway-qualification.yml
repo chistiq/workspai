@@ -4,6 +4,12 @@ on:
   pull_request:
     paths:
       - "packages/cli/src/model-gateways/**"
+      - "packages/graph/**"
+      - "packages/shared/**"
+      - "packages/cli/package.json"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/actions/setup-graph-toolchain/**"
       - "packages/cli/src/__tests__/model-gateway-*.test.ts"
       - "packages/cli/src/workspace-run.ts"
       - "packages/cli/src/framework-registry.ts"
@@ -69,9 +75,15 @@ jobs:
         with:
           python-version: ${{ env.QUALIFICATION_PYTHON_VERSION }}
 
+      - name: Prepare Graph build toolchain
+        uses: ./.github/actions/setup-graph-toolchain
+
       - name: Install JavaScript dependencies
         id: install
         run: npm ci
+
+      - name: Build Graph dependencies for CLI tests
+        run: npm --workspace workspai run build:internal-graph-dependencies
 
       - name: Fail if a live OpenRouter key is present
         id: check_credentials

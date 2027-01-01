@@ -1,6 +1,6 @@
+import * as graphRuntime from '../graph-package-runtime.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,7 +14,7 @@ import { invokeMcpToolForTest } from '../workspace-mcp-serve.js';
 import * as projectAgentEntry from '../project-agent-entry.js';
 import * as graphSnapshot from '../workspace-knowledge-graph-snapshot.js';
 import * as graphView from '../workspace-graph-search-view.js';
-import * as knowledgeGraph from '../workspace-knowledge-graph.js';
+import * as graphConsumer from '../graph-package-consumer-adapter.js';
 import { syncProjectIntelligenceLens } from '../project-intelligence-lens.js';
 import { writeProjectWorkspaceLink } from '../project-workspace-link.js';
 import { buildWorkspaceModel, writeWorkspaceModel } from '../workspace-model.js';
@@ -43,6 +43,7 @@ let projectPath: string | undefined;
 afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  await graphRuntime.disposeResidentSessions();
   if (projectPath) await rm(projectPath, { recursive: true, force: true });
   projectPath = undefined;
 });
@@ -160,7 +161,7 @@ async function readCanonicalGraphArtifacts(workspacePath: string) {
         const artifact = path.join(workspacePath, relativePath);
         const [contents, stats] = await Promise.all([
           readFile(artifact, 'utf8'),
-          fsp.stat(artifact),
+          fs.promises.stat(artifact),
         ]);
         return { contents, mtimeMs: stats.mtimeMs };
       }
@@ -764,11 +765,11 @@ describe('agent task context', () => {
       const graphPath = path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph);
       const linkPath = path.join(sourcePath, '.workspai/workspace-link.local.json');
       const originalLink = await readFile(linkPath, 'utf8');
-      const originalRead = fsp.readFile;
-      vi.spyOn(fsp, 'readFile').mockImplementation((...args) => {
-        if (String(args[0]) === graphPath)
+      const originalRead = graphRuntime.readNodeWorkspaceSnapshot;
+      vi.spyOn(graphRuntime, 'readNodeWorkspaceSnapshot').mockImplementation((file) => {
+        if (file === graphPath)
           return Promise.reject(Object.assign(new Error('local path must stay private'), { code }));
-        return Reflect.apply(originalRead, fsp, args);
+        return originalRead(file);
       });
 
       const result = await buildAgentTaskContext({
@@ -1871,6 +1872,9 @@ describe('agent task context', () => {
     expect(JSON.stringify(stale)).not.toContain(task);
     expect(await readCanonicalGraphArtifacts(workspacePath)).toEqual(before);
 
+    // End the fixture writer before handing its journal to a separate CLI process.
+    // The production CLI releases these sessions when it exits.
+    await graphRuntime.disposeResidentSessions();
     const refreshed = await execa(
       process.execPath,
       [
@@ -1923,9 +1927,9 @@ describe('agent task context', () => {
       await writeFile(sourceFile, 'export const revised = true;\n');
       const changeSource = () => writeFile(sourceFile, 'export const newer = true;\n');
 
-      const buildGraph = knowledgeGraph.buildWorkspaceKnowledgeGraph;
+      const buildGraph = graphConsumer.resolveWorkspaceKnowledgeGraphForConsumer;
       const build = vi
-        .spyOn(knowledgeGraph, 'buildWorkspaceKnowledgeGraph')
+        .spyOn(graphConsumer, 'resolveWorkspaceKnowledgeGraphForConsumer')
         .mockImplementation(async (request) => {
           if (timing === 'before') await changeSource();
           const graph = await buildGraph(request);

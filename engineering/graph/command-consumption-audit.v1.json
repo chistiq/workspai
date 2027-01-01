@@ -1,0 +1,5407 @@
+{
+  "schemaVersion": "workspai.graph.command-consumption-audit.v1",
+  "asOf": "2026-10-28",
+  "sourceDigest": "832130f7348fe23f11564da4ec1799e10e3668b2e900e1477c596b73a2397b44",
+  "runtimeEvidence": {
+    "sourceBound": true,
+    "observedConsumers": [
+      "model-generation",
+      "workspace-graph-generation",
+      "source-graph",
+      "context-grounding",
+      "agent-synchronization",
+      "doctor-repair",
+      "explain",
+      "mcp",
+      "graph-entities-evidence",
+      "diff",
+      "impact",
+      "verify",
+      "goal-planning",
+      "proof-carrying-change"
+    ],
+    "unobservedRegistrySurfaces": [
+      "studio-extension",
+      "ci-automation",
+      "g8-shadow-bridge"
+    ],
+    "allConsumerBranchesVerified": false
+  },
+  "capabilitiesDigest": "a361607a2d7ebb0fb19e68451b97e04ecb23a1e855333e1d0987476c1e5a0255",
+  "method": "Reviewed command entry modules plus conservative runtime-import graph, excluding type-only imports. Module reachability does not prove a branch executes or that a command was end-to-end tested.",
+  "allProcessingMigrated": false,
+  "knowledgeGraphProductionReplaced": true,
+  "inspectedBoundaries": {
+    "independentProducer": "graph-package-primary.ts",
+    "canonicalSnapshotReader": "workspace-knowledge-graph-snapshot.ts",
+    "legacyTopologyInference": "workspace-dependency-graph.ts",
+    "nativeCentralityAdapter": "workspace-graph-centrality.ts",
+    "nativeTraversalAdapter": "workspace-graph-traversal.ts",
+    "typescriptCompatibilityQuery": "workspace-knowledge-graph-query.ts"
+  },
+  "migratedCompute": {
+    "centrality": "Rust; TS retains index packing and locale ordering",
+    "dependencyTraversal": "Rust; TS retains adjacency packing",
+    "shortestPath": "Rust resident scoped BFS; TS supplies presentation collation ranks and materializes selected hops",
+    "queryIndexes": "Rust bounded resident alias/adjacency/membership indexes, target resolution and scope predicates; TS binds opaque transport handles",
+    "search": "Rust ranking, scoped selection, incident relation selection, proof allocation and agent projection budgets; TS materializes selected records and slices",
+    "topologyInference": "Rust static/import candidate inference and topology reduction; TS acquires filesystem observations",
+    "reachability": "Rust only; unavailable/failed native rejects; no TS reference BFS in product",
+    "doctorReachability": "Rust shared traversal",
+    "snapshotIntegrity": "Rust; TS retains semantic admission, freshness probes and materialization",
+    "mcpSnapshotRead": "Shared reader; no preliminary graph/model JSON read"
+  },
+  "remainingProcessing": {
+    "compatibilityPresentationCollationAndMaterialization": "workspace-knowledge-graph-query.ts",
+    "compatibilityRendererAndQualityProjection": "graph-package-compatibility-renderer.ts and graph-package-primary.ts",
+    "workspaceMergeProjection": "Rust topology projection + raw-record selection plan; TS still namespaces compatibility records and sorts presentation",
+    "snapshotAdmissionAndMaterialization": "workspace-knowledge-graph-snapshot.ts"
+  },
+  "npmCommands": [
+    {
+      "command": "adopt",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-ingestion.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "agent",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-agent-entry.ts",
+        "commands/agent-framework.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "ai",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/ai.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "analyze",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "analyze.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "analyze.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "analyze.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": [
+          "analyze.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "autopilot",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "autopilot-release.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "index.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "index.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "index.ts",
+          "workspace-graph.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "index.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "bootstrap",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace.ts",
+        "utils/workspace-contract.ts",
+        "create.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "cache",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "utils/cache.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "change",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "commands",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "config",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/config.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "create",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "create.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "create.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "create.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "create.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "doctor",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "doctor.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "doctor.ts",
+          "utils/workspace-registry-summary.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": [
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "goal",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "goal-lifecycle.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "goal-lifecycle.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "import",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-ingestion.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "infra",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/infra.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "live",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "live-command.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "mirror",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "utils/mirror.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "pipeline",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "pipeline.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "pipeline.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "pipeline.ts",
+          "workspace-agent-sync.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "pipeline.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "pipeline.ts",
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "index.ts",
+          "workspace-graph.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "pipeline.ts",
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "pipeline.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "product",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/product.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "project",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-intelligence-lens.ts",
+        "project-agent-entry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "readiness",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "readiness.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "readiness.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "readiness.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": [
+          "readiness.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "setup",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "framework-registry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "shell",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "utils/shell-activation-diagnostics.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "snapshot",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-snapshot.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-intelligence-runner.ts",
+        "workspace-model.ts",
+        "workspace-intelligence.ts",
+        "workspace-verify.ts",
+        "goal-lifecycle.ts",
+        "workspace-graph.ts",
+        "workspace-knowledge-graph-query.ts",
+        "workspace-watch.ts",
+        "workspace-context.ts",
+        "workspace-agent-sync.ts",
+        "artifact-remediation-plan.ts",
+        "workspace-repair-engine.ts",
+        "workspace-explain.ts",
+        "workspace-feedback.ts",
+        "workspace-intelligence-evaluation.ts",
+        "workspace-mcp-serve.ts",
+        "utils/workspace-contract.ts",
+        "workspace-run.ts",
+        "workspace-ingestion.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-intelligence-runner.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    }
+  ],
+  "workspaceCommands": [
+    {
+      "command": "workspace list",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace sync",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-model.ts",
+        "workspace-agent-sync.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-agent-sync.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-agent-sync.ts",
+          "workspace-operational-skills.ts",
+          "workspace-verify.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-agent-sync.ts",
+          "workspace-operational-skills.ts",
+          "workspace-verify.ts",
+          "workspace-graph-freshness.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace registry",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace foundation",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace intelligence",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-intelligence-runner.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-intelligence-runner.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace model",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-model.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": [
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace snapshot",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-intelligence.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-intelligence.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "workspace-intelligence.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-intelligence.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace diff",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-intelligence.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-intelligence.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "workspace-intelligence.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-intelligence.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace impact",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-intelligence.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-intelligence.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "workspace-intelligence.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-intelligence.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace verify",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-verify.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-verify.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "workspace-verify.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-verify.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-verify.ts",
+          "workspace-graph-freshness.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-verify.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace goal",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "goal-lifecycle.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "goal-lifecycle.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace graph",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-model.ts",
+        "workspace-graph.ts",
+        "workspace-knowledge-graph-query.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-graph.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-graph.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace watch",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-watch.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-watch.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "workspace-watch.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": [
+          "workspace-watch.ts",
+          "workspace-graph-freshness.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-watch.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace context",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-context.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-context.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-context.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-context.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": [
+          "workspace-context.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace agent-sync",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-agent-sync.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-agent-sync.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-agent-sync.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-agent-sync.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-agent-sync.ts",
+          "workspace-operational-skills.ts",
+          "workspace-verify.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-agent-sync.ts",
+          "workspace-operational-skills.ts",
+          "workspace-verify.ts",
+          "workspace-graph-freshness.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-agent-sync.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace remediation-plan",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "artifact-remediation-plan.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace repair",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-repair-engine.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-repair-engine.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-repair-engine.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-repair-engine.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-repair-engine.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-repair-engine.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-repair-engine.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace explain",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-explain.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-explain.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "workspace-explain.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-explain.ts",
+          "workspace-graph.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-explain.ts",
+          "workspace-graph.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-explain.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace why",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-explain.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-explain.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "workspace-explain.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-explain.ts",
+          "workspace-graph.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-explain.ts",
+          "workspace-graph.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-explain.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace trace",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-explain.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-explain.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "workspace-explain.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-explain.ts",
+          "workspace-graph.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-explain.ts",
+          "workspace-graph.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-explain.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace feedback",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-feedback.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace eval",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-intelligence-evaluation.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace mcp",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-mcp-serve.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-mcp-serve.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-mcp-serve.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-mcp-serve.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-mcp-serve.ts",
+          "workspace-explain.ts",
+          "workspace-graph.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-mcp-serve.ts",
+          "workspace-explain.ts",
+          "workspace-graph.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-mcp-serve.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace policy",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace contract",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "utils/workspace-contract.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": [
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace share",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace export",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace archive",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace hydrate",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "workspace import",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-ingestion.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace connect",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-ingestion.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace run",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-run.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-run.ts",
+          "index.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-run.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-run.ts",
+          "index.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-run.ts",
+          "index.ts",
+          "workspace-graph.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-run.ts",
+          "index.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace init",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    }
+  ],
+  "registeredCommands": [
+    {
+      "command": "adopt",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-ingestion.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "agent",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-agent-entry.ts",
+        "commands/agent-framework.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "agent bootstrap",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-agent-entry.ts",
+        "commands/agent-framework.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "agent framework",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-agent-entry.ts",
+        "commands/agent-framework.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "agent framework apply",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-agent-entry.ts",
+        "commands/agent-framework.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "agent framework attach",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-agent-entry.ts",
+        "commands/agent-framework.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "agent framework list",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-agent-entry.ts",
+        "commands/agent-framework.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "agent framework plan",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-agent-entry.ts",
+        "commands/agent-framework.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-agent-entry.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "ai",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/ai.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "ai generate-embeddings",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/ai.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "ai info",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/ai.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "ai recommend",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/ai.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "ai update-embeddings",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/ai.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "analyze",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "analyze.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "analyze.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "analyze.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": [
+          "analyze.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "autopilot",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "autopilot-release.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "index.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "index.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "index.ts",
+          "workspace-graph.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "index.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "bootstrap",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace.ts",
+        "utils/workspace-contract.ts",
+        "create.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "cache",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "utils/cache.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "change",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change abort",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change authorize",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change begin",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change capsule",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change capsule export",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change capsule validate",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change effect",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change effect record",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change explain",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change list",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change predict",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change resume",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change status",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change verification",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change verification record",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "change verify",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "proof-carrying-change.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "proof-carrying-change.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "commands",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "config",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/config.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "config ai",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/config.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "config remove-api-key",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/config.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "config set-api-key",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/config.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "config show",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/config.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "create",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "create.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "create.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "create.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "create.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "doctor",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "doctor.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "doctor.ts",
+          "utils/workspace-registry-summary.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": [
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "goal",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "goal-lifecycle.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "goal-lifecycle.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "import",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-ingestion.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-ingestion.ts",
+          "utils/workspace-onboarding.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "infra",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/infra.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "infra down",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/infra.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "infra plan",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/infra.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "infra status",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/infra.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "infra up",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/infra.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "commands/infra.ts",
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "commands/infra.ts",
+          "utils/infra-env.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "live",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "live-command.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "mirror",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "utils/mirror.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "pipeline",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "pipeline.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "pipeline.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "pipeline.ts",
+          "workspace-agent-sync.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "pipeline.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "pipeline.ts",
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "index.ts",
+          "workspace-graph.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "pipeline.ts",
+          "autopilot-release.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "pipeline.ts",
+          "doctor.ts",
+          "utils/doctor-graph-diagnosis.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "product",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/product.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "product manifest",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/product.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "product manifest create",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/product.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "product plan",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "commands/product.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "project",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-intelligence-lens.ts",
+        "project-agent-entry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "project agent-entry",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-intelligence-lens.ts",
+        "project-agent-entry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "project archive",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-intelligence-lens.ts",
+        "project-agent-entry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "project archives",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-intelligence-lens.ts",
+        "project-agent-entry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "project commands",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-intelligence-lens.ts",
+        "project-agent-entry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "project coverage",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-intelligence-lens.ts",
+        "project-agent-entry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "project delete",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-intelligence-lens.ts",
+        "project-agent-entry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "project restore",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-intelligence-lens.ts",
+        "project-agent-entry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "project workspace",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "project-intelligence-lens.ts",
+        "project-agent-entry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "proof-carrying-change.ts",
+          "workspace-intelligence-runner.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "project-agent-entry.ts",
+          "goal-lifecycle.ts",
+          "verified-goal.ts",
+          "workspace-run.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts",
+          "workspace-knowledge-graph.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "readiness",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "readiness.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "readiness.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": [
+          "readiness.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": [
+          "readiness.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "setup",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "framework-registry.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "shell",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "utils/shell-activation-diagnostics.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "snapshot",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-snapshot.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "snapshot create",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-snapshot.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "snapshot inspect",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-snapshot.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "snapshot list",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-snapshot.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "snapshot restore",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [
+        "workspace-snapshot.ts"
+      ],
+      "classification": "graph-or-model-related-entry-module",
+      "possibleModulePaths": {
+        "independentProducer": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-primary.ts"
+        ],
+        "canonicalSnapshotReader": [
+          "workspace-snapshot.ts",
+          "project-intelligence-lens.ts",
+          "workspace-knowledge-graph-snapshot.ts"
+        ],
+        "legacyTopologyInference": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "workspace-model.ts",
+          "workspace-dependency-graph.ts"
+        ],
+        "nativeCentralityAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-centrality.ts"
+        ],
+        "nativeTraversalAdapter": [
+          "workspace-snapshot.ts",
+          "workspace.ts",
+          "create.ts",
+          "utils/workspace-onboarding.ts",
+          "workspace-intelligence.ts",
+          "workspace-graph-traversal.ts"
+        ],
+        "typescriptCompatibilityQuery": [
+          "workspace-snapshot.ts",
+          "utils/workspace-contract.ts",
+          "graph-package-consumer-adapter.ts",
+          "graph-package-query-adapter.ts",
+          "workspace-knowledge-graph-query.ts"
+        ]
+      }
+    },
+    {
+      "command": "workspace",
+      "owner": "npm-wrapper",
+      "reviewedEntryRoots": [],
+      "classification": "control-transport-or-no-direct-graph-entry",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    }
+  ],
+  "pythonCommands": [
+    {
+      "command": "version",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "add",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "list",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "info",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "upgrade",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "diff",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "license",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "reconcile",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "rollback",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "uninstall",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "checkpoint",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "optimize",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "frameworks",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "modules",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "merge",
+      "owner": "python-core",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    }
+  ],
+  "projectRuntimeCommands": [
+    {
+      "command": "init",
+      "owner": "project-runtime",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "dev",
+      "owner": "project-runtime",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "start",
+      "owner": "project-runtime",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "build",
+      "owner": "project-runtime",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "test",
+      "owner": "project-runtime",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "lint",
+      "owner": "project-runtime",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "format",
+      "owner": "project-runtime",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    },
+    {
+      "command": "help",
+      "owner": "project-runtime",
+      "reviewedEntryRoots": [],
+      "classification": "external-runtime-dispatch-not-the-workspace-graph-producer",
+      "possibleModulePaths": {
+        "independentProducer": null,
+        "canonicalSnapshotReader": null,
+        "legacyTopologyInference": null,
+        "nativeCentralityAdapter": null,
+        "nativeTraversalAdapter": null,
+        "typescriptCompatibilityQuery": null
+      }
+    }
+  ],
+  "historicalInventoryComparison": [
+    {
+      "id": "workspace-graph-generation",
+      "implementation": "packages/cli/src/workspace-knowledge-graph.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "source-graph",
+      "implementation": "packages/cli/src/workspace-knowledge-graph-projection.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "graph-entities-evidence",
+      "implementation": "packages/cli/src/workspace-knowledge-graph-query.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "model-generation",
+      "implementation": "packages/cli/src/workspace-model.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "diff",
+      "implementation": "packages/cli/src/workspace-intelligence.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "impact",
+      "implementation": "packages/cli/src/workspace-intelligence.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "verify",
+      "implementation": "packages/cli/src/workspace-verify.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "explain",
+      "implementation": "packages/cli/src/workspace-explain.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "context-grounding",
+      "implementation": "packages/cli/src/workspace-context.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "agent-synchronization",
+      "implementation": "packages/cli/src/workspace-agent-sync.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "proof-carrying-change",
+      "implementation": "packages/cli/src/proof-carrying-change.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "doctor-repair",
+      "implementation": "packages/cli/src/utils/doctor-graph-diagnosis.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "studio-extension",
+      "implementation": "packages/cli/src/workspace-intelligence-runner.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "mcp",
+      "implementation": "packages/cli/src/workspace-mcp-serve.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "ci-automation",
+      "implementation": "packages/cli/src/workspace-intelligence-runner.ts",
+      "historicalAuthority": "legacy-cli-composer",
+      "currentScope": "independent-knowledge-producer-with-legacy-topology-and-compatibility-computation-still-present"
+    },
+    {
+      "id": "g8-shadow-bridge",
+      "implementation": "packages/cli/src/graph-package-shadow-bridge.ts",
+      "historicalAuthority": "released-cli-with-package-shadow",
+      "currentScope": "development-comparator-not-production"
+    }
+  ],
+  "directReaders": [
+    {
+      "file": "analyze.ts",
+      "canonicalSnapshotReader": false,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": false
+    },
+    {
+      "file": "contracts/workspace-intelligence-architecture-contract.ts",
+      "canonicalSnapshotReader": false,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": false
+    },
+    {
+      "file": "contracts/workspace-intelligence-runtime-registry.ts",
+      "canonicalSnapshotReader": false,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "goal-pack.ts",
+      "canonicalSnapshotReader": true,
+      "explicitSourceBinding": true,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "goals/goal-pack-contract.ts",
+      "canonicalSnapshotReader": false,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "project-agent-entry.ts",
+      "canonicalSnapshotReader": true,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "project-intelligence-lens.ts",
+      "canonicalSnapshotReader": true,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "utils/doctor-graph-diagnosis.ts",
+      "canonicalSnapshotReader": true,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "utils/workspace-onboarding.ts",
+      "canonicalSnapshotReader": true,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "utils/workspace-readme.ts",
+      "canonicalSnapshotReader": false,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": false
+    },
+    {
+      "file": "workspace-agent-sync.ts",
+      "canonicalSnapshotReader": true,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "workspace-context.ts",
+      "canonicalSnapshotReader": true,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "workspace-knowledge-graph-projection.ts",
+      "canonicalSnapshotReader": false,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": false
+    },
+    {
+      "file": "workspace-knowledge-graph-snapshot.ts",
+      "canonicalSnapshotReader": true,
+      "explicitSourceBinding": true,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "workspace-knowledge-graph.ts",
+      "canonicalSnapshotReader": false,
+      "explicitSourceBinding": true,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "workspace-mcp-serve.ts",
+      "canonicalSnapshotReader": true,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": true
+    },
+    {
+      "file": "workspace-model.ts",
+      "canonicalSnapshotReader": false,
+      "explicitSourceBinding": false,
+      "readsOrWritesHistoricalArtifacts": true
+    }
+  ]
+}

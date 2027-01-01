@@ -1,0 +1,24 @@
+{
+  "schemaVersion": "workspai.graph.local-replacement-decision.v1",
+  "asOf": "2026-10-20",
+  "scope": "independent-worktree",
+  "authorization": "explicit-user-instruction",
+  "runtimeMode": "package-primary-local",
+  "graphAuthority": "independent-rust-graph",
+  "packagePrimary": true,
+  "silentFallback": "prohibited",
+  "performanceMinimumForLocalCutover": "waived-by-user",
+  "performanceSuperiority": "not-claimed",
+  "remoteMatrixAdmission": false,
+  "npmPublication": "prohibited",
+  "preservedBoundaries": [
+    "semantic-admission",
+    "request-isolation",
+    "journal-authority-and-finalize",
+    "bounded-memory-and-input-validation",
+    "partial-coverage-reporting"
+  ],
+  "producer": "packages/cli/src/graph-package-primary.ts",
+  "historicalShadowClosure": "packages/graph/governance/g8-stage-closure.v1.json",
+  "rollback": "Revert the local producer-routing and native packaging change together; regenerate workspace graph artifacts. Never switch producers silently inside a failed build."
+}

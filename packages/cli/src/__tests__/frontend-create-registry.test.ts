@@ -5,6 +5,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as frontendProject from '../frontend-project.js';
+import { disposeResidentSessions } from '../graph-package-runtime.js';
 import * as index from '../index.js';
 import { resolveFrontendGenerator } from '../frontend-project.js';
 import { getWorkspaceRegistryDirectory } from '../utils/platform-capabilities.js';
@@ -13,8 +14,10 @@ import { normalizeRegistryPath } from '../utils/registry-path.js';
 describe('frontend create registry', () => {
   let fakeHome: string;
   let cwdOutsideWorkspace: string;
+  const originalCwd = process.cwd();
   const originalHome = process.env.HOME;
   const originalUserProfile = process.env.USERPROFILE;
+  const originalAppData = process.env.APPDATA;
 
   beforeEach(async () => {
     fakeHome = await fs.mkdtemp(path.join(os.tmpdir(), 'rapidkit-home-frontend-create-'));
@@ -39,7 +42,12 @@ describe('frontend create registry', () => {
     } else {
       process.env.USERPROFILE = originalUserProfile;
     }
-    process.chdir('/');
+    if (process.platform === 'win32') {
+      if (originalAppData === undefined) delete process.env.APPDATA;
+      else process.env.APPDATA = originalAppData;
+    }
+    process.chdir(originalCwd);
+    await disposeResidentSessions();
     await rm(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     await rm(cwdOutsideWorkspace, {
       recursive: true,

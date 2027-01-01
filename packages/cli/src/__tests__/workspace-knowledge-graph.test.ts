@@ -1,3 +1,4 @@
+import { freezeOwnedGraph } from '../graph-owned-immutability.js';
 import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
@@ -11,7 +12,7 @@ import { buildCleanGitEnv } from '../utils/git-worktree.js';
 import {
   assertWorkspaceKnowledgeGraphSourceBinding,
   buildWorkspaceKnowledgeGraph,
-} from '../workspace-knowledge-graph.js';
+} from './support/workspace-knowledge-graph-oracle.js';
 import {
   queryKnowledgeEntities,
   queryKnowledgeEvidence,
@@ -428,7 +429,10 @@ describe('workspace knowledge graph', () => {
         limit: 12,
         projection: 'agent',
       });
-      expect(result.proofs.some((proof) => proof.artifact === `api/${test}`)).toBe(true);
+      expect(
+        result.proofs.map((proof) => proof.artifact),
+        query
+      ).toContain(`api/${test}`);
       expect(
         graph.entities.find((entity) => entity.label === `api/${test}`)?.attributes
       ).toMatchObject({ role: 'test', referenceSemantics: 'lexical-only' });
@@ -488,6 +492,8 @@ describe('workspace knowledge graph', () => {
         return relations;
       },
     });
+    freezeOwnedGraph(graph);
+    reads = 0;
     searchKnowledgeGraph(graph, { query: 'shared dependency', projectId: 'api' });
     expect(reads).toBeLessThan(8);
     const firstReads = reads;
@@ -1127,6 +1133,7 @@ describe('workspace knowledge graph', () => {
       path.join(root, 'dotnet-api', 'src', 'Program.cs'),
       [
         'var app = builder.Build();',
+        'app.MapGet("/", () => Results.Ok());',
         'app.MapHealthChecks("/health/live");',
         'app.MapGet("/api/v1/info", () => Results.Ok());',
       ].join('\n')
@@ -1151,6 +1158,7 @@ describe('workspace knowledge graph', () => {
         .map((entity) => `${entity.projectId}:${entity.label}`)
         .sort()
     ).toEqual([
+      'dotnet-api:GET /',
       'dotnet-api:GET /api/v1/info',
       'dotnet-api:GET /health/live',
       'go-api:GET /api/v1/health/live',
@@ -1158,10 +1166,15 @@ describe('workspace knowledge graph', () => {
       'rust-api:GET /health',
     ]);
     for (const endpoint of graph.entities.filter((entity) => entity.kind === 'endpoint')) {
+      expect(endpoint.identity.key).not.toContain('\0');
+      expect(endpoint.identity.key.length).toBeGreaterThan(0);
+      expect(endpoint.label.trim().length).toBeGreaterThan(0);
       const proof = graph.proofs.find((candidate) => endpoint.proofIds.includes(candidate.id));
       expect(proof).toMatchObject({ provider: 'source-structure', trust: 'observed' });
       expect(proof?.line).toBeGreaterThan(0);
     }
+    const rootRoute = graph.entities.find((entity) => entity.label === 'GET /');
+    expect(rootRoute?.identity.key).toMatch(/^source-endpoint:dotnet-api:.+:GET:\/$/u);
 
     const compound = searchKnowledgeGraph(graph, {
       query: 'Where is the Axum router and health handler defined?',
@@ -1184,7 +1197,7 @@ describe('workspace knowledge graph', () => {
     expect(dotnet.entities.map((entity) => entity.label)).toContain('GET /health/live');
     expect(dotnet.proofs).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ artifact: 'dotnet-api/src/Program.cs', line: 2 }),
+        expect.objectContaining({ artifact: 'dotnet-api/src/Program.cs', line: 3 }),
       ])
     );
   });
@@ -1930,7 +1943,11 @@ describe('workspace knowledge graph', () => {
       .sort();
     expect(localDependencyTargets).toEqual(['example.com/alpha', 'example.com/beta']);
     expect(
-      graph.proofs.some((proof) => proof.artifact.endsWith('/go.work') && proof.pointer === '/use')
+      graph.proofs.some(
+        (proof) =>
+          (proof.artifact === 'go.work' || proof.artifact.endsWith('/go.work')) &&
+          proof.pointer === '/use'
+      )
     ).toBe(true);
   });
 
@@ -2155,8 +2172,8 @@ describe('workspace knowledge graph', () => {
     );
     expect(packages).toHaveLength(2);
     expect(packages.map((entity) => entity.attributes.manifest).sort()).toEqual([
-      'monorepo/package.json',
-      'monorepo/packages/cli/package.json',
+      'package.json',
+      'packages/cli/package.json',
     ]);
     expect(
       graph.diagnostics.some(
@@ -3983,7 +4000,7 @@ describe('workspace knowledge graph', () => {
     });
     const overlay = buildWorkspaceKnowledgeGraphChangeOverlay(base, head, NOW);
 
-    expect(overlay.changedArtifacts).toEqual(['platform/packages/z-added/package.json']);
+    expect(overlay.changedArtifacts).toEqual(['packages/z-added/package.json']);
     expect(
       overlay.entities.changed.some(
         (change) => change.after?.label === 'zod' && change.changedFields.includes('proofIds')

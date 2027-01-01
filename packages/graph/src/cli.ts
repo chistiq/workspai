@@ -25,6 +25,7 @@ import {
   createNodeGraphProductHostPorts,
   createNodeProjectArtifactStore,
   createNodeWorkspaceArtifactStore,
+  loadNodeBundledGraphNativePort,
 } from './adapters/node/index.js';
 import type {
   GraphCanonicalGraph,
@@ -103,7 +104,7 @@ Exit codes: ${GRAPH_CLI_EXIT_CODES.success} success, ${GRAPH_CLI_EXIT_CODES.part
 Query presets: ${Object.keys(GRAPH_QUERY_PRESETS).join(', ')}.
 
 The executable is local, offline and read-only unless --write is explicitly supplied.
-It does not import the central Workspai CLI. Standalone-stable admission is not claimed.
+It does not import the central Workspai CLI. Results report unsupported inputs and resource limits explicitly.
 `;
 
 class GraphCliInputError extends Error {}
@@ -284,8 +285,13 @@ function dualScopeCliStatus(
  */
 function portableBuildResult(
   build: GraphRepoBuildResult
-): Omit<GraphRepoBuildResult, 'compositionSources'> {
-  const { compositionSources: _internalCompositionSources, ...portable } = build;
+): Omit<GraphRepoBuildResult, 'compositionSources' | 'admittedInputs' | 'gitBaseline'> {
+  const {
+    compositionSources: _internalCompositionSources,
+    admittedInputs: _internalAdmittedInputs,
+    gitBaseline: _internalGitBaseline,
+    ...portable
+  } = build;
   return portable;
 }
 
@@ -317,9 +323,13 @@ function defaultDependencies(): GraphCliDependencies {
         signal,
       });
     },
-    query: (graph, input) => {
+    query: async (graph, input) => {
       const ports = createNodeGraphProductHostPorts();
-      return queryGraph(graph, input, ports.digest);
+      const native = await loadNodeBundledGraphNativePort();
+      return queryGraph(graph, input, ports.digest, {
+        ...(native ? { native } : {}),
+        requireNativeTraversal: true,
+      });
     },
     slice: (result) => buildReviewContextSlice(result.value),
     project: projectRepositoryPreview,
@@ -333,7 +343,9 @@ function defaultDependencies(): GraphCliDependencies {
           root,
           scope: { kind: 'project', projectIds: ['project:implicit-single-repository'] },
           ontology: CORE_GRAPH_ONTOLOGY_PROFILE,
-          providers: createStandardRepositoryProviders(),
+          providers: createStandardRepositoryProviders({
+            loadNative: loadNodeBundledGraphNativePort,
+          }),
           policy: GRAPH_STANDARD_REPO_BUILD_POLICY,
           ports,
         },

@@ -1,5 +1,6 @@
 import path from 'path';
 import fsExtra from 'fs-extra';
+import { assignStableGraphProjectIdentities } from './graph-project-identity.js';
 
 import {
   buildWorkspaceModel,
@@ -28,8 +29,7 @@ import {
   firstExistingWorkspaceArtifactPath,
   writeWorkspaceArtifactJson,
 } from './utils/artifact-path-compat.js';
-import { assertWorkspaceKnowledgeGraphSourceBinding } from './workspace-knowledge-graph.js';
-import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
+import { readWorkspaceKnowledgeGraphSnapshot } from './workspace-knowledge-graph-snapshot.js';
 
 export const WORKSPACE_CONTEXT_SCHEMA_VERSION =
   WORKSPACE_INTELLIGENCE_ARTIFACT_SCHEMAS.agentContext;
@@ -350,8 +350,12 @@ function command(
   };
 }
 
-function projectCommandArgs(project: WorkspaceModelProject, action: string): string {
-  return `workspace run ${action} --scope project:${project.name}`;
+function projectCommandArgs(
+  project: WorkspaceModelProject,
+  action: string,
+  scope = project.name
+): string {
+  return `workspace run ${action} --scope project:${scope}`;
 }
 
 function normalizeProjectScope(scope: string): string {
@@ -432,14 +436,22 @@ function buildSafeCommands(
   ];
 
   const scopedProjects = activeProject ? [activeProject] : model.projects;
+  const identitiesByPath = new Map(
+    assignStableGraphProjectIdentities(
+      model.projects.map((project) => ({ id: project.name, path: project.path }))
+    ).map((identity) => [identity.path, identity])
+  );
   for (const project of scopedProjects) {
+    const identity = identitiesByPath.get(project.path);
+    if (!identity) throw new Error(`GRAPH_PROJECT_IDENTITY_MISSING: ${project.path}`);
+    const commandScope = identity.duplicateName ? project.path : project.name;
     if (project.commands.fleetStages.includes('test')) {
       commands.push(
         command({
-          id: `project.${project.name}.test`,
+          id: `project.${identity.id}.test`,
           scope: 'project',
-          project: project.name,
-          args: projectCommandArgs(project, 'test'),
+          project: identity.id,
+          args: projectCommandArgs(project, 'test', commandScope),
           description: `Run tests for ${project.name} through workspace orchestration.`,
           ...commandContext,
         })
@@ -448,10 +460,10 @@ function buildSafeCommands(
     if (project.commands.fleetStages.includes('build')) {
       commands.push(
         command({
-          id: `project.${project.name}.build`,
+          id: `project.${identity.id}.build`,
           scope: 'project',
-          project: project.name,
-          args: projectCommandArgs(project, 'build'),
+          project: identity.id,
+          args: projectCommandArgs(project, 'build', commandScope),
           description: `Build ${project.name} through workspace orchestration.`,
           ...commandContext,
         })
@@ -479,7 +491,19 @@ function resolveActiveProject(
   if (!requested) {
     return undefined;
   }
-  return model.projects.find((project) => projectScopeCandidates(project).includes(requested));
+  const identities = assignStableGraphProjectIdentities(
+    model.projects.map((project) => ({ id: project.name, path: project.path }))
+  );
+  const matches = model.projects.filter(
+    (project, index) =>
+      projectScopeCandidates(project).includes(requested) ||
+      identities[index]?.id.toLowerCase() === requested
+  );
+  if (matches.length > 1)
+    throw new Error(
+      `GRAPH_PROJECT_NAME_AMBIGUOUS: ${scope}; select a project path or stable scope ID.`
+    );
+  return matches[0];
 }
 
 function buildContextValidation(
@@ -601,24 +625,11 @@ export async function buildWorkspaceAgentContext(
     };
   });
   const evidence = await evidenceState(model, input.workspacePath);
-  const knowledgeGraphPath = path.join(
-    input.workspacePath,
-    WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph
-  );
-  const knowledgeGraph = (await fsExtra.pathExists(knowledgeGraphPath))
-    ? ((await fsExtra
-        .readJson(knowledgeGraphPath)
-        .catch(() => null)) as WorkspaceKnowledgeGraph | null)
-    : null;
-  let knowledgeGraphAvailable = false;
-  if (knowledgeGraph?.schemaVersion === WORKSPACE_INTELLIGENCE_ARTIFACT_SCHEMAS.knowledgeGraph) {
-    try {
-      assertWorkspaceKnowledgeGraphSourceBinding(knowledgeGraph, model);
-      knowledgeGraphAvailable = true;
-    } catch {
-      // A stale or independently-produced graph is not valid context for this model generation.
-    }
-  }
+  const graphSnapshot = await readWorkspaceKnowledgeGraphSnapshot(input.workspacePath, {
+    expectedModel: model,
+  });
+  const knowledgeGraph = graphSnapshot.status === 'hit' ? graphSnapshot.graph : null;
+  const knowledgeGraphAvailable = knowledgeGraph !== null;
   const workspaceSummary = summarizeWorkspace(model);
   const safeCommands = buildSafeCommands(model, activeProject, now);
 
@@ -820,13 +831,13 @@ export async function buildWorkspaceAgentContext(
       artifact: WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph,
       schemaVersion: WORKSPACE_INTELLIGENCE_ARTIFACT_SCHEMAS.knowledgeGraph,
       available: knowledgeGraphAvailable,
-      ...(typeof knowledgeGraph?.quality?.entityCount === 'number'
+      ...(knowledgeGraphAvailable && typeof knowledgeGraph?.quality?.entityCount === 'number'
         ? { entityCount: knowledgeGraph.quality.entityCount }
         : {}),
-      ...(typeof knowledgeGraph?.quality?.relationCount === 'number'
+      ...(knowledgeGraphAvailable && typeof knowledgeGraph?.quality?.relationCount === 'number'
         ? { relationCount: knowledgeGraph.quality.relationCount }
         : {}),
-      ...(typeof knowledgeGraph?.quality?.proofCount === 'number'
+      ...(knowledgeGraphAvailable && typeof knowledgeGraph?.quality?.proofCount === 'number'
         ? { proofCount: knowledgeGraph.quality.proofCount }
         : {}),
       queryCommands: [

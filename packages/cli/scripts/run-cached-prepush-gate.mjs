@@ -34,6 +34,7 @@ const gates = {
       path.join(packageRoot, 'contracts'),
       path.join(packageRoot, 'templates'),
       path.join(scriptDirectory, 'runtime-acceptance-matrix.mjs'),
+      path.join(scriptDirectory, 'clean-git-env.mjs'),
       path.join(packageRoot, 'package.json'),
       path.join(monorepoRoot, 'package-lock.json'),
     ],

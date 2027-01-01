@@ -1,0 +1,124 @@
+{
+  "schema": "workspai.graph.compact-fact-decoder-fixtures.v1",
+  "encoder": {
+    "module": "packages/graph/src/application/compact-fact-ir.ts",
+    "canonical": "packages/graph/src/application/compose-graph.ts#semanticFactCanonical"
+  },
+  "cases": [
+    {
+      "id": "entity-import-rich",
+      "factCount": 1,
+      "canonical": [
+        "{\"authority\":\"observed\",\"confidence\":0.9,\"derivation\":\"extracted\",\"evidence\":[{\"digest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"id\":\"evidence:1\",\"relativeLocator\":\"src/a \\\"quote\\\".ts\",\"sourceKind\":\"source-file\"}],\"extensions\":{\"moduleSpecifier\":\"./left\"},\"factId\":\"fact:1\",\"factType\":\"source.static-import\",\"freshness\":{\"renewal\":\"input-change\",\"status\":\"current\"},\"inputDigest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"object\":{\"id\":\"module:left\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"module\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"predicate\":\"imports\",\"provenance\":{\"id\":\"workspai.graph.provider.ecmascript-imports\",\"version\":\"1\"},\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]},\"subject\":{\"id\":\"file:src/a.ts\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"file\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"truthLifecycle\":{\"invalidatedBy\":[\"input-change\",\"deletion\"]},\"unknownZones\":[]}"
+      ],
+      "wire": {
+        "v1": {
+          "file": "entity-import-rich.v1.wgf",
+          "sha256": "4f8b25d6b2d69fc554052850f73676af886735451a974c4a73775dfb051cd448",
+          "byteLength": 730
+        },
+        "v2": {
+          "file": "entity-import-rich.v2.wgf",
+          "sha256": "eb1fcfd0b085471f5f7c049ddb6108d0096049dac118a1d6c775d86ce52deea5",
+          "byteLength": 544
+        }
+      }
+    },
+    {
+      "id": "literal-string-object",
+      "factCount": 1,
+      "canonical": [
+        "{\"authority\":\"observed\",\"confidence\":0.9,\"derivation\":\"extracted\",\"evidence\":[{\"digest\":{\"algorithm\":\"sha256\",\"canonicalization\":\"workspai.canonical-json.v1\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"id\":\"evidence:2\",\"relativeLocator\":\"src/b.ts\",\"sourceKind\":\"source-file\"}],\"factId\":\"fact:literal\",\"factType\":\"source.static-import\",\"freshness\":{\"status\":\"current\"},\"inputDigest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"object\":{\"kind\":\"string\",\"value\":\"line\\nbreak\"},\"predicate\":\"annotates\",\"provenance\":{\"id\":\"workspai.graph.provider.ecmascript-imports\",\"version\":\"1\"},\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]},\"subject\":{\"id\":\"file:src/a.ts\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"file\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"truthLifecycle\":{\"invalidatedBy\":[]},\"unknownZones\":[]}"
+      ],
+      "wire": {
+        "v1": {
+          "file": "literal-string-object.v1.wgf",
+          "sha256": "b713bedd3c692f97c8bd119672d41af50f16738d9f28a93b524bfae81d65952e",
+          "byteLength": 677
+        },
+        "v2": {
+          "file": "literal-string-object.v2.wgf",
+          "sha256": "d6f7a6a0302c6cf74fc38ac9212ee38c93708416524c2a731d9e4a64e9c047a5",
+          "byteLength": 521
+        }
+      }
+    },
+    {
+      "id": "extensions-wire-order",
+      "factCount": 1,
+      "canonical": [
+        "{\"authority\":\"observed\",\"confidence\":0.9,\"derivation\":\"extracted\",\"evidence\":[],\"extensions\":{\"a\":\"2\",\"z\":\"1\"},\"factId\":\"fact:1\",\"factType\":\"source.static-import\",\"freshness\":{\"renewal\":\"input-change\",\"status\":\"current\"},\"inputDigest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"object\":{\"id\":\"module:left\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"module\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"predicate\":\"imports\",\"provenance\":{\"id\":\"workspai.graph.provider.ecmascript-imports\",\"version\":\"1\"},\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]},\"subject\":{\"id\":\"file:src/a.ts\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"file\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"truthLifecycle\":{\"invalidatedBy\":[]},\"unknownZones\":[]}"
+      ],
+      "wire": {
+        "v1": {
+          "file": "extensions-wire-order.v1.wgf",
+          "sha256": "dbfeea5a13d69e81171362b19cf213f5fc3274d69b78798af19f05a2862e3545",
+          "byteLength": 553
+        },
+        "v2": {
+          "file": "extensions-wire-order.v2.wgf",
+          "sha256": "4360cb885966b747d5a5f8880ed5ffd5e8c515ae2080cba8e32207d0c253ff1c",
+          "byteLength": 400
+        }
+      }
+    },
+    {
+      "id": "unicode-combining-subject",
+      "factCount": 1,
+      "canonical": [
+        "{\"authority\":\"observed\",\"confidence\":0.9,\"derivation\":\"extracted\",\"evidence\":[{\"digest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"id\":\"evidence:unicode\",\"relativeLocator\":\"src/café.ts\",\"sourceKind\":\"source-file\"}],\"extensions\":{\"moduleSpecifier\":\"./left\"},\"factId\":\"fact:1\",\"factType\":\"source.static-import\",\"freshness\":{\"renewal\":\"input-change\",\"status\":\"current\"},\"inputDigest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"object\":{\"id\":\"module:left\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"module\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"predicate\":\"imports\",\"provenance\":{\"id\":\"workspai.graph.provider.ecmascript-imports\",\"version\":\"1\"},\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]},\"subject\":{\"id\":\"file:café.ts\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"file\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"truthLifecycle\":{\"invalidatedBy\":[\"input-change\",\"deletion\"]},\"unknownZones\":[]}"
+      ],
+      "wire": {
+        "v1": {
+          "file": "unicode-combining-subject.v1.wgf",
+          "sha256": "446fa375be81f8ab20a9132b8df62623a3557d4dfca4bd2f60f85c5d6e47ad9b",
+          "byteLength": 733
+        },
+        "v2": {
+          "file": "unicode-combining-subject.v2.wgf",
+          "sha256": "43ad327dcf819375e014459c881dbfeed2d8197399bc7afec0d3a99ff028cb49",
+          "byteLength": 547
+        }
+      }
+    },
+    {
+      "id": "multi-fact-batch",
+      "factCount": 2,
+      "canonical": [
+        "{\"authority\":\"observed\",\"confidence\":0.9,\"derivation\":\"extracted\",\"evidence\":[{\"digest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"id\":\"evidence:1\",\"relativeLocator\":\"src/a \\\"quote\\\".ts\",\"sourceKind\":\"source-file\"}],\"extensions\":{\"moduleSpecifier\":\"./left\"},\"factId\":\"fact:a\",\"factType\":\"source.static-import\",\"freshness\":{\"renewal\":\"input-change\",\"status\":\"current\"},\"inputDigest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"object\":{\"id\":\"module:left\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"module\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"predicate\":\"imports\",\"provenance\":{\"id\":\"workspai.graph.provider.ecmascript-imports\",\"version\":\"1\"},\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]},\"subject\":{\"id\":\"file:src/a.ts\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"file\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"truthLifecycle\":{\"invalidatedBy\":[\"input-change\",\"deletion\"]},\"unknownZones\":[]}",
+        "{\"authority\":\"observed\",\"confidence\":0.9,\"derivation\":\"extracted\",\"evidence\":[{\"digest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"id\":\"evidence:1\",\"relativeLocator\":\"src/a \\\"quote\\\".ts\",\"sourceKind\":\"source-file\"}],\"factId\":\"fact:b\",\"factType\":\"source.static-import\",\"freshness\":{\"renewal\":\"input-change\",\"status\":\"current\"},\"inputDigest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"object\":{\"id\":\"module:right\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"module\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"predicate\":\"exports\",\"provenance\":{\"id\":\"workspai.graph.provider.ecmascript-imports\",\"version\":\"1\"},\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]},\"subject\":{\"id\":\"file:src/a.ts\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"file\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"truthLifecycle\":{\"invalidatedBy\":[\"input-change\"]},\"unknownZones\":[]}"
+      ],
+      "wire": {
+        "v1": {
+          "file": "multi-fact-batch.v1.wgf",
+          "sha256": "dbb0e7e2bcc182f118436f409f30b97dde5cd02a91cf5a79f25ceb0c92b26154",
+          "byteLength": 887
+        },
+        "v2": {
+          "file": "multi-fact-batch.v2.wgf",
+          "sha256": "69db766daf83f55217c578b6f642d50ec84808013ce1270f171bbee80a7d0302",
+          "byteLength": 602
+        }
+      }
+    },
+    {
+      "id": "minimal-current-only",
+      "factCount": 1,
+      "canonical": [
+        "{\"authority\":\"observed\",\"confidence\":0.9,\"derivation\":\"extracted\",\"evidence\":[],\"factId\":\"fact:1\",\"factType\":\"source.static-import\",\"freshness\":{\"status\":\"current\"},\"inputDigest\":{\"algorithm\":\"sha256\",\"value\":\"abababababababababababababababababababababababababababababababab\"},\"object\":{\"id\":\"module:left\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"module\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"predicate\":\"imports\",\"provenance\":{\"id\":\"workspai.graph.provider.ecmascript-imports\",\"version\":\"1\"},\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]},\"subject\":{\"id\":\"file:src/a.ts\",\"identityScheme\":{\"id\":\"workspai.graph.portable-entity\",\"version\":\"1\"},\"kind\":\"file\",\"scope\":{\"kind\":\"project\",\"projectIds\":[\"app\"]}},\"truthLifecycle\":{\"invalidatedBy\":[]},\"unknownZones\":[]}"
+      ],
+      "wire": {
+        "v1": {
+          "file": "minimal-current-only.v1.wgf",
+          "sha256": "1f4beb12816b85561101a43b6177426fb37a5ec43a291afe801a9eb72c37de20",
+          "byteLength": 498
+        },
+        "v2": {
+          "file": "minimal-current-only.v2.wgf",
+          "sha256": "b3db8e0bdcaea3f381c616890590142b0e41208d8d73196a7ca001e0f73d2528",
+          "byteLength": 375
+        }
+      }
+    }
+  ]
+}

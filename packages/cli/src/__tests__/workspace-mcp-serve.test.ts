@@ -178,11 +178,63 @@ describe('workspace mcp serve (4.19)', () => {
     await fsExtra.writeJson(modelPath, persistedModel);
 
     await expect(invokeMcpToolForTest(workspacePath, 'getWorkspaceKnowledgeGraph')).rejects.toThrow(
-      /source hash does not match/i
+      /source-mismatch/i
     );
     await expect(
       invokeMcpToolForTest(workspacePath, 'queryWorkspaceEntities', { kind: 'project' })
-    ).rejects.toThrow(/source hash does not match/i);
+    ).rejects.toThrow(/source-mismatch/i);
+  });
+
+  it('uses the authoritative snapshot read without preliminary fs-extra JSON reads', async () => {
+    await fsExtra.outputJson(path.join(workspacePath, 'api', 'package.json'), {
+      name: '@example/api',
+      version: '1.0.0',
+    });
+    const model = await buildWorkspaceModel({ workspacePath });
+    await writeWorkspaceModel(model, workspacePath);
+    const reads = vi.spyOn(fsExtra, 'readJson');
+    try {
+      expect(await invokeMcpToolForTest(workspacePath, 'getWorkspaceKnowledgeGraph')).toMatchObject(
+        { schemaVersion: 'workspace-knowledge-graph.v1' }
+      );
+      expect(
+        reads.mock.calls.filter(([file]) =>
+          /workspace-(?:knowledge-graph|model)\.json$/u.test(String(file))
+        )
+      ).toHaveLength(0);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
+  it('rejects live input drift across every MCP graph reader without rewriting evidence', async () => {
+    await fsExtra.outputJson(path.join(workspacePath, 'api', 'package.json'), {
+      name: '@example/api',
+    });
+    await fsExtra.outputFile(
+      path.join(workspacePath, 'api', 'index.ts'),
+      'export function before() {}\n'
+    );
+    const model = await buildWorkspaceModel({ workspacePath });
+    await writeWorkspaceModel(model, workspacePath);
+    const graphPath = path.join(workspacePath, '.workspai/reports/workspace-knowledge-graph.json');
+    const persisted = await fsExtra.readFile(graphPath, 'utf8');
+    await fsExtra.outputFile(
+      path.join(workspacePath, 'api', 'index.ts'),
+      'export function after() {}\n'
+    );
+    for (const [tool, input] of [
+      ['getWorkspaceKnowledgeGraph', {}],
+      ['queryWorkspaceEntities', { kind: 'project' }],
+      ['searchWorkspaceGraph', { query: 'api' }],
+      ['getWorkspaceGraphEvidence', { query: 'api' }],
+      ['findWorkspaceGraphPath', { from: 'api', to: '@example/api' }],
+    ] as const) {
+      await expect(invokeMcpToolForTest(workspacePath, tool, input)).rejects.toThrow(
+        /requires refresh.*live-input-mismatch/i
+      );
+    }
+    expect(await fsExtra.readFile(graphPath, 'utf8')).toBe(persisted);
   });
 
   it('parses blocker and trace explain targets for MCP consumers', () => {

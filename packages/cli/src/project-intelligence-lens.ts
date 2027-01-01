@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { resolveGraphProjectScopeId } from './graph-project-identity.js';
 import { execa } from 'execa';
 import fsExtra from 'fs-extra';
 import {
@@ -25,8 +26,10 @@ import {
   WORKSPACE_SUPPLEMENTAL_ARTIFACTS,
 } from './contracts/workspace-intelligence-runtime-registry.js';
 import { listCanonicalDoctorFindings } from './utils/doctor-diagnosis-consumer.js';
+import { buildCleanGitEnv } from './utils/git-worktree.js';
 import type { WorkspaceModel, WorkspaceModelProject } from './workspace-model.js';
 import { hashWorkspaceModel } from './workspace-model-hash.js';
+import { readWorkspaceKnowledgeGraphSnapshot } from './workspace-knowledge-graph-snapshot.js';
 import { summarizeFactFreshness } from './contracts/fact-freshness-contract.js';
 import {
   PROJECT_CONTEXT_AGENT_REPORT_RELATIVE_PATH,
@@ -400,13 +403,13 @@ function modelProjectFor(input: {
 }): WorkspaceModelProject | null {
   if (!input.model) return null;
   const normalizedRelative = normalizedPortablePath(input.relativePath);
-  return (
-    input.model.projects.find(
-      (project) =>
-        project.name === input.projectName ||
-        normalizedPortablePath(project.path) === normalizedRelative
-    ) ?? null
+  const byPath = input.model.projects.filter(
+    (project) => normalizedPortablePath(project.path) === normalizedRelative
   );
+  if (byPath.length === 1) return byPath[0]!;
+  const byName = input.model.projects.filter((project) => project.name === input.projectName);
+  if (byName.length > 1) throw new Error(`GRAPH_PROJECT_NAME_AMBIGUOUS: ${input.projectName}`);
+  return byName[0] ?? null;
 }
 
 function increment(target: Record<string, number>, key: string): void {
@@ -969,17 +972,7 @@ function hashPortablePayload(payload: Omit<ProjectContextAgent, 'integrity'>): s
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
-export async function buildProjectContextAgent(
-  options: SyncProjectIntelligenceLensOptions
-): Promise<ProjectContextAgent> {
-  const workspacePath = path.resolve(options.workspacePath);
-  const projectPath = path.resolve(options.projectPath);
-  const projectJsonPath = projectMetadataCandidates(projectPath, 'project.json').find((candidate) =>
-    fs.existsSync(candidate)
-  );
-  const projectJson = projectJsonPath
-    ? await readJsonIfPresent<Record<string, unknown>>(projectJsonPath)
-    : null;
+async function readWorkspaceLensEvidence(workspacePath: string) {
   const contract = await readJsonIfPresent<{
     workspace?: { name?: string; profile?: string };
     projects?: Array<{
@@ -992,6 +985,46 @@ export async function buildProjectContextAgent(
       kit?: string;
     }>;
   }>(path.join(workspacePath, '.workspai', 'workspace.contract.json'));
+  const snapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath);
+  const model =
+    snapshot.status === 'hit'
+      ? snapshot.model
+      : await readJsonIfPresent<WorkspaceModel>(
+          path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model)
+        );
+  return {
+    contract,
+    model,
+    modelHash: model ? hashWorkspaceModel(model) : undefined,
+    graph: snapshot.status === 'hit' ? snapshot.graph : null,
+    graphArtifactPresent: snapshot.status === 'hit' || snapshot.reason !== 'missing-graph',
+  };
+}
+
+type WorkspaceLensEvidence = Awaited<ReturnType<typeof readWorkspaceLensEvidence>>;
+
+export async function buildProjectContextAgent(
+  options: SyncProjectIntelligenceLensOptions
+): Promise<ProjectContextAgent> {
+  return buildProjectLensContext(
+    options,
+    await readWorkspaceLensEvidence(path.resolve(options.workspacePath))
+  );
+}
+
+async function buildProjectLensContext(
+  options: SyncProjectIntelligenceLensOptions,
+  evidence: WorkspaceLensEvidence
+): Promise<ProjectContextAgent> {
+  const { contract, model, modelHash, graph, graphArtifactPresent } = evidence;
+  const workspacePath = path.resolve(options.workspacePath);
+  const projectPath = path.resolve(options.projectPath);
+  const projectJsonPath = projectMetadataCandidates(projectPath, 'project.json').find((candidate) =>
+    fs.existsSync(candidate)
+  );
+  const projectJson = projectJsonPath
+    ? await readJsonIfPresent<Record<string, unknown>>(projectJsonPath)
+    : null;
   const normalizedProjectPath = path.resolve(projectPath);
   const contractProject =
     contract?.projects?.find((project) => {
@@ -1014,25 +1047,22 @@ export async function buildProjectContextAgent(
       const relative = normalizedPortablePath(path.relative(workspacePath, projectPath));
       return !relative || relative.startsWith('..') ? `external/${projectName}` : relative;
     })();
-  const model = await readJsonIfPresent<WorkspaceModel>(
-    path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model)
-  );
-  const graph = await readJsonIfPresent<WorkspaceKnowledgeGraph>(
-    path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph)
-  );
-  const modelHash = model ? hashWorkspaceModel(model) : undefined;
-  const graphMatchesModel = Boolean(modelHash && graph?.source.hash === modelHash);
+  const graphMatchesModel = graph !== null;
   const modelProject = modelProjectFor({ model, projectName, relativePath });
-  const graphProjection = relatedGraphProjection(graphMatchesModel ? graph : null, projectName);
+  const graphScopeId = graph
+    ? resolveGraphProjectScopeId(graph, projectName, modelProject?.path ?? relativePath)
+    : projectName;
+  const graphProjection = relatedGraphProjection(graph, graphScopeId);
   const blockers = await readProjectBlockers(workspacePath, projectPath, projectName);
   const proofFreshness = graphProjection.proofs.map((proof) => proof.freshness);
-  const graphFreshness: ProjectContextAgent['intelligence']['freshness']['graph'] = !graph
-    ? 'missing'
-    : !graphMatchesModel || proofFreshness.includes('stale')
-      ? 'stale'
-      : proofFreshness.includes('unknown')
-        ? 'unknown'
-        : 'fresh';
+  const graphFreshness: ProjectContextAgent['intelligence']['freshness']['graph'] =
+    !graphArtifactPresent
+      ? 'missing'
+      : !graphMatchesModel || proofFreshness.includes('stale')
+        ? 'stale'
+        : proofFreshness.includes('unknown')
+          ? 'unknown'
+          : 'fresh';
   // Grounding describes structural evidence. Verification TTLs still govern
   // their facts, but cannot make a newly sealed source inventory stale.
   const structuralFacts = model?.facts?.filter((fact) => fact.freshness.category === 'structure');
@@ -1062,7 +1092,7 @@ export async function buildProjectContextAgent(
           },
         ]
       : []),
-    ...(!graph
+    ...(!graphArtifactPresent
       ? [
           {
             code: 'project.context.graph-missing',
@@ -1072,7 +1102,7 @@ export async function buildProjectContextAgent(
           },
         ]
       : []),
-    ...(graph && !graphMatchesModel
+    ...(graphArtifactPresent && !graphMatchesModel
       ? [
           {
             code: 'project.context.graph-model-mismatch',
@@ -1714,11 +1744,13 @@ async function reconcileProjectPortableSkills(input: {
 }
 
 async function isAuthoredTrackedDeletion(projectPath: string, fileName: string): Promise<boolean> {
+  // Execa otherwise merges the parent hook's Git variables back into env.
+  const gitOptions = { env: buildCleanGitEnv(), extendEnv: false, reject: false } as const;
   let gitRootResult;
   try {
     gitRootResult = await execa('git', ['rev-parse', '--show-toplevel'], {
       cwd: projectPath,
-      reject: false,
+      ...gitOptions,
     });
   } catch {
     return false;
@@ -1750,7 +1782,7 @@ async function isAuthoredTrackedDeletion(projectPath: string, fileName: string):
   try {
     committed = await execa('git', ['cat-file', '-e', `HEAD:${relativePath}`], {
       cwd: gitRoot,
-      reject: false,
+      ...gitOptions,
     });
   } catch {
     return false;
@@ -1761,7 +1793,7 @@ async function isAuthoredTrackedDeletion(projectPath: string, fileName: string):
     deleted = await execa(
       'git',
       ['ls-files', '--deleted', '--error-unmatch', '--', `:(top)${relativePath}`],
-      { cwd: gitRoot, reject: false }
+      { cwd: gitRoot, ...gitOptions }
     );
   } catch {
     return false;
@@ -2147,6 +2179,13 @@ async function reconcileProjectAgents(
 export async function syncProjectIntelligenceLens(
   options: SyncProjectIntelligenceLensOptions
 ): Promise<SyncProjectIntelligenceLensResult> {
+  return syncProjectLens(options);
+}
+
+async function syncProjectLens(
+  options: SyncProjectIntelligenceLensOptions,
+  evidence?: WorkspaceLensEvidence
+): Promise<SyncProjectIntelligenceLensResult> {
   const mode = options.mode ?? 'managed';
   const workspacePath = path.resolve(options.workspacePath);
   const projectPath = path.resolve(options.projectPath);
@@ -2200,7 +2239,10 @@ export async function syncProjectIntelligenceLens(
       writtenFiles: [WORKSPACE_SUPPLEMENTAL_ARTIFACTS.projectWorkspaceLink],
     };
   }
-  const context = await buildProjectContextAgent(options);
+  const context = await buildProjectLensContext(
+    options,
+    evidence ?? (await readWorkspaceLensEvidence(workspacePath))
+  );
   const relationship = context.workspace.relationship;
   const link = await writeProjectWorkspaceLink({
     workspacePath,
@@ -2285,17 +2327,24 @@ export async function syncWorkspaceProjectLenses(input: {
   const targets = await resolveWorkspaceProjectLensTargets(workspacePath);
   const results: SyncProjectIntelligenceLensResult[] = [];
   const skipped: Array<{ name: string; reason: string }> = [];
+  // Validate one live snapshot for the entire projection pass. The next pass
+  // must re-read it after grounding or a model/graph publication.
+  let evidence: WorkspaceLensEvidence | undefined;
   for (const project of targets.resolved) {
     try {
+      if (mode !== 'off') evidence ??= await readWorkspaceLensEvidence(workspacePath);
       results.push(
-        await syncProjectIntelligenceLens({
-          workspacePath,
-          projectPath: project.projectPath,
-          projectName: project.name,
-          relationship: project.relationship,
-          mode,
-          now: input.now,
-        })
+        await syncProjectLens(
+          {
+            workspacePath,
+            projectPath: project.projectPath,
+            projectName: project.name,
+            relationship: project.relationship,
+            mode,
+            now: input.now,
+          },
+          evidence
+        )
       );
     } catch (error) {
       skipped.push({

@@ -1214,8 +1214,9 @@ export async function buildWorkspaceContractGraph(input: {
   const operationalProfiles = new Map(
     dependencyGraph.nodes.map((node) => [node.id, node.operationalProfile])
   );
-  const { buildWorkspaceKnowledgeGraph } = await import('../workspace-knowledge-graph.js');
-  const knowledgeGraph = await buildWorkspaceKnowledgeGraph({
+  const { resolveWorkspaceKnowledgeGraphForConsumer } =
+    await import('../graph-package-consumer-adapter.js');
+  const knowledgeGraph = await resolveWorkspaceKnowledgeGraphForConsumer({
     workspacePath: input.workspacePath,
     workspace: {
       name: model.workspace.name,

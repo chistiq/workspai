@@ -9,6 +9,10 @@
     "schemaVersion": {
       "const": "workspace-dependency-graph.v1"
     },
+    "orderingPolicy": {
+      "const": "workspai.workspace-topology-order.v1",
+      "description": "Deterministic ASCII-table/UTF-16 ordering used by the Rust topology engine across native and WASM targets."
+    },
     "generatedAt": {
       "type": "string",
       "format": "date-time"

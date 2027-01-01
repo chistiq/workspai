@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -19,6 +20,35 @@ import {
   writeWorkspaceModel,
   type WorkspaceModel,
 } from './workspace-model.js';
+
+/** Compare the exact predecessor under the publication lock using bounded memory. */
+async function graphFileDigest(file: string): Promise<string> {
+  const handle = await fs.open(file, 'r');
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || !stat.size) throw new Error('Missing graph predecessor.');
+    const hash = createHash('sha256');
+    for await (const chunk of handle.createReadStream({
+      start: 0,
+      end: stat.size - 1,
+      autoClose: false,
+    })) {
+      hash.update(chunk);
+    }
+    const current = await fs.stat(file);
+    if (
+      current.dev !== stat.dev ||
+      current.ino !== stat.ino ||
+      current.size !== stat.size ||
+      current.mtimeMs !== stat.mtimeMs ||
+      current.ctimeMs !== stat.ctimeMs
+    )
+      throw new Error('Graph predecessor changed during refresh.');
+    return hash.digest('hex');
+  } finally {
+    await handle.close();
+  }
+}
 
 function modelProjectRoots(workspacePath: string, model: WorkspaceModel): string[] {
   return model.projects
@@ -53,11 +83,13 @@ export async function refreshAgentTaskGraph(input: {
     const observed = await readWorkspaceKnowledgeGraphSnapshot(workspacePath, {
       includeInputDiagnostics: true,
       includeRefreshBase: true,
+      includeFileDigest: true,
     });
     // Another opted-in request may have published current evidence while waiting.
     if (observed.status === 'hit') return true;
     const base = observed.refreshBase;
-    if (!base || !isAgentTaskGraphRefreshEligible(observed, input.project)) return false;
+    if (!base?.graphFileDigest || !isAgentTaskGraphRefreshEligible(observed, input.project))
+      return false;
     if (
       base.modelPath !== path.join(workspacePath, artifacts.model) ||
       base.graphPath !== path.join(workspacePath, artifacts.knowledgeGraph)
@@ -114,7 +146,6 @@ export async function refreshAgentTaskGraph(input: {
       );
     const expectedPeers = peerScopes(inputScopes);
     const modelHash = hashCanonicalJson(base.model);
-    const graphHash = hashCanonicalJson(base.graph);
     await writeWorkspaceModel(
       {
         ...model,
@@ -130,7 +161,7 @@ export async function refreshAgentTaskGraph(input: {
           // Guard the transaction under the publication lock shared by every model writer.
           const [currentModel, currentGraph] = await Promise.all([
             fs.readFile(base.modelPath, 'utf8'),
-            fs.readFile(base.graphPath, 'utf8'),
+            graphFileDigest(base.graphPath),
           ]);
           const inputs = graph.source.inputs;
           const selectedScope = inputs?.scopes.find(
@@ -142,7 +173,7 @@ export async function refreshAgentTaskGraph(input: {
             selectedScope?.hash !== observedHash ||
             peerScopes(inputs.scopes) !== expectedPeers ||
             hashCanonicalJson(JSON.parse(currentModel)) !== modelHash ||
-            hashCanonicalJson(JSON.parse(currentGraph)) !== graphHash
+            currentGraph !== base.graphFileDigest
           ) {
             throw new Error('The canonical evidence or refresh scope changed during publication.');
           }

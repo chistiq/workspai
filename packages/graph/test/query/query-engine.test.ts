@@ -23,10 +23,12 @@ import {
   createQueryCacheKey,
   evaluateGraphQueryCacheReuse,
   normalizeGraphQuery,
-  queryGraph,
+  queryGraph as queryGraphProduct,
 } from '../../src/index.js';
+import { queryGraphOracle } from '../support/query-graph-oracle.js';
 import { applyQueryCacheInvalidations } from '../../src/application/query-cache.js';
 import { planQueryCacheInvalidation } from '../../src/application/plan-query-cache-invalidation.js';
+import { loadNodeBundledGraphNativePort } from '../../src/adapters/node/index.js';
 import {
   validateGraphBindingProfile,
   validateGraphProofPolicy,
@@ -41,6 +43,16 @@ const digestPort = {
   algorithm: 'sha256' as const,
   digest: async (input: Uint8Array) => createHash('sha256').update(input).digest('hex'),
 };
+
+async function queryGraph(
+  graph: GraphCanonicalGraph,
+  input: GraphQuery,
+  digest: typeof digestPort,
+  options: Parameters<typeof queryGraphProduct>[3] = {}
+) {
+  const native = options.native ?? (await loadNodeBundledGraphNativePort());
+  return queryGraphProduct(graph, input, digest, { ...options, native });
+}
 
 function node(id: string, kind: string): GraphEntityReference {
   return { id, kind, scope, identityScheme: GRAPH_IDENTITY_SCHEME };
@@ -154,6 +166,222 @@ function query(input: Omit<GraphQuery, 'contract'>): GraphQuery {
 }
 
 describe('Graph G3 deterministic query engine', () => {
+  it('fails closed instead of rerunning traversal in the product TypeScript layer', async () => {
+    await expect(
+      queryGraphProduct(graph, query({ kind: 'related', subject: 'service:identity' }), digestPort)
+    ).resolves.toMatchObject({
+      accepted: false,
+      code: 'unsupported',
+      issues: [{ code: 'GRAPH_QUERY_NATIVE_UNAVAILABLE', path: '/native' }],
+    });
+  });
+
+  it('preserves host locale ordering and pagination for non-ASCII path IDs', async () => {
+    const native = await loadNodeBundledGraphNativePort();
+    const unicodeGraph: GraphCanonicalGraph = {
+      ...graph,
+      nodes: [...nodes, node('α', 'service'), node('β', 'service'), node('Ω', 'service')],
+      edges: [
+        ...edges,
+        edge('unicode-beta', 'α', 'calls', 'β', 'behavioral'),
+        edge('unicode-omega', 'α', 'calls', 'Ω', 'behavioral'),
+      ],
+      disputes: [
+        { id: 'dispute:unicode-beta', factIds: ['fact:unicode-beta'] },
+        { id: 'dispute:unicode-omega', factIds: ['fact:unicode-omega'] },
+      ],
+    };
+    const input = query({ kind: 'related', subject: 'α', page: { size: 1 } });
+    const reference = await queryGraphOracle(unicodeGraph, input, digestPort);
+    const rust = await queryGraph(unicodeGraph, input, digestPort, {
+      native,
+      requireNativeTraversal: true,
+    });
+    expect(rust).toEqual(reference);
+    expect(rust).toMatchObject({
+      accepted: true,
+      value: { truncation: { nextCursor: 'offset:1' } },
+    });
+  });
+
+  it('uses Rust as the canonical graph validator on uncached native queries', async () => {
+    const native = await loadNodeBundledGraphNativePort();
+    const input = query({ kind: 'related', subject: 'service:identity' });
+    const cases: readonly [GraphCanonicalGraph, GraphQuery, string][] = [
+      [
+        { ...graph, nodes: [...graph.nodes, graph.nodes[0] as GraphEntityReference] },
+        input,
+        'GRAPH_QUERY_GRAPH_NODE_DUPLICATE',
+      ],
+      [
+        { ...graph, edges: [...graph.edges, graph.edges[0] as GraphEdge] },
+        input,
+        'GRAPH_QUERY_GRAPH_EDGE_DUPLICATE',
+      ],
+      [
+        {
+          ...graph,
+          edges: [...graph.edges, edge('unresolved', 'service:identity', 'calls', 'missing')],
+        },
+        input,
+        'GRAPH_QUERY_GRAPH_EDGE_UNRESOLVED',
+      ],
+      [
+        graph,
+        query({ kind: 'related', subject: 'service:missing' }),
+        'GRAPH_QUERY_SUBJECT_UNKNOWN',
+      ],
+      [
+        graph,
+        query({ kind: 'path', subject: 'service:identity', target: 'missing' }),
+        'GRAPH_QUERY_TARGET_UNKNOWN',
+      ],
+      [
+        graph,
+        query({
+          kind: 'related',
+          subject: 'service:identity',
+          scope: { kind: 'project', projectIds: ['project:outside'] },
+        }),
+        'GRAPH_QUERY_SUBJECT_OUTSIDE_SCOPE',
+      ],
+    ];
+    for (const [candidate, candidateQuery, code] of cases) {
+      await expect(
+        queryGraph(candidate, candidateQuery, digestPort, {
+          native,
+          requireNativeTraversal: true,
+        })
+      ).resolves.toMatchObject({ accepted: false, issues: [{ code }] });
+    }
+  });
+
+  it('delegates bounded path traversal to Rust without changing the public query result', async () => {
+    const native = await loadNodeBundledGraphNativePort();
+    const cases: Omit<GraphQuery, 'contract'>[] = [
+      {
+        kind: 'path',
+        subject: 'endpoint:login',
+        target: 'test:login',
+        relations: ['implements', 'verified-by'],
+        direction: 'both',
+      },
+      { kind: 'dependencies', subject: 'module:cycle-a' },
+      { kind: 'owners', subject: 'service:identity' },
+      { kind: 'related', subject: 'service:identity' },
+      { kind: 'cycles', subject: 'module:cycle-a' },
+      { kind: 'evidence', subject: 'service:identity' },
+      { kind: 'bindings', subject: 'service:identity' },
+      { kind: 'operational-risk', subject: 'service:identity' },
+      { kind: 'entry-points' },
+      { kind: 'contract-topology' },
+      { kind: 'architecture-conformance' },
+    ];
+    for (const input of cases) {
+      const reference = await queryGraphOracle(graph, query(input), digestPort);
+      const rust = await queryGraph(graph, query(input), digestPort, {
+        native,
+        requireNativeTraversal: true,
+      });
+      expect(rust, input.kind).toEqual(reference);
+    }
+
+    const profile = GRAPH_STANDARD_BINDING_PROFILES.apiImplementationVerification;
+    const bindingQuery = query({
+      kind: 'bindings',
+      subject: 'endpoint:login',
+      bindingProfile: { id: profile.id, version: profile.version },
+    });
+    const referenceBinding = await queryGraphOracle(graph, bindingQuery, digestPort, {
+      bindingProfiles: [profile],
+    });
+    const rustBinding = await queryGraph(graph, bindingQuery, digestPort, {
+      bindingProfiles: [profile],
+      native,
+      requireNativeTraversal: true,
+    });
+    expect(rustBinding, 'bindings with exact profile').toEqual(referenceBinding);
+
+    const pagedBindingGraph: GraphCanonicalGraph = {
+      ...graph,
+      nodes: [...nodes, node('symbol:login-alt', 'symbol'), node('test:login-alt', 'test')],
+      edges: [
+        ...edges,
+        edge('login-implementation-alt', 'symbol:login-alt', 'implements', 'endpoint:login'),
+        edge('login-test-alt', 'symbol:login-alt', 'verified-by', 'test:login-alt', 'derived'),
+      ],
+    };
+    const pagedBindingQuery = query({
+      kind: 'bindings',
+      subject: 'endpoint:login',
+      bindingProfile: { id: profile.id, version: profile.version },
+      page: { size: 1, cursor: 'offset:2' },
+    });
+    const pagedBindingReference = await queryGraphOracle(
+      pagedBindingGraph,
+      pagedBindingQuery,
+      digestPort,
+      {
+        bindingProfiles: [profile],
+      }
+    );
+    const pagedBindingRust = await queryGraph(pagedBindingGraph, pagedBindingQuery, digestPort, {
+      bindingProfiles: [profile],
+      native,
+      requireNativeTraversal: true,
+    });
+    expect(pagedBindingRust, 'native paged binding query').toMatchObject({ accepted: true });
+    expect(pagedBindingRust, 'binding completeness is independent of result page').toEqual(
+      pagedBindingReference
+    );
+    expect(
+      pagedBindingRust.accepted && pagedBindingRust.value.quality.bindingCompleteness
+    ).toMatchObject([{ eligibleSubjects: 1, completeSubjects: 1, ratio: 1, status: 'complete' }]);
+
+    // A non-matching edge sorts before the valid binding route. It must not
+    // consume the bounded traversal budget before the profile is applied.
+    const budgetGraph: GraphCanonicalGraph = {
+      ...graph,
+      edges: [
+        edge('aaa-unrelated-outgoing', 'endpoint:login', 'calls', 'service:identity'),
+        ...graph.edges,
+      ],
+    };
+    const boundedBindingQuery = query({
+      kind: 'bindings',
+      subject: 'endpoint:login',
+      bindingProfile: { id: profile.id, version: profile.version },
+      budget: { maxDepth: 2, maxNodes: 10, maxEdges: 2, maxEvidence: 10 },
+    });
+    const boundedReference = await queryGraphOracle(budgetGraph, boundedBindingQuery, digestPort, {
+      bindingProfiles: [profile],
+    });
+    const boundedRust = await queryGraph(budgetGraph, boundedBindingQuery, digestPort, {
+      bindingProfiles: [profile],
+      native,
+      requireNativeTraversal: true,
+    });
+    expect(boundedRust, 'binding predicates are applied before native budgets').toEqual(
+      boundedReference
+    );
+    expect(boundedRust.accepted && boundedRust.value.paths).toHaveLength(1);
+
+    const boundedFanoutQuery = query({
+      kind: 'cycles',
+      budget: { maxDepth: 3, maxNodes: 1, maxEdges: 20, maxEvidence: 10 },
+    });
+    const boundedFanoutReference = await queryGraphOracle(graph, boundedFanoutQuery, digestPort);
+    const boundedFanoutRust = await queryGraph(graph, boundedFanoutQuery, digestPort, {
+      native,
+      requireNativeTraversal: true,
+    });
+    expect(boundedFanoutRust, 'start nodes obey the node budget').toEqual(boundedFanoutReference);
+    expect(boundedFanoutRust.accepted && boundedFanoutRust.value.cost.visitedNodes).toBe(1);
+    expect(boundedFanoutRust.accepted && boundedFanoutRust.value.truncation.reasons).toContain(
+      'nodes'
+    );
+  });
+
   it('returns a proof-carrying API to controller to test path', async () => {
     const output = await queryGraph(
       graph,
@@ -980,5 +1208,163 @@ describe('optional query cache store', () => {
     await applyQueryCacheInvalidations({ store, invalidations: planned });
     expect(store.entries.has(`${keep.keyDigest.algorithm}:${keep.keyDigest.value}`)).toBe(true);
     expect(store.entries.has(`${drop.keyDigest.algorithm}:${drop.keyDigest.value}`)).toBe(false);
+  });
+
+  it('rejects malformed execution budgets, cursors, contracts and required identities', async () => {
+    const cases: readonly {
+      readonly value: GraphQuery;
+      readonly code: string;
+      readonly path: string;
+    }[] = [
+      {
+        value: query({ kind: 'dependencies' }),
+        code: 'GRAPH_QUERY_SUBJECT_REQUIRED',
+        path: '/subject',
+      },
+      {
+        value: query({ kind: 'path', subject: 'endpoint:login' }),
+        code: 'GRAPH_QUERY_TARGET_REQUIRED',
+        path: '/target',
+      },
+      {
+        value: query({
+          kind: 'dependencies',
+          subject: 'service:identity',
+          budget: { maxDepth: 0 },
+        }),
+        code: 'GRAPH_QUERY_BUDGET_INVALID',
+        path: '/budget/maxDepth',
+      },
+      {
+        value: query({
+          kind: 'dependencies',
+          subject: 'service:identity',
+          budget: { maxDepth: 1.5 },
+        }),
+        code: 'GRAPH_QUERY_BUDGET_INVALID',
+        path: '/budget/maxDepth',
+      },
+      {
+        value: query({
+          kind: 'dependencies',
+          subject: 'service:identity',
+          budget: { maxDepth: 65 },
+        }),
+        code: 'GRAPH_QUERY_BUDGET_INVALID',
+        path: '/budget/maxDepth',
+      },
+      {
+        value: query({
+          kind: 'dependencies',
+          subject: 'service:identity',
+          budget: { maxNodes: 100_001 },
+        }),
+        code: 'GRAPH_QUERY_BUDGET_INVALID',
+        path: '/budget/maxNodes',
+      },
+      {
+        value: query({
+          kind: 'dependencies',
+          subject: 'service:identity',
+          budget: { maxEdges: 500_001 },
+        }),
+        code: 'GRAPH_QUERY_BUDGET_INVALID',
+        path: '/budget/maxEdges',
+      },
+      {
+        value: query({
+          kind: 'dependencies',
+          subject: 'service:identity',
+          budget: { maxEvidence: 100_001 },
+        }),
+        code: 'GRAPH_QUERY_BUDGET_INVALID',
+        path: '/budget/maxEvidence',
+      },
+      {
+        value: query({ kind: 'dependencies', subject: 'service:identity', page: { size: 0 } }),
+        code: 'GRAPH_QUERY_PAGE_SIZE_INVALID',
+        path: '/page/size',
+      },
+      {
+        value: query({ kind: 'dependencies', subject: 'service:identity', page: { size: 1001 } }),
+        code: 'GRAPH_QUERY_PAGE_SIZE_INVALID',
+        path: '/page/size',
+      },
+      {
+        value: query({
+          kind: 'dependencies',
+          subject: 'service:identity',
+          page: { size: 10, cursor: 'page:2' },
+        }),
+        code: 'GRAPH_QUERY_CURSOR_INVALID',
+        path: '/page/cursor',
+      },
+      {
+        value: query({
+          kind: 'dependencies',
+          subject: 'service:identity',
+          page: { size: 10, cursor: 'offset:4294967296' },
+        }),
+        code: 'GRAPH_QUERY_CURSOR_LIMIT',
+        path: '/page/cursor',
+      },
+      {
+        value: {
+          ...query({ kind: 'entry-points' }),
+          contract: {
+            id: 'unsupported.query',
+            version: '1',
+          } as unknown as typeof GRAPH_QUERY_CONTRACT,
+        },
+        code: 'GRAPH_QUERY_CONTRACT_UNSUPPORTED',
+        path: '/contract',
+      },
+    ];
+
+    for (const item of cases) {
+      const output = await queryGraph(graph, item.value, digestPort);
+      expect(output).toMatchObject({
+        accepted: false,
+        issues: [expect.objectContaining({ code: item.code, path: item.path })],
+      });
+    }
+  });
+
+  it('fails closed on duplicate graph identities and unresolved edge endpoints', async () => {
+    const duplicateNode = await queryGraph(
+      { ...graph, nodes: [...graph.nodes, graph.nodes[0] as GraphEntityReference] },
+      query({ kind: 'entry-points' }),
+      digestPort
+    );
+    expect(duplicateNode).toMatchObject({
+      accepted: false,
+      issues: [expect.objectContaining({ code: 'GRAPH_QUERY_GRAPH_NODE_DUPLICATE' })],
+    });
+
+    const duplicateEdge = await queryGraph(
+      { ...graph, edges: [...graph.edges, graph.edges[0] as GraphEdge] },
+      query({ kind: 'entry-points' }),
+      digestPort
+    );
+    expect(duplicateEdge).toMatchObject({
+      accepted: false,
+      issues: [expect.objectContaining({ code: 'GRAPH_QUERY_GRAPH_EDGE_DUPLICATE' })],
+    });
+
+    const unresolvedEdge = await queryGraph(
+      {
+        ...graph,
+        edges: [
+          ...graph.edges,
+          edge('missing-endpoint', 'service:identity', 'depends-on', 'module:missing'),
+        ],
+      },
+      query({ kind: 'entry-points' }),
+      digestPort
+    );
+    expect(unresolvedEdge).toMatchObject({
+      accepted: false,
+      issues: [expect.objectContaining({ code: 'GRAPH_QUERY_GRAPH_EDGE_UNRESOLVED' })],
+    });
   });
 });

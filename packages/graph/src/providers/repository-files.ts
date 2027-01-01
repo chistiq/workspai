@@ -1,3 +1,5 @@
+import { materializeNativeCompactFacts } from './native-compact-materialized.js';
+import { selectRepositoryInventoryNative } from './repository-inventory-native.js';
 import {
   GRAPH_FACT_BATCH_CONTRACT,
   GRAPH_IDENTITY_SCHEME,
@@ -6,62 +8,183 @@ import {
   type GraphFactBatch,
   type GraphProviderRuntime,
   type GraphWorkspaceFact,
-  GRAPH_STANDARD_STRUCTURAL_EXTRACTOR_PROFILE,
 } from '../contracts/index.js';
+import {
+  encodeFactBatchIdentity,
+  encodeProviderCountBatchIdentity,
+} from '../conformance/portable-identifier-codec.js';
+import { graphUnsupportedObservation } from '../domain/unknown-cause.js';
+import type { GraphProviderCollectionRequest } from '../contracts/provider.js';
+import type { GraphNativePort } from '../ports/index.js';
+import { encodeSourceFileNativeInventoryChunks } from './source-file-native-encode.js';
+import {
+  noteSourceFileEligibleInputs,
+  noteSourceFileNativeProjection,
+} from './source-file-native-projection.js';
 
 export const REPOSITORY_FILES_PROVIDER_ID = 'workspai.graph.provider.repository-files';
 
-const SUPPORTED_SOURCE_EXTENSIONS = new Set(
-  GRAPH_STANDARD_STRUCTURAL_EXTRACTOR_PROFILE.languages.flatMap((profile) => profile.extensions)
-);
-const KNOWN_SOURCE_EXTENSIONS = new Set([
-  ...SUPPORTED_SOURCE_EXTENSIONS,
-  '.c',
-  '.cc',
-  '.clj',
-  '.cljs',
-  '.cpp',
-  '.dart',
-  '.ex',
-  '.exs',
-  '.fs',
-  '.fsx',
-  '.groovy',
-  '.hs',
-  '.kt',
-  '.kts',
-  '.lua',
-  '.m',
-  '.mlx',
-  '.mlapp',
-  '.p',
-  '.mm',
-  '.php',
-  '.rb',
-  '.scala',
-  '.sol',
-  '.swift',
-  '.zig',
-]);
-
-function extension(locator: string): string {
-  const basename = locator.slice(locator.lastIndexOf('/') + 1);
-  const dot = basename.lastIndexOf('.');
-  return dot <= 0 ? '' : basename.slice(dot).toLowerCase();
+export interface RepositoryFilesProviderOptions {
+  readonly loadNative?: () => Promise<GraphNativePort | undefined>;
 }
 
-function isKnownSourceExtension(value: string): boolean {
-  // MEX modules are executable code surfaces even though their platform suffix
-  // varies. MATLAB data, figures, toolboxes and installers remain artifacts,
-  // not source-code coverage candidates.
-  return KNOWN_SOURCE_EXTENSIONS.has(value) || /^\.mex[a-z0-9_]*$/u.test(value);
+async function requireRepositoryNative(
+  options: RepositoryFilesProviderOptions
+): Promise<GraphNativePort> {
+  const native = await options.loadNative?.();
+  if (!native?.encodeSourceFileCompact || !native.sourcePipelineCommand)
+    throw new Error('source-file-native-encode-unavailable');
+  return native;
 }
 
-export function createRepositoryFilesProvider(): GraphProviderRuntime {
+async function* streamRepositoryFileBatches(
+  manifest: { readonly id: string; readonly version: string },
+  request: GraphProviderCollectionRequest,
+  options: RepositoryFilesProviderOptions
+): AsyncGenerator<GraphFactBatch> {
+  const nativeConsumer = request.consumeSourceFileNativeCompact === true;
+  const native = await requireRepositoryNative(options);
+  const inventory = selectRepositoryInventoryNative(
+    native,
+    request.inputs.map((input) => input.locator)
+  );
+  const inputs = inventory.rows.map((row) => request.inputs[row.index]!);
+  const unsupportedZones = inventory.rows
+    .filter((row) => row.known && !row.supported)
+    .map((row) =>
+      graphUnsupportedObservation({
+        code: 'graph.source-language-unsupported',
+        scope: request.inputs[row.index]!.locator,
+        reason: `Semantic extraction is not admitted for ${row.extension} inputs; inventory and provenance remain preserved.`,
+        provider: REPOSITORY_FILES_PROVIDER_ID,
+        stage: 'provider-collect',
+        language: row.extension.slice(1),
+      })
+    );
+  const processing = inputs.map((input) => ({
+    input: { locator: input.locator, digest: input.digest },
+    provider: { id: manifest.id, version: manifest.version },
+    stage: { id: 'repository-file-inventory', version: manifest.version },
+    outcome: 'processed' as const,
+    outputDigest: input.digest,
+    diagnostics: [],
+  }));
+  yield {
+    contract: GRAPH_FACT_BATCH_CONTRACT,
+    provider: { id: manifest.id, version: manifest.version },
+    batchId: encodeProviderCountBatchIdentity(manifest.id, inputs.length),
+    scope: request.scope,
+    inputs: inputs.map((input) => ({ locator: input.locator, digest: input.digest })),
+    facts: [],
+    diagnostics: [],
+    coverage: [
+      {
+        dimension: 'repository-files',
+        observed: inputs.length,
+        expected: inputs.length,
+      },
+      {
+        dimension: 'recognized-code-semantic-depth',
+        observed: inventory.supported,
+        expected: inventory.recognized,
+      },
+    ],
+    unknownZones: [],
+    unsupportedZones,
+    redaction: { policy: 'portable-default', redacted: 0, omitted: 0 },
+    status: unsupportedZones.length > 0 ? 'partial' : 'complete',
+    processing,
+  };
+
+  // Bound projection, admission and transport together. The Rust request uses
+  // original inventory indices, so fact/evidence membership is unchanged.
+  const chunkSize = 128;
+  for (let start = 0; start < inputs.length; start += chunkSize) {
+    if (request.signal?.aborted) throw new Error('Repository file collection was cancelled.');
+    const chunk = inputs.slice(start, start + chunkSize);
+    noteSourceFileEligibleInputs(chunk.length);
+    request.pullTelemetry?.setPhase('source-file-project');
+    const partitions = encodeSourceFileNativeInventoryChunks(native, {
+      scope: request.scope,
+      providerId: manifest.id,
+      providerVersion: manifest.version,
+      rows: chunk.map((input, offset) => ({ inputIndex: start + offset, input })),
+    });
+    noteSourceFileNativeProjection(
+      chunk.length,
+      partitions.reduce((total, batch) => total + batch.bytes.byteLength, 0)
+    );
+    for (const [offset, compact] of partitions.entries()) {
+      if (request.signal?.aborted) throw new Error('Repository file collection was cancelled.');
+      const input = chunk[offset]!;
+      request.pullTelemetry?.setPhase('yield-batch');
+      yield {
+        contract: GRAPH_FACT_BATCH_CONTRACT,
+        provider: { id: manifest.id, version: manifest.version },
+        batchId: encodeFactBatchIdentity(manifest.id, input.locator),
+        scope: request.scope,
+        inputs: [{ locator: input.locator, digest: input.digest }],
+        facts: nativeConsumer
+          ? []
+          : materializeNativeCompactFacts(native, compact, input.locator, request.observedAt),
+        diagnostics: [],
+        coverage: [],
+        unknownZones: [],
+        unsupportedZones: [],
+        redaction: { policy: 'portable-default', redacted: 0, omitted: 0 },
+        status: 'complete',
+        processing: [processing[start + offset]!],
+        ...(nativeConsumer ? { nativeCompactBatch: compact } : {}),
+      };
+    }
+  }
+}
+
+async function joinRepositoryFileBatches(
+  batches: AsyncIterable<GraphFactBatch>
+): Promise<GraphFactBatch> {
+  let receipt: GraphFactBatch | undefined;
+  const inputs: GraphFactBatch['inputs'][number][] = [];
+  const facts: GraphWorkspaceFact[] = [];
+  const processing: GraphFactBatch['processing'][number][] = [];
+  for await (const batch of batches) {
+    if (batch.nativeCompactBatch) {
+      throw new Error(
+        'repository-files collect cannot materialize nativeCompactBatch; use partitionStream with consumeSourceFileNativeCompact'
+      );
+    }
+    if (batch.facts.length === 0 && batch.coverage.length > 0) {
+      receipt = batch;
+      continue;
+    }
+    inputs.push(...batch.inputs);
+    facts.push(...batch.facts);
+    processing.push(...batch.processing);
+  }
+  if (!receipt) throw new Error('repository-files stream did not emit a receipt');
+  return {
+    ...receipt,
+    inputs,
+    facts,
+    processing,
+  };
+}
+
+export function createRepositoryFilesProvider(
+  options: RepositoryFilesProviderOptions = {}
+): GraphProviderRuntime {
+  const resolvedOptions: RepositoryFilesProviderOptions = {
+    loadNative:
+      options.loadNative ??
+      (async () => {
+        const { loadNodeBundledGraphNativePort } = await import('../adapters/node/index.js');
+        return loadNodeBundledGraphNativePort();
+      }),
+  };
   const manifest = {
     contract: GRAPH_PROVIDER_MANIFEST_CONTRACT,
     id: REPOSITORY_FILES_PROVIDER_ID,
-    version: '0.1.0-candidate',
+    version: '0.1.1-candidate',
     displayName: 'Repository files',
     determinism: 'deterministic' as const,
     capabilities: {
@@ -86,126 +209,27 @@ export function createRepositoryFilesProvider(): GraphProviderRuntime {
 
   return {
     manifest,
-    detect: (request) => ({
-      contract: GRAPH_PROVIDER_DETECTION_CONTRACT,
-      provider: { id: manifest.id, version: manifest.version },
-      status: request.availableInputs.some((input) => !input.startsWith('.git/'))
-        ? 'applicable'
-        : 'not-applicable',
-      matchedInputs: request.availableInputs.some((input) => !input.startsWith('.git/'))
-        ? ['repository-files']
-        : [],
-      missingPermissions: [],
-      diagnostics: [],
-    }),
-    collect: async (request) => {
-      const repository = await request.resolveIdentity({
-        namespace: 'workspai',
-        kind: 'repository',
-        relativeLocator: '.',
-        caseSensitivity: 'sensitive',
-        scope: request.scope,
-      });
-      if (!repository.accepted) {
-        throw new Error(`Repository identity failed: ${repository.issues[0]?.code ?? 'unknown'}`);
-      }
-
-      const facts: GraphWorkspaceFact[] = [];
-      const inputs = request.inputs.filter((input) => !input.locator.startsWith('.git/'));
-      const recognizedCodeInputs = inputs.filter((input) =>
-        isKnownSourceExtension(extension(input.locator))
-      );
-      const semanticallySupportedInputs = recognizedCodeInputs.filter((input) =>
-        SUPPORTED_SOURCE_EXTENSIONS.has(extension(input.locator))
-      );
-      const unsupportedZones = inputs
-        .filter((input) => {
-          const sourceExtension = extension(input.locator);
-          return (
-            isKnownSourceExtension(sourceExtension) &&
-            !SUPPORTED_SOURCE_EXTENSIONS.has(sourceExtension)
-          );
-        })
-        .map((input) => ({
-          code: 'graph.source-language-unsupported',
-          scope: input.locator,
-          reason: `Semantic extraction is not admitted for ${extension(input.locator)} inputs; inventory and provenance remain preserved.`,
-        }));
-      for (const [index, input] of inputs.entries()) {
-        if (request.signal?.aborted) throw new Error('Repository file collection was cancelled.');
-        const file = await request.resolveIdentity({
-          namespace: 'workspai',
-          kind: 'file',
-          relativeLocator: input.locator,
-          caseSensitivity: 'sensitive',
-          scope: request.scope,
-        });
-        if (!file.accepted) {
-          throw new Error(
-            `File identity failed for ${input.locator}: ${file.issues[0]?.code ?? 'unknown'}`
-          );
-        }
-        facts.push({
-          factId: `fact:repository-file:${String(index).padStart(8, '0')}:${input.digest.value}`,
-          factType: 'source.file',
-          subject: repository.value.reference,
-          predicate: 'contains',
-          object: file.value.reference,
-          scope: request.scope,
-          evidence: [
-            {
-              id: `evidence:repository-file:${String(index).padStart(8, '0')}`,
-              sourceKind: 'source-file',
-              relativeLocator: input.locator,
-              digest: input.digest,
-            },
-          ],
-          provenance: { id: manifest.id, version: manifest.version },
-          derivation: 'observed',
-          authority: 'observed',
-          confidence: 1,
-          freshness: { status: 'current' },
-          truthLifecycle: { invalidatedBy: ['input-change', 'deletion'] },
-          observedAt: request.observedAt,
-          inputDigest: input.digest,
-          unknownZones: [],
-        });
-      }
-
-      const batch: GraphFactBatch = {
-        contract: GRAPH_FACT_BATCH_CONTRACT,
+    detect: async (request) => {
+      const native = await requireRepositoryNative(resolvedOptions);
+      const applicable =
+        selectRepositoryInventoryNative(native, request.availableInputs).rows.length > 0;
+      return {
+        contract: GRAPH_PROVIDER_DETECTION_CONTRACT,
         provider: { id: manifest.id, version: manifest.version },
-        batchId: `batch:repository-files:${inputs.length}`,
-        scope: request.scope,
-        inputs: inputs.map((input) => ({ locator: input.locator, digest: input.digest })),
-        facts,
+        status: applicable ? 'applicable' : 'not-applicable',
+        matchedInputs: applicable ? ['repository-files'] : [],
+        missingPermissions: [],
         diagnostics: [],
-        coverage: [
-          {
-            dimension: 'repository-files',
-            observed: inputs.length,
-            expected: inputs.length,
-          },
-          {
-            dimension: 'recognized-code-semantic-depth',
-            observed: semanticallySupportedInputs.length,
-            expected: recognizedCodeInputs.length,
-          },
-        ],
-        unknownZones: [],
-        unsupportedZones,
-        redaction: { policy: 'portable-default', redacted: 0, omitted: 0 },
-        status: unsupportedZones.length > 0 ? 'partial' : 'complete',
-        processing: inputs.map((input) => ({
-          input: { locator: input.locator, digest: input.digest },
-          provider: { id: manifest.id, version: manifest.version },
-          stage: { id: 'repository-file-inventory', version: manifest.version },
-          outcome: 'processed',
-          outputDigest: input.digest,
-          diagnostics: [],
-        })),
       };
-      return batch;
     },
+    partitionStream: (request) => streamRepositoryFileBatches(manifest, request, resolvedOptions),
+    collect: async (request) =>
+      joinRepositoryFileBatches(
+        streamRepositoryFileBatches(
+          manifest,
+          { ...request, consumeSourceFileNativeCompact: false },
+          resolvedOptions
+        )
+      ),
   };
 }

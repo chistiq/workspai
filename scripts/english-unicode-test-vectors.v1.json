@@ -1,0 +1,139 @@
+{
+  "schemaVersion": "english-unicode-test-vectors.v1",
+  "purpose": "Exact reviewed Unicode conformance data; new or changed lines require review.",
+  "lines": {
+    "crates/graph-engine/src/governance_surfaces.rs": [
+      "1c8ad09c6906c2bee296215de2b46ded4aab68067a1abbccb932fa920958198e",
+      "5342f469957c69015e79980a1f9c8b20a4af4f8adc48af5bcc6683905167f965"
+    ],
+    "crates/graph-engine/src/graph_compose.rs": [
+      "19ce9f153955935dbe3271a76e08777f9173214fd5a6946f5eceb4ec5f12d85f"
+    ],
+    "crates/graph-engine/src/matrix_ecmascript_clauses.rs": [
+      "c24d51f4527a0bc41b42b3dbb6c2f31756e7ac0b39da025f6915d7c7e2216793",
+      "ecaac9f189b9eeb77cc8a39029e4d4d33f996bf9ea038c5fa6f8471cc85a0a15"
+    ],
+    "crates/graph-engine/src/portable_identity.rs": [
+      "b3a9e3c2955973973c5847d4092dd80fac7f625d6a116db5dd22f01df35465aa",
+      "8782f5af169ff7300d3c36a012ecbef8925485a13b5bfd4720e7c3f7b3c71334",
+      "b499c3245fec83469d1a7bdd61d2b14fd51d4136ebd14020e4f6ba2f7d7e2b5d",
+      "b4d974ef464932af258363155d668e4f73ee6bfe46226979bf4ea0d74784fb27"
+    ],
+    "crates/graph-engine/src/query_traversal.rs": [
+      "ce3c06d525e562891388de2f081dc433af36b238f2c260a374674fc2c458ea1c",
+      "4bdba97a0277b5a5c0512a59e1d7032a3036c6e0635739b3cafd6eab99ba09a6"
+    ],
+    "crates/graph-engine/src/repository_routes.rs": [
+      "89ca2777f913353e8d76d95c310ab35b3e96a67be78c22150ccb8e485036cf5b"
+    ],
+    "crates/graph-engine/src/repository_routes_projection.rs": [
+      "eba180e31bce5672401297aba381202bcb2fd7ab56dcc1e3dbd5e8c11be5cb79",
+      "81e3a4ffd840879ce40e4e1d58c80a7289c47940b87249d72e7431c637de30be"
+    ],
+    "crates/graph-engine/src/repository_surfaces.rs": [
+      "efa909364d0a03723ff7ec588f6af61bf5dd613bd5101b1214fb15a36dbef863",
+      "049576d9f34e1c452652e8daf6a07469be24f830280e94a8e834d05e277445c6",
+      "0d730d20553b11d3fae8448a1d409cbd474e1c7847aa258cb0fcf9c9732f4d34"
+    ],
+    "crates/graph-engine/src/structural_source.rs": [
+      "ee88d66976b4f3e38030cd1e00f766b55fa04dee63771086edb8657f0b4b13b0"
+    ],
+    "crates/graph-engine/src/structural_source_projection.rs": [
+      "058a1b35bceb187591896bf9ce2bb7d752bfb0ca1c678f8c8b162ee698a859e2",
+      "3c39a6793dfddb47507b6a7b8906ce231502f57fc8905391a23e4d3a80daace7",
+      "cbdf49d7a46d0c9225dbf56b627d425fc642fdbe3189e9ed4610484323b81722"
+    ],
+    "packages/graph/fixtures/compact-fact-decoder/manifest.v1.json": [
+      "3a5b425adc9259da00b44e5d6a920fca7055356cdd235cd0a4c4bc3c1b164a0a"
+    ],
+    "packages/graph/fixtures/rust-structural-source/manifest.ssa2.json": [
+      "7d913003627ecb2517e0908552efdbcf2f074f0e6ac20428dc47e2adfb043147"
+    ],
+    "packages/graph/test/application/build-topology-native-lifecycle.test.ts": [
+      "12daf109d5eb7eb225f15a61c15142f59895d4bb8024fcf6d8a8c2b11c2456ce"
+    ],
+    "packages/graph/test/application/native-query-protocol.test.ts": [
+      "550fa6dc526c89d5666ec34d9b0262740f066301fe6d78389454fef651eeaa05"
+    ],
+    "packages/graph/test/application/owned-composition.test.ts": [
+      "4c819c76e15d56b12e96525ed3d9376a661a03f089dee9a703778237d9bb2142"
+    ],
+    "packages/graph/test/application/owned-fact-set.test.ts": [
+      "8f51ef60ab5b1ccf731bab9c2e4b150a575f793053349694240b6d6a1ddcc0d8"
+    ],
+    "packages/graph/test/application/provider-stream-admission.e2e.test.ts": [
+      "8679fc3990b7f613cff679ce4383a3599c667ea1317bcf9662359e22a0bb7bc2"
+    ],
+    "packages/graph/test/application/session-incremental-composition.test.ts": [
+      "2eee47738498ae79412d075b4f0c278068c82b10280df64ae764ea15acb4f676",
+      "8314c268f81dca97afe8d37ad2d1e30a76644b448e7dcbceb0c79f5da1331f51",
+      "2d032fd9107c07a5235a74723366cf2a52d5ae2ef3a582cc8a8305dcab8dc44e"
+    ],
+    "packages/graph/test/conformance/native-identity-batch.test.ts": [
+      "015ddb6da3047f94f1e21038f471736eab33a9cfdf8b969ff0924be16e51798a",
+      "6a3c7d39ebefd884fc790cccf12155789a66ad6e237e2ca147c1912236b649bb",
+      "d04cbc471b21d2fbd771737e3cc38ba36956f602e6dfa213f0795d26e3d631d5",
+      "0bbc481813fb166857fa7c0607ff7c7e0d88a3ac67c3aa8320cf3e038abbbdd0"
+    ],
+    "packages/graph/test/domain/locator-identity.test.ts": [
+      "5bb03cd62a5d11c34ca08833c13f21b2eb6a7e5c1ad07c338a044855584828d1"
+    ],
+    "packages/graph/test/domain/portable-identifier-codec.test.ts": [
+      "b5bc93bdc4e532c89c540bb11211eff5ca04f70697b7edd4b0941ff8678f95cf",
+      "4f9d361423fe50ff9a51bfca1508c2d9741040663d87a4b2f6b3d574b61f181d",
+      "3b52d92e19a5301371520ed8d8b1b945d7d2765491a6f8c0aca07d80ee57e695",
+      "76ddce272148d176e83acb919b641297f40ff834ab9a8182e63f1b6e0bb5245d",
+      "4e1ed77dfcb4e0afd4040fe30717888688643e41423e6f3e763c953ef2aa5495"
+    ],
+    "packages/graph/test/providers/build-topology-native.test.ts": [
+      "b7ded680f43fa3d417e1435115b9755f98b2b04b5b541e53ae4e578cbbdc1435"
+    ],
+    "packages/graph/test/providers/codeowners-projection-native.test.ts": [
+      "bb5e9c563a3685dab2ac0d66de56878bbd2643d3377ad44b5a4467e12383c523"
+    ],
+    "packages/graph/test/providers/compose-topology-native.test.ts": [
+      "788a01fe911197552d640d915e4c761e213dd2e684d505b272f0e44a2f9ff13d"
+    ],
+    "packages/graph/test/providers/delivery-native-parity.test.ts": [
+      "25f3d10980c6ad4d677e4049b8b07dc5cd0bfd532884f615e960fe6a4864563e"
+    ],
+    "packages/graph/test/providers/ecmascript-imports-compact-native.test.ts": [
+      "5a49272b343cd2dc9a99a5569cf4518fc7e731690982ec14edff0ce5fd507cc9",
+      "74c1d81ce9504213f1c73062258bd68f0529620b3facfe963fd0b62b9a36ebc2"
+    ],
+    "packages/graph/test/providers/import-inventory-native.test.ts": [
+      "8a1e920520152f7bcf2115af1203be9e344372fc332dfc82cc595ae3bd380be9"
+    ],
+    "packages/graph/test/providers/language-imports-compact-native.test.ts": [
+      "3eee5e527caae3770b0d04752a585dfe7f495fb7a002015fc438e1c18e127b05"
+    ],
+    "packages/graph/test/providers/repository-files-exclusive.test.ts": [
+      "b19e3b7f68ccdf4ba4b6d7c0fa7e7a516bbd2f1202eb9bb9ff414f6b75f32048",
+      "7c041e826164e0011f05c532e6a5acebe6408de9014499c2ba40cecaa404e677"
+    ],
+    "packages/graph/test/providers/repository-routes-compact-native.test.ts": [
+      "67c7cc9d83b17d3825723fc0519556875bc271f8833371911b53f3fc165276ec"
+    ],
+    "packages/graph/test/providers/repository-surfaces-native.test.ts": [
+      "964ac3629ebfe16dec9dfab97f897125ae17021e14f08b8abb29c13cfdb22c6c",
+      "9a0e35bd1540148fc5ee966ae7086840b9923c06f0fbf7d56f8ffb7e0a4ecbcc",
+      "48786943a9c5bf86caf0561bd325d6efe4d347a54a5961f7b7a12be6a1d4e76c",
+      "a995b1f7b258f308fffdd1f6ac627380fee6294c5431986441957be748e52744"
+    ],
+    "packages/graph/test/providers/source-entrypoints-compact-native.test.ts": [
+      "c5bf3f3fabf79cd3c75744403d56037fd8450961f584b2787554f8b8e7c053b4"
+    ],
+    "packages/graph/test/providers/source-language-compact-native.test.ts": [
+      "12b19084a62ced71501106dded49d536b2625058f221a12d2a4dab359dafb7f1"
+    ],
+    "packages/graph/test/providers/structured-documents-native.test.ts": [
+      "b9331dce65d2c07d04b28a9e81695fdb1e0e31b593a4253cd037960d5c626637"
+    ],
+    "packages/graph/test/query/query-engine.test.ts": [
+      "6a7d42d21b38eb068a312ceb66285d0c5b1602687e3ea0ec9ead7b707837f7e7",
+      "69d475e48778667f6a0e7277a87e576ff29c4114edd3e79dfb0ca8bc50e7d91f",
+      "a44b91f6268e630d213ff301e36e4994148b940ad7e091c7b1c04c666f46c701",
+      "90b25a151462473af3a66695276f73c320c04a3703a85e7a2e08c15d277331ff"
+    ]
+  }
+}

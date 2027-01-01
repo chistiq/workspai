@@ -1,0 +1,14 @@
+{
+  "cases": [
+    { "error": "Invalid", "file": "trailing-byte.v2.wgf", "id": "trailing-byte" },
+    { "error": "Invalid", "file": "bad-string-index.v2.wgf", "id": "bad-string-index" },
+    {
+      "error": "Invalid",
+      "file": "invalid-utf8-string-table.v1.wgf",
+      "id": "invalid-utf8-string-table"
+    },
+    { "error": "Invalid", "file": "unterminated-varint.v2.wgf", "id": "unterminated-varint" }
+  ],
+  "parentSchema": "workspai.graph.compact-fact-decoder-fixtures.v1",
+  "schema": "workspai.graph.compact-fact-decoder-negative-fixtures.v1"
+}

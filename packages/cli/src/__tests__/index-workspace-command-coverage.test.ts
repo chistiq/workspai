@@ -4,10 +4,11 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 import type { Command } from 'commander';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { disposeResidentSessions } from '../graph-package-runtime.js';
 
 import { syncWorkspaceFoundationFiles } from '../create.js';
-import { runDoctor } from '../doctor.js';
+import { DOCTOR_WORKSPACE_REPORT_PATH, runDoctor } from '../doctor.js';
 import { getVenvPythonPath } from '../utils/platform-capabilities.js';
 import { buildDoctorInternalRepairCommand } from '../utils/doctor-repair-capabilities.js';
 import {
@@ -145,6 +146,20 @@ async function createWorkspaceFixture(): Promise<string> {
   return root;
 }
 
+// Whole-workspace commands must see only the projects created for their scenario.
+// Earlier Commander tests leave generated kits, nested workspaces and archives behind.
+async function useIsolatedWorkspace(): Promise<string> {
+  const workspacePath = await createWorkspaceFixture();
+  const previousCwd = process.cwd();
+  const previousArgv = process.argv;
+  onTestFinished(() => {
+    process.chdir(previousCwd);
+    process.argv = previousArgv;
+  });
+  process.chdir(workspacePath);
+  return workspacePath;
+}
+
 async function runWorkspaceCommand(root: string, args: string[]): Promise<void> {
   resetProgramOptionState();
   process.argv = ['node', 'workspai', 'workspace', ...args];
@@ -203,6 +218,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
     process.argv = originalArgv;
     logSpy.mockRestore();
     errorSpy.mockRestore();
+    await disposeResidentSessions();
     await Promise.all(
       temporaryDirectories.map((directory) =>
         fs.rm(directory, {
@@ -1164,6 +1180,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
   it(
     'executes manual command handlers across help, status, and validation paths',
     async () => {
+      const workspacePath = await useIsolatedWorkspace();
       await expect(handleCreateOrFallback(['create', '--help'])).resolves.toBe(0);
       await expect(handleCreateOrFallback(['create', 'project', '--help'])).resolves.toBe(0);
       await expect(handleCreateOrFallback(['create', 'workspace', '--help'])).resolves.toBe(0);
@@ -1174,7 +1191,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
           'fastapi.standard',
           'dry-run-api',
           '--output',
-          root,
+          workspacePath,
           '--dry-run',
         ])
       ).resolves.toBe(0);
@@ -1191,7 +1208,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
             kit,
             name,
             '--output',
-            root,
+            workspacePath,
             '--skip-git',
             '--skip-install',
             '--no-workspace',
@@ -1264,12 +1281,12 @@ describe.sequential('in-process workspace Commander coverage', () => {
       await expect(
         handleSetupCommand(['setup', 'dotnet', '--json', '--warm-deps'], setupRunner)
       ).resolves.toBeTypeOf('number');
-      process.chdir(path.join(root, 'api'));
+      process.chdir(path.join(workspacePath, 'api'));
       await expect(
         handleSetupCommand(['setup', 'node', '--json', '--warm-deps'], setupRunner)
       ).resolves.toBeTypeOf('number');
       await expect(handleInitCommand(['init'])).resolves.toBe(0);
-      process.chdir(root);
+      process.chdir(workspacePath);
 
       await expect(handleCacheCommand(['cache', '--help'])).resolves.toBe(0);
       await expect(handleCacheCommand(['cache', 'status', '--json'])).resolves.toBe(0);
@@ -1396,6 +1413,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
   it(
     'executes offline create fallback validation and both embedded generators',
     async () => {
+      const workspacePath = await useIsolatedWorkspace();
       await expect(runCreateFallback(['create', '--json'], 'PYTHON_NOT_FOUND')).resolves.toBe(1);
       await expect(runCreateFallback(['other'], 'PYTHON_NOT_FOUND')).resolves.toBe(1);
       await expect(runCreateFallback(['create', 'workspace'], 'PYTHON_NOT_FOUND')).resolves.toBe(1);
@@ -1419,7 +1437,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
               kit,
               name,
               '--output',
-              root,
+              workspacePath,
               '--skip-git',
               '--skip-install',
               '--no-workspace',
@@ -1427,9 +1445,12 @@ describe.sequential('in-process workspace Commander coverage', () => {
             'PYTHON_NOT_FOUND'
           )
         ).resolves.toBe(0);
-        await expect(fs.access(path.join(root, name))).resolves.toBeUndefined();
+        await expect(fs.access(path.join(workspacePath, name))).resolves.toBeUndefined();
         await expect(
-          runCreateFallback(['create', 'project', kit, name, '--output', root], 'PYTHON_NOT_FOUND')
+          runCreateFallback(
+            ['create', 'project', kit, name, '--output', workspacePath],
+            'PYTHON_NOT_FOUND'
+          )
         ).resolves.toBe(1);
       }
 
@@ -1441,7 +1462,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
             'fastapi.standard',
             'fallback-managed',
             '--output',
-            root,
+            workspacePath,
             '--skip-git',
             '--skip-install',
             '--yes',
@@ -1450,7 +1471,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
         )
       ).resolves.toBe(0);
       await expect(
-        fs.access(path.join(root, 'fallback-managed', '.workspai', 'project.json'))
+        fs.access(path.join(workspacePath, 'fallback-managed', '.workspai', 'project.json'))
       ).resolves.toBeUndefined();
     },
     HEAVY_IN_PROCESS_TIMEOUT_MS
@@ -1530,6 +1551,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
   it(
     'executes recoverable import, adopt, snapshot, archive, restore, and delete lifecycles',
     async () => {
+      const workspacePath = await useIsolatedWorkspace();
       const sourceRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'workspai-import-source-'));
       temporaryDirectories.push(sourceRoot);
       await fs.mkdir(path.join(sourceRoot, 'src'), { recursive: true });
@@ -1546,7 +1568,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
         'adopt',
         sourceRoot,
         '--workspace',
-        root,
+        workspacePath,
         '--name',
         'adopt-preview',
         '--dry-run',
@@ -1556,49 +1578,54 @@ describe.sequential('in-process workspace Commander coverage', () => {
         'import',
         sourceRoot,
         '--workspace',
-        root,
+        workspacePath,
         '--name',
         'imported-app',
         '--json',
       ]);
-      await expect(fs.stat(path.join(root, 'imported-app', 'package.json'))).resolves.toBeDefined();
+      const importedPackage = path.join(workspacePath, 'imported-app', 'package.json');
+      await expect(fs.stat(importedPackage)).resolves.toBeDefined();
 
-      await fs.writeFile(path.join(root, 'lifecycle.txt'), 'before\n');
+      const lifecycleFile = path.join(workspacePath, 'lifecycle.txt');
+      await fs.writeFile(lifecycleFile, 'before\n');
       await runTopLevelCommand([
         'snapshot',
         'create',
         'recoverable-state',
         '--workspace',
-        root,
+        workspacePath,
         '--reason',
         'coverage lifecycle',
         '--include-projects',
       ]);
-      await fs.writeFile(path.join(root, 'lifecycle.txt'), 'after\n');
+      await fs.writeFile(lifecycleFile, 'after\n');
       process.chdir(os.tmpdir());
       await runTopLevelCommand([
         'snapshot',
         'restore',
         'recoverable-state',
         '--workspace',
-        root,
+        workspacePath,
         '--reason',
         'coverage restore',
         '--force',
       ]);
-      process.chdir(root);
+      process.chdir(workspacePath);
+      await expect(fs.readFile(lifecycleFile, 'utf8')).resolves.toBe('before\n');
 
       await runTopLevelCommand([
         'project',
         'archive',
         'imported-app',
         '--workspace',
-        root,
+        workspacePath,
         '--reason',
         'coverage archive',
         '--json',
       ]);
-      const archiveEntries = await fs.readdir(path.join(root, '.workspai', 'archive', 'projects'));
+      const archiveEntries = await fs.readdir(
+        path.join(workspacePath, '.workspai', 'archive', 'projects')
+      );
       const archiveName = archiveEntries.find((entry) => entry.includes('imported-app'));
       expect(archiveName).toBeTruthy();
       await runTopLevelCommand([
@@ -1606,20 +1633,23 @@ describe.sequential('in-process workspace Commander coverage', () => {
         'restore',
         archiveName!,
         '--workspace',
-        root,
+        workspacePath,
         '--force',
       ]);
+      await expect(fs.stat(importedPackage)).resolves.toBeDefined();
       await runTopLevelCommand([
         'project',
         'delete',
         'imported-app',
         '--workspace',
-        root,
+        workspacePath,
         '--reason',
         'coverage delete',
         '--json',
       ]);
-      await expect(fs.stat(path.join(root, 'imported-app'))).rejects.toThrow();
+      await expect(fs.stat(path.dirname(importedPackage))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
     },
     HEAVY_IN_PROCESS_TIMEOUT_MS
   );
@@ -1663,6 +1693,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
   it(
     'audits a heterogeneous enterprise workspace across every supported runtime',
     async () => {
+      const workspacePath = await useIsolatedWorkspace();
       const fixtures = [
         {
           name: 'python-service',
@@ -1704,7 +1735,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
       ] as const;
 
       for (const fixture of fixtures) {
-        const projectRoot = path.join(root, fixture.name);
+        const projectRoot = path.join(workspacePath, fixture.name);
         await fs.mkdir(path.join(projectRoot, '.workspai'), { recursive: true });
         await fs.writeFile(
           path.join(projectRoot, '.workspai', 'project.json'),
@@ -1730,13 +1761,20 @@ describe.sequential('in-process workspace Commander coverage', () => {
       }
 
       for (const profile of ['local', 'ci', 'release', 'enterprise-strict']) {
-        const exitCode = await runDoctor({ workspace: root, json: true, profile });
+        const exitCode = await runDoctor({ workspace: workspacePath, json: true, profile });
         expect([0, 1, 2]).toContain(exitCode);
+        const report = JSON.parse(
+          await fs.readFile(path.join(workspacePath, DOCTOR_WORKSPACE_REPORT_PATH), 'utf8')
+        );
+        expect(report.policyProfile.name).toBe(profile);
+        expect(report.projects.map((project: { name: string }) => project.name).sort()).toEqual(
+          ['api', ...fixtures.map((fixture) => fixture.name)].sort()
+        );
       }
-      const planCode = await runDoctor({ workspace: root, json: true, plan: true });
+      const planCode = await runDoctor({ workspace: workspacePath, json: true, plan: true });
       expect([0, 1, 2]).toContain(planCode);
 
-      const javaRoot = path.join(root, 'java-service');
+      const javaRoot = path.join(workspacePath, 'java-service');
       const mavenWrapper = path.join(javaRoot, 'mvnw');
       await fs.writeFile(mavenWrapper, '#!/bin/sh\nexit 0\n');
       await fs.chmod(mavenWrapper, 0o755);
@@ -1750,7 +1788,7 @@ describe.sequential('in-process workspace Commander coverage', () => {
       }
       expect(javaResults.every((code) => code === 0 || code === 1)).toBe(true);
 
-      expect([0, 1]).toContain(await handleGoInit(path.join(root, 'go-service')));
+      expect([0, 1]).toContain(await handleGoInit(path.join(workspacePath, 'go-service')));
     },
     HEAVY_IN_PROCESS_TIMEOUT_MS
   );

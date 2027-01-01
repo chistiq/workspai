@@ -2,8 +2,9 @@ name: CI & Metrics Matrix
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, feature/graph-independent-worktree]
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches: [main, develop]
 
 permissions:
@@ -20,11 +21,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       docs: ${{ steps.filter.outputs.docs }}
-      heavy: ${{ steps.filter.outputs.heavy }}
-      phase4: ${{ steps.filter.outputs.phase4 }}
+      # Always qualify the pushed Graph commit, even without a mergeable PR.
+      heavy: ${{ github.ref == 'refs/heads/feature/graph-independent-worktree' && 'true' || steps.filter.outputs.heavy }}
+      phase4: ${{ github.ref == 'refs/heads/feature/graph-independent-worktree' && 'true' || steps.filter.outputs.phase4 }}
     steps:
       - uses: actions/checkout@v4
       - id: filter
+        if: github.ref != 'refs/heads/feature/graph-independent-worktree'
         uses: dorny/paths-filter@v4
         with:
           predicate-quantifier: some-with-excludes
@@ -65,6 +68,9 @@ jobs:
           node-version: "20.19.0"
           cache: npm
           cache-dependency-path: package-lock.json
+      - name: Prepare Graph build toolchain
+        uses: ./.github/actions/setup-graph-toolchain
+
       - run: npm ci
       - run: npm --workspace workspai run build
       - run: npm run check:english-text
@@ -88,6 +94,9 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
+      - name: Prepare Graph build toolchain
+        uses: ./.github/actions/setup-graph-toolchain
+
       - name: Install dependencies
         run: npm ci
 
@@ -97,7 +106,7 @@ jobs:
       - name: Run phase3 CLI integration fast guard
         env:
           RAPIDKIT_ENABLE_RUNTIME_ADAPTERS: "1"
-        run: npm --workspace workspai run test -- src/__tests__/phase3-cli.integration.test.ts
+        run: npm --workspace workspai run test:no-build -- src/__tests__/phase3-cli.integration.test.ts
 
   build-test-matrix:
     name: Build & Test (${{ matrix.os }})
@@ -126,21 +135,12 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
-      # Rust is a build-time concern only. End users receive the bundled WASM
-      # artifact and never need Cargo, rustc or a runtime download.
-      - name: Setup pinned Rust Graph build toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.85.1"
-          targets: wasm32-unknown-unknown
-          components: rustfmt
-
       # Setup Python (Linux & macOS only)
       - name: Setup Python
         if: runner.os != 'Windows'
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: "3.x"
+          python-version: "3.12"
 
       # Install rapidkit-core (Python)
       - name: Install rapidkit-core (Python)
@@ -149,18 +149,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install rapidkit-core
 
-      # Install Node dependencies
-      - name: Install dependencies
-        shell: bash
-        run: |
-          npm ci
+      - name: Prepare Graph build toolchain
+        uses: ./.github/actions/setup-graph-toolchain
 
-          # Platform-specific Rollup optional binaries (temporary workaround)
-          if [[ "${{ runner.os }}" == "macOS" ]]; then
-            npm install --workspace workspai @rollup/rollup-darwin-arm64 --save-dev --no-audit || true
-          elif [[ "${{ runner.os }}" == "Windows" ]]; then
-            npm install --workspace workspai @rollup/rollup-win32-x64-msvc --save-dev --no-audit || true
-          fi
+      - name: Install dependencies
+        run: npm ci
 
       # Contract schema sync (monorepo only, opt-in via env)
       - name: Check contracts sync
@@ -177,6 +170,20 @@ jobs:
       # Build
       - name: Build project
         run: npm --workspace workspai run build
+
+      - name: Verify Graph in the packed CLI
+        env:
+          WORKSPAI_PACKED_GRAPH_EVIDENCE: "1"
+          WORKSPAI_ADMISSION_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: npm --workspace workspai run check:graph:package-primary
+
+      - name: Retain installed CLI Graph evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-packed-cli-${{ runner.os }}-node-${{ matrix.node-version }}
+          path: artifacts/graph-packed-cli-${{ runner.os }}.json
+          if-no-files-found: error
+          retention-days: 30
 
       # Organization ownership and public-link contract
       - name: Validate Chistiq brand contract
@@ -307,13 +314,32 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Capture Graph G8 real-workspace platform evidence
+        id: g8-real-workspace-capture
+        continue-on-error: true
+        shell: bash
+        env:
+          WORKSPAI_ADMISSION_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          mkdir -p artifacts
+          npm --workspace workspai run test:graph-shadow:real-workspace -- --mode platform-report --output artifacts/graph-g8-real-workspace-${{ runner.os }}.json
+
+      - name: Upload Graph G8 real-workspace platform evidence
+        if: steps.g8-real-workspace-capture.outcome == 'success' || steps.g8-real-workspace-capture.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-g8-real-workspace-${{ runner.os }}-node-${{ matrix.node-version }}
+          path: artifacts/graph-g8-real-workspace-${{ runner.os }}.json
+          if-no-files-found: error
+          retention-days: 30
+
       # Shared parity contract gate (npm <-> extension snapshot)
       - name: Validate import stack parity contract snapshot
         run: npm --workspace workspai run test:parity-contract
 
       # Backend operations import guard
       - name: Validate backend project import rollback guard
-        run: npm --workspace workspai run test -- src/__tests__/import-project.test.ts
+        run: npm --workspace workspai run test:no-build -- src/__tests__/import-project.test.ts
 
       # Docs quality gates (Linux only)
       - name: Validate docs quality
@@ -357,17 +383,9 @@ jobs:
         if: runner.os == 'Linux'
         run: npm --workspace workspai run metrics
 
-      # Bundle size guard (Linux only)
-      - name: Check bundle size
+      - name: Check CLI and native Graph bundle budgets
         if: runner.os == 'Linux'
-        run: |
-          npm --workspace workspai run bundle-size
-          BUNDLE_SIZE=$(du -sk packages/cli/dist/ | cut -f1)
-          echo "Bundle size: ${BUNDLE_SIZE} KB"
-          if [ "$BUNDLE_SIZE" -gt "${RAPIDKIT_BUNDLE_SIZE_LIMIT_KB}" ]; then
-            echo "❌ Bundle size exceeds ${RAPIDKIT_BUNDLE_SIZE_LIMIT_KB} KB!"
-            exit 1
-          fi
+        run: node packages/cli/scripts/report-dist-size.mjs --check
 
       # Upload coverage (Linux only)
       - name: Upload coverage to Codecov
@@ -398,6 +416,9 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: package-lock.json
+      - name: Prepare Graph build toolchain
+        uses: ./.github/actions/setup-graph-toolchain
+
       - name: Install dependencies
         run: npm ci
       - name: Build project
@@ -527,6 +548,65 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  graph-g8-real-workspace-parity:
+    name: Verify Graph G8 real-workspace matrix
+    needs: build-test-matrix
+    if: needs.build-test-matrix.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout verified commit
+        uses: actions/checkout@v4
+
+      - name: Download installed CLI Graph evidence
+        uses: actions/download-artifact@v4
+        with:
+          pattern: graph-packed-cli-*
+          path: artifacts/packed-graph-reports
+          merge-multiple: true
+
+      - name: Verify installed CLI Graph evidence across platforms
+        env:
+          WORKSPAI_ADMISSION_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node packages/cli/scripts/graph-packed-evidence.mjs
+
+      - name: Retain installed CLI Graph matrix
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-packed-verified
+          path: artifacts/graph-packed-verified.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Download Graph G8 real-workspace evidence
+        uses: actions/download-artifact@v4
+        with:
+          pattern: graph-g8-real-workspace-*
+          path: artifacts/graph-g8-real-workspace-platforms
+          merge-multiple: true
+
+      - name: Verify Graph G8 real-workspace matrix
+        shell: bash
+        run: >-
+          node packages/graph/scripts/check-g8-real-workspace-matrix-admission.mjs
+          --evidence-directory artifacts/graph-g8-real-workspace-platforms
+          --source-commit "${{ github.event.pull_request.head.sha || github.sha }}"
+          --tested-commit "${{ github.sha }}"
+          --run-id "${{ github.run_id }}"
+          --event "${{ github.event_name }}"
+          --ref "$GITHUB_REF"
+          --output artifacts/graph-g8-real-workspace-admission-candidate.json
+
+      - name: Upload Graph G8 real-workspace admission candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-g8-real-workspace-admission-candidate
+          path: artifacts/graph-g8-real-workspace-admission-candidate.json
+          if-no-files-found: error
+          retention-days: 30
+
   graph-g7-release-candidate:
     name: Verify Graph G7 release candidate matrix
     needs: [build-test-matrix, windows-cli-tests, graph-g6-admission]
@@ -534,9 +614,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
-      attestations: write
-      artifact-metadata: write
 
     steps:
       - name: Checkout verified commit
@@ -555,12 +632,6 @@ jobs:
           name: graph-g6-admission-candidate
           path: artifacts/graph-g6-candidate
 
-      - name: Download Graph internal promotion artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: graph-internal-package
-          path: artifacts/graph-package
-
       - name: Verify Graph G7 release candidate matrix
         run: >-
           node packages/graph/scripts/check-g7-release-matrix.mjs
@@ -568,13 +639,62 @@ jobs:
           --g6-candidate artifacts/graph-g6-candidate/graph-g6-admission-candidate.json
           --source-commit "${{ github.event.pull_request.head.sha || github.sha }}"
           --tested-commit "${{ github.sha }}"
+          --run-id "${{ github.run_id }}"
+          --event "${{ github.event_name }}"
           --output artifacts/graph-g7-release-candidate.json
+
+      - name: Upload verified Graph G7 release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-g7-release-candidate
+          path: artifacts/graph-g7-release-candidate.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # Only the official main push may obtain a signing token. Branch and PR
+  # candidates have read-only permissions, including the G7 matrix job.
+  graph-package-attestation:
+    name: Verify signed internal Graph package
+    needs: [graph-g7-release-candidate, graph-g8-real-workspace-parity, graph-query-admission, graph-repository-preview-admission]
+    if: >-
+      success() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'chistiq/workspai'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+
+    steps:
+      - name: Checkout verified commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download verified Graph G7 release candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: graph-g7-release-candidate
+          path: artifacts
+
+      - name: Download Graph internal promotion artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: graph-internal-package
+          path: artifacts/graph-package
+
+      - name: Resolve Graph lifecycle stage
+        id: graph-lifecycle
+        run: >-
+          node -e "const fs=require('node:fs');const registry=require('./independent-packages.json');const graph=registry.packages.find((entry)=>entry.name==='@workspai/graph');if(!['G5','G8'].includes(graph?.currentStage))throw new Error('Unsupported Graph stage');fs.appendFileSync(process.env.GITHUB_OUTPUT,'current_stage='+graph.currentStage+'\n')"
 
       - name: Attest Graph internal package provenance
         id: graph-package-provenance
         if: >-
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/main'
+          (steps.graph-lifecycle.outputs.current_stage == 'G5' || steps.graph-lifecycle.outputs.current_stage == 'G8')
         uses: actions/attest@v4
         with:
           subject-path: artifacts/graph-package/*.tgz
@@ -582,17 +702,16 @@ jobs:
       - name: Attest Graph internal package SBOM
         id: graph-package-sbom
         if: >-
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/main'
+          (steps.graph-lifecycle.outputs.current_stage == 'G5' || steps.graph-lifecycle.outputs.current_stage == 'G8')
         uses: actions/attest@v4
         with:
           subject-path: artifacts/graph-package/*.tgz
           sbom-path: packages/graph/governance/g7-sbom.cdx.json
 
       - name: Verify Graph G7 promotion evidence
+        id: verified-package
         if: >-
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
+          (steps.graph-lifecycle.outputs.current_stage == 'G5' || steps.graph-lifecycle.outputs.current_stage == 'G8') &&
           steps.graph-package-provenance.outcome == 'success' &&
           steps.graph-package-sbom.outcome == 'success'
         env:
@@ -611,19 +730,9 @@ jobs:
           --ref "${{ github.ref }}"
           --output artifacts/graph-g7-promotion-evidence.json
 
-      - name: Finalize Graph G7 standalone admission
-        if: >-
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          steps.graph-package-provenance.outcome == 'success' &&
-          steps.graph-package-sbom.outcome == 'success'
-        run: >-
-          node packages/graph/scripts/finalize-g7-standalone-admission.mjs
-          --promotion-evidence artifacts/graph-g7-promotion-evidence.json
-          --output artifacts/graph-g7-standalone-admission-decision.json
-
       - name: Retain Graph G7 attestation bundle
         if: >-
+          steps.verified-package.outcome == 'success' &&
           steps.graph-package-provenance.outcome == 'success' &&
           steps.graph-package-sbom.outcome == 'success'
         uses: actions/upload-artifact@v4
@@ -635,12 +744,29 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      # G8 retains fresh proof for this build. Only G5 can enter G7 finalization.
+      - name: Retain verified Graph G8 package evidence
+        if: steps.graph-lifecycle.outputs.current_stage == 'G8' && steps.verified-package.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: graph-g8-verified-package-evidence
+          path: artifacts/graph-g7-promotion-evidence.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Finalize Graph G7 standalone admission
+        if: >-
+          steps.graph-lifecycle.outputs.current_stage == 'G5' &&
+          steps.verified-package.outcome == 'success'
+        run: >-
+          node packages/graph/scripts/finalize-g7-standalone-admission.mjs
+          --promotion-evidence artifacts/graph-g7-promotion-evidence.json
+          --output artifacts/graph-g7-standalone-admission-decision.json
+
       - name: Retain verified Graph G7 promotion evidence
         if: >-
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          steps.graph-package-provenance.outcome == 'success' &&
-          steps.graph-package-sbom.outcome == 'success'
+          steps.graph-lifecycle.outputs.current_stage == 'G5' &&
+          steps.verified-package.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: graph-g7-promotion-evidence
@@ -650,22 +776,12 @@ jobs:
 
       - name: Retain Graph G7 standalone admission decision
         if: >-
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          steps.graph-package-provenance.outcome == 'success' &&
-          steps.graph-package-sbom.outcome == 'success'
+          steps.graph-lifecycle.outputs.current_stage == 'G5' &&
+          steps.verified-package.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: graph-g7-standalone-admission-decision
           path: artifacts/graph-g7-standalone-admission-decision.json
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload verified Graph G7 release candidate
-        uses: actions/upload-artifact@v4
-        with:
-          name: graph-g7-release-candidate
-          path: artifacts/graph-g7-release-candidate.json
           if-no-files-found: error
           retention-days: 30
 
@@ -692,16 +808,11 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
+      - name: Prepare Graph build toolchain
+        uses: ./.github/actions/setup-graph-toolchain
+
       - name: Install dependencies
         run: npm ci
-
-      - name: Workaround npm optional-deps bug (rollup on Windows)
-        if: runner.os == 'Windows'
-        run: npm install --workspace workspai --no-save @rollup/rollup-win32-x64-msvc
-
-      - name: Workaround npm optional-deps bug (rollup on macOS arm64)
-        if: runner.os == 'macOS'
-        run: npm install --workspace workspai --no-save @rollup/rollup-darwin-arm64
 
       - name: Build project
         run: npm --workspace workspai run build
@@ -712,7 +823,7 @@ jobs:
       - name: Run Phase 4 adapter/contract regression suites
         env:
           RAPIDKIT_ENABLE_RUNTIME_ADAPTERS: "1"
-        run: npm --workspace workspai run test -- src/__tests__/phase3-commands.test.ts src/__tests__/phase3-commands.integration.test.ts src/__tests__/phase3-cli.integration.test.ts src/__tests__/init-scenarios.integration.test.ts src/__tests__/runtime-adapters.test.ts
+        run: npm --workspace workspai run test:no-build -- src/__tests__/phase3-commands.test.ts src/__tests__/phase3-commands.integration.test.ts src/__tests__/phase3-cli.integration.test.ts src/__tests__/init-scenarios.integration.test.ts src/__tests__/runtime-adapters.test.ts
 
       - name: Run type check
         run: npm --workspace workspai run typecheck
@@ -730,7 +841,9 @@ jobs:
         graph-query-admission,
         graph-repository-preview-admission,
         graph-g6-admission,
+        graph-g8-real-workspace-parity,
         graph-g7-release-candidate,
+        graph-package-attestation,
         phase4-runtime-contracts,
       ]
     runs-on: ubuntu-latest
@@ -746,7 +859,10 @@ jobs:
           GRAPH_QUERY_RESULT: ${{ needs.graph-query-admission.result }}
           GRAPH_REPOSITORY_PREVIEW_RESULT: ${{ needs.graph-repository-preview-admission.result }}
           GRAPH_G6_RESULT: ${{ needs.graph-g6-admission.result }}
+          GRAPH_G8_REAL_WORKSPACE_RESULT: ${{ needs.graph-g8-real-workspace-parity.result }}
           GRAPH_G7_RELEASE_RESULT: ${{ needs.graph-g7-release-candidate.result }}
+          SIGNING_REQUIRED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'chistiq/workspai' }}
+          SIGNING_RESULT: ${{ needs.graph-package-attestation.result }}
           PHASE4_REQUIRED: ${{ needs.changes.outputs.phase4 == 'true' }}
           PHASE4_FAST_RESULT: ${{ needs.phase4-fast-guard.result }}
           PHASE4_MATRIX_RESULT: ${{ needs.phase4-runtime-contracts.result }}
@@ -763,7 +879,13 @@ jobs:
             test "$GRAPH_QUERY_RESULT" = "success"
             test "$GRAPH_REPOSITORY_PREVIEW_RESULT" = "success"
             test "$GRAPH_G6_RESULT" = "success"
+            test "$GRAPH_G8_REAL_WORKSPACE_RESULT" = "success"
             test "$GRAPH_G7_RELEASE_RESULT" = "success"
+            if [[ "$SIGNING_REQUIRED" = "true" ]]; then
+              test "$SIGNING_RESULT" = "success"
+            else
+              test "$SIGNING_RESULT" = "skipped"
+            fi
           fi
           if [[ "$PHASE4_REQUIRED" = "true" ]]; then
             test "$PHASE4_FAST_RESULT" = "success"

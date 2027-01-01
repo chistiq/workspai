@@ -1,4 +1,4 @@
-import { promises as fs } from 'fs';
+import { promises as fs, type BigIntStats } from 'fs';
 import { randomUUID } from 'node:crypto';
 import path from 'path';
 import chalk from 'chalk';
@@ -48,6 +48,8 @@ interface WorkspaceOptions {
 // crashed owner can never be recovered by the same acquisition attempt.
 const WORKSPACE_REGISTRY_LOCK_STALE_MS = 30_000;
 const WORKSPACE_REGISTRY_LOCK_ACQUIRE_TIMEOUT_MS = 45_000;
+const WORKSPACE_REGISTRY_IO_RETRY_LIMIT = 8;
+const WORKSPACE_REGISTRY_IO_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
 type GitInitSpinner = {
   start(text?: string): GitInitSpinner;
@@ -299,6 +301,45 @@ async function writeWorkspaceRegistryFileAtomically(
   );
 }
 
+function isTransientWorkspaceRegistryIoError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && WORKSPACE_REGISTRY_IO_RETRY_CODES.has(code);
+}
+
+async function waitForWorkspaceRegistryRetry(attempt: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+}
+
+async function replaceWorkspaceRegistryFile(
+  temporaryPath: string,
+  registryFile: string
+): Promise<void> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < WORKSPACE_REGISTRY_IO_RETRY_LIMIT; attempt += 1) {
+    try {
+      await fs.rename(temporaryPath, registryFile);
+      return;
+    } catch (error) {
+      lastError = error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST' && !isTransientWorkspaceRegistryIoError(error)) {
+        throw error;
+      }
+      try {
+        await fsExtra.move(temporaryPath, registryFile, { overwrite: true });
+        return;
+      } catch (moveError) {
+        lastError = moveError;
+        if (!isTransientWorkspaceRegistryIoError(moveError)) {
+          throw moveError;
+        }
+        await waitForWorkspaceRegistryRetry(attempt);
+      }
+    }
+  }
+  throw lastError;
+}
+
 async function writeWorkspaceRegistryBytesAtomically(
   registryFile: string,
   content: string | Buffer
@@ -314,13 +355,7 @@ async function writeWorkspaceRegistryBytesAtomically(
     } finally {
       await handle.close();
     }
-    try {
-      await fs.rename(temporaryPath, registryFile);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'EEXIST' && code !== 'EPERM') throw error;
-      await fsExtra.move(temporaryPath, registryFile, { overwrite: true });
-    }
+    await replaceWorkspaceRegistryFile(temporaryPath, registryFile);
   } finally {
     await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
   }
@@ -355,6 +390,64 @@ async function restoreWorkspaceRegistryPreimage(
   await writeWorkspaceRegistryBytesAtomically(registryFile, preimage.content as Buffer);
 }
 
+// Windows can report a sharing violation while a previous lock is being
+// deleted. Retry only lock I/O, never the registry transaction itself.
+async function retryRegistryLockIo<T>(operation: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (
+        !isTransientWorkspaceRegistryIoError(error) ||
+        attempt + 1 >= WORKSPACE_REGISTRY_IO_RETRY_LIMIT
+      ) {
+        throw error;
+      }
+      await waitForWorkspaceRegistryRetry(attempt);
+    }
+  }
+}
+
+function sameRegistryLock(current: BigIntStats, observed: BigIntStats): boolean {
+  return (
+    observed.ino !== 0n &&
+    current.dev === observed.dev &&
+    current.ino === observed.ino &&
+    current.birthtimeNs === observed.birthtimeNs
+  );
+}
+
+async function removeStaleRegistryLock(lockPath: string): Promise<void> {
+  const observed = await fs.lstat(lockPath, { bigint: true });
+  if (
+    !observed.isFile() ||
+    Date.now() - Number(observed.mtimeMs) <= WORKSPACE_REGISTRY_LOCK_STALE_MS
+  ) {
+    return;
+  }
+  // A sharing violation is not evidence that the owner is gone.
+  const content = await fs.readFile(lockPath, 'utf8');
+  let ownerPid: number;
+  try {
+    ownerPid = Number(JSON.parse(content)?.pid);
+  } catch {
+    // A process may have died before it finished writing its lock.
+    ownerPid = NaN;
+  }
+  if (Number.isInteger(ownerPid) && ownerPid > 0) {
+    try {
+      process.kill(ownerPid, 0);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+    }
+  }
+  const current = await fs.lstat(lockPath, { bigint: true });
+  if (sameRegistryLock(current, observed) && current.mtimeNs === observed.mtimeNs) {
+    await fs.unlink(lockPath);
+  }
+}
+
 async function withWorkspaceRegistryLock<T>(
   registryDir: string,
   operation: () => Promise<T>
@@ -367,55 +460,47 @@ async function withWorkspaceRegistryLock<T>(
 
   while (!lockHandle) {
     try {
-      lockHandle = await fs.open(lockPath, 'wx');
-      await lockHandle.writeFile(
-        `${JSON.stringify({ pid: process.pid, lockId, createdAt: new Date().toISOString() })}\n`
-      );
-      await syncWorkspaceRegistryHandle(lockHandle);
+      lockHandle = await retryRegistryLockIo(() => fs.open(lockPath, 'wx'));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const stat = await fs.stat(lockPath).catch(() => null);
-      if (stat && Date.now() - stat.mtimeMs > WORKSPACE_REGISTRY_LOCK_STALE_MS) {
-        const lockPayload = await fs
-          .readFile(lockPath, 'utf8')
-          .then((content) => JSON.parse(content) as { pid?: unknown })
-          .catch(() => null);
-        const ownerPid = Number(lockPayload?.pid);
-        let ownerAlive = false;
-        if (Number.isInteger(ownerPid) && ownerPid > 0) {
-          try {
-            process.kill(ownerPid, 0);
-            ownerAlive = true;
-          } catch (ownerError) {
-            ownerAlive = (ownerError as NodeJS.ErrnoException).code === 'EPERM';
-          }
-        }
-        if (!ownerAlive) {
-          await fs.rm(lockPath, { force: true }).catch(() => undefined);
-          continue;
-        }
-      }
       if (Date.now() - startedAt > WORKSPACE_REGISTRY_LOCK_ACQUIRE_TIMEOUT_MS) {
         throw new Error(`Timed out waiting for workspace registry lock: ${lockPath}`);
       }
+      await retryRegistryLockIo(() => removeStaleRegistryLock(lockPath)).catch((lockError) => {
+        if ((lockError as NodeJS.ErrnoException).code !== 'ENOENT') throw lockError;
+      });
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
 
+  let initialized = false;
   try {
+    await lockHandle.writeFile(
+      `${JSON.stringify({ pid: process.pid, lockId, createdAt: new Date().toISOString() })}\n`
+    );
+    initialized = true;
+    await syncWorkspaceRegistryHandle(lockHandle);
     return await operation();
   } finally {
-    await lockHandle.close().catch(() => undefined);
-    const ownsCurrentLock = await fs
-      .readFile(lockPath, 'utf8')
-      .then((content) => {
-        const payload = JSON.parse(content) as { lockId?: unknown };
-        return payload.lockId === lockId;
-      })
-      .catch(() => false);
-    if (ownsCurrentLock) {
-      await fs.rm(lockPath, { force: true }).catch(() => undefined);
-    }
+    // A failed write may have left no readable lockId. Only remove that
+    // partial file if it still matches the handle we opened exclusively.
+    const partial = initialized
+      ? undefined
+      : await lockHandle.stat({ bigint: true }).catch(() => undefined);
+    await lockHandle.close();
+    // Recheck ownership on every attempt. A later owner may have replaced us.
+    await retryRegistryLockIo(async () => {
+      if (partial) {
+        const current = await fs.lstat(lockPath, { bigint: true });
+        if (sameRegistryLock(current, partial)) {
+          await fs.unlink(lockPath);
+        }
+        return;
+      }
+      const content = await fs.readFile(lockPath, 'utf8');
+      const payload = JSON.parse(content) as { lockId?: unknown };
+      if (payload.lockId === lockId) await fs.unlink(lockPath);
+    }).catch(() => undefined);
   }
 }
 

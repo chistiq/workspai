@@ -1,4 +1,8 @@
 import path from 'node:path';
+import {
+  assignStableGraphProjectIdentities,
+  resolveGraphProjectScopeId,
+} from './graph-project-identity.js';
 
 import fsExtra from 'fs-extra';
 
@@ -20,7 +24,10 @@ import { buildGoalPack } from './goals/goal-pack-kernel.js';
 import { compileGoalIntent, retrievalQueriesForGoal } from './goals/intent-compiler.js';
 import { inspectProjectTestCoverageCapability } from './project-test-coverage.js';
 import type { ProjectCoverageRuntime } from './project-test-coverage.js';
-import { searchKnowledgeGraph } from './workspace-knowledge-graph-query.js';
+import {
+  knowledgeProofMatchesProjectScope,
+  searchKnowledgeGraph,
+} from './graph-package-query-adapter.js';
 import { resolveProjectWorkspaceSync } from './project-workspace-link.js';
 import {
   WORKSPACE_INTELLIGENCE_ARTIFACTS,
@@ -197,9 +204,13 @@ function selectProject(input: {
   const requested = input.requested.trim().replace(/^project:/, '');
   if (!requested) throw new Error('Project goal scope must name a project.');
   const requestedAbsolute = path.isAbsolute(requested) ? path.resolve(requested) : null;
-  const matches = input.model.projects.filter((project) => {
+  const identities = assignStableGraphProjectIdentities(
+    input.model.projects.map((project) => ({ id: project.name, path: project.path }))
+  );
+  const matches = input.model.projects.filter((project, index) => {
     return (
       project.name === requested ||
+      identities[index]?.id === requested ||
       normalizePortablePath(project.path) === normalizePortablePath(requested) ||
       (requestedAbsolute !== null &&
         projectAbsolutePath(input.workspacePath, project) === requestedAbsolute)
@@ -247,10 +258,15 @@ function parseExplicitScope(input: {
   selectionSource: 'explicit' | 'interactive';
 }): GoalPack['scope'] {
   const normalized = input.scope.trim();
+  const idsByPath = new Map(
+    assignStableGraphProjectIdentities(
+      input.model.projects.map((project) => ({ id: project.name, path: project.path }))
+    ).map((project) => [project.path, project.id])
+  );
   if (normalized === 'workspace') {
     return {
       kind: 'workspace',
-      projects: input.model.projects.map((project) => project.name).sort(),
+      projects: [...idsByPath.values()].sort(),
       selectionSource: input.selectionSource,
       resolution: 'selected',
     };
@@ -272,7 +288,7 @@ function parseExplicitScope(input: {
     const selected = requestedProjects.map((requested) =>
       selectProject({ workspacePath: input.workspacePath, model: input.model, requested })
     );
-    const names = [...new Set(selected.map((project) => project.name))].sort();
+    const names = [...new Set(selected.map((project) => idsByPath.get(project.path)!))].sort();
     if (names.length !== requestedProjects.length) {
       throw new Error('A project-set Goal scope must not contain duplicate projects.');
     }
@@ -291,7 +307,7 @@ function parseExplicitScope(input: {
     });
     return {
       kind: 'project',
-      projects: [project.name],
+      projects: [idsByPath.get(project.path)!],
       selectionSource: input.selectionSource,
       resolution: 'selected',
     };
@@ -306,6 +322,11 @@ async function resolveScope(input: {
   explicitScope?: string;
   selectScope?: PlanGoalPackOptions['selectScope'];
 }): Promise<{ scope: GoalPack['scope']; selectionRequired: boolean }> {
+  const idsByPath = new Map(
+    assignStableGraphProjectIdentities(
+      input.model.projects.map((project) => ({ id: project.name, path: project.path }))
+    ).map((project) => [project.path, project.id])
+  );
   if (input.explicitScope?.trim()) {
     return {
       scope: parseExplicitScope({
@@ -330,7 +351,7 @@ async function resolveScope(input: {
     return {
       scope: {
         kind: 'project',
-        projects: [matches[0].name],
+        projects: [idsByPath.get(matches[0]!.path)!],
         selectionSource: 'invocation-project',
         resolution: 'selected',
       },
@@ -353,7 +374,7 @@ async function resolveScope(input: {
       workspaceName: input.model.workspace.name,
       projects: input.model.projects
         .map((project) => ({
-          name: project.name,
+          name: idsByPath.get(project.path)!,
           runtime: project.runtime,
           runtimeCandidates: [...project.runtimeCandidates].sort(),
           framework: project.framework,
@@ -379,7 +400,7 @@ async function resolveScope(input: {
   return {
     scope: {
       kind: 'workspace',
-      projects: input.model.projects.map((project) => project.name).sort(),
+      projects: [...idsByPath.values()].sort(),
       selectionSource: 'workspace',
       resolution: 'selection-required',
     },
@@ -584,10 +605,11 @@ async function buildGoalPreflight(input: {
     const retrievalTermCount = query.match(/[A-Za-z0-9][A-Za-z0-9+#.%_-]*/g)?.length ?? 0;
     const minimumTermMatches = queryIndex === 0 && retrievalTermCount >= 4 ? 2 : 1;
     const perProject = input.projects.map((project) => {
+      const projectId = resolveGraphProjectScopeId(input.graph, project.name, project.path);
       const search = (kind?: string) =>
         searchKnowledgeGraph(input.graph, {
           query,
-          projectId: project.name,
+          projectId,
           ...(kind ? { kind } : {}),
           // Retrieve a wider bounded candidate pool before applying kind
           // diversity. Otherwise a large authored API can spend the entire
@@ -610,7 +632,7 @@ async function buildGoalPreflight(input: {
           input.graph.entities
             .filter(
               (entity) =>
-                entity.projectId === project.name ||
+                entity.projectId === projectId ||
                 (entity.projectId === undefined && entity.identity.scope === 'workspace')
             )
             .map((entity) => entity.kind)
@@ -645,7 +667,11 @@ async function buildGoalPreflight(input: {
     documentation: ['document', 'decision'],
     'system-understanding': ['project', 'service', 'api', 'package', 'protocol'],
   };
-  const projectNames = new Set(input.projects.map((project) => project.name));
+  const projectNames = new Set(
+    input.projects.map((project) =>
+      resolveGraphProjectScopeId(input.graph, project.name, project.path)
+    )
+  );
   const structuredFallback = input.graph.entities
     .filter(
       (entity) =>
@@ -692,7 +718,30 @@ async function buildGoalPreflight(input: {
     label: entity.label,
     proofIds: entity.proofIds.slice(0, 12),
   }));
-  const objectiveAnchorCount = queryMatches[0]?.length ?? 0;
+  // Unrelated missing providers can bound the graph as a whole. Judge the
+  // objective by the fresh scoped evidence its own candidates carry.
+  const objectiveProofIds = new Set(primaryMatches.flatMap((entity) => entity.proofIds));
+  const objectiveProofs = new Map(
+    input.graph.proofs
+      .filter(
+        (proof) =>
+          objectiveProofIds.has(proof.id) &&
+          proof.freshness === 'fresh' &&
+          proof.trust !== 'ambiguous' &&
+          proof.confidence !== 'low'
+      )
+      .map((proof) => [proof.id, proof])
+  );
+  const objectiveAnchorCount = primaryMatches.filter((entity) =>
+    entity.proofIds.some((id) => {
+      const proof = objectiveProofs.get(id);
+      return (
+        proof &&
+        (!entity.projectId ||
+          knowledgeProofMatchesProjectScope(input.graph, proof, entity.projectId))
+      );
+    })
+  ).length;
   return {
     workspaceIntelligence,
     measurement,
@@ -818,8 +867,13 @@ export async function planGoalPack(options: PlanGoalPackOptions): Promise<PlanGo
     selectScope: options.selectScope,
   });
   const scope = resolvedScope.scope;
+  const projectIdsByPath = new Map(
+    assignStableGraphProjectIdentities(
+      model.projects.map((project) => ({ id: project.name, path: project.path }))
+    ).map((project) => [project.path, project.id])
+  );
   const selectedProjects = model.projects.filter((project) =>
-    scope.projects.includes(project.name)
+    scope.projects.includes(projectIdsByPath.get(project.path)!)
   );
   if (selectedProjects.length === 0) {
     throw new Error('A Goal Pack requires at least one registered project in its selected scope.');

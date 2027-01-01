@@ -298,6 +298,54 @@ describe('workspace dependency graph inference', () => {
     expect(graph.stats.manualEdges).toBe(1);
   });
 
+  it('infers Python path and Go replace dependencies through the Rust static topology operation', async () => {
+    const workspacePath = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'rk-graph-static-native-'));
+    tempDirs.push(workspacePath);
+    await fsExtra.outputFile(
+      path.join(workspacePath, 'apps', 'python-app', 'pyproject.toml'),
+      '[tool.poetry.dependencies]\nshared = { path = "../shared" }\n'
+    );
+    await fsExtra.outputFile(
+      path.join(workspacePath, 'apps', 'go-app', 'go.mod'),
+      'module example.test/go-app\n\nreplace example.test/shared => ../shared\n'
+    );
+    await fsExtra.outputFile(path.join(workspacePath, 'apps', 'shared', 'README.md'), 'shared\n');
+
+    const graph = await inferWorkspaceDependencyGraph({
+      workspacePath,
+      model: {
+        projects: [
+          { name: 'python-app', path: 'apps/python-app' },
+          { name: 'go-app', path: 'apps/go-app' },
+          { name: 'shared', path: 'apps/shared' },
+        ],
+      },
+      now: FIXED_NOW,
+    });
+
+    const staticEdges = graph.edges.filter((edge) => edge.kind === 'package-dep');
+    expect(staticEdges).toHaveLength(2);
+    expect(staticEdges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          from: 'python-app',
+          to: 'shared',
+          evidence: [expect.objectContaining({ file: 'apps/python-app/pyproject.toml' })],
+        }),
+        expect.objectContaining({
+          from: 'go-app',
+          to: 'shared',
+          evidence: [
+            expect.objectContaining({
+              file: 'apps/go-app/go.mod',
+              detail: 'go.mod replace ../shared',
+            }),
+          ],
+        }),
+      ])
+    );
+  });
+
   it('is deterministic: same inputs produce the same hash', async () => {
     const workspacePath = await makeWorkspace();
     const model = await buildWorkspaceModel({ workspacePath, now: FIXED_NOW });
@@ -346,5 +394,41 @@ describe('workspace dependency graph inference', () => {
     ];
     expect(graphHasCycle(nodes, acyclic)).toBe(false);
     expect(graphHasCycle(nodes, cyclic)).toBe(true);
+  });
+
+  it('ignores comment-only imports and reports bounded source scans', async () => {
+    const workspacePath = await fsExtra.mkdtemp(path.join(os.tmpdir(), 'rk-graph-decoy-'));
+    tempDirs.push(workspacePath);
+    await fsExtra.outputFile(
+      path.join(workspacePath, 'a', 'a0.ts'),
+      '// import {ghost} from "../b/missing";\n'
+    );
+    await fsExtra.outputFile(path.join(workspacePath, 'a', 'z.ts'), 'import "../b/value";\n');
+    await fsExtra.outputFile(
+      path.join(workspacePath, 'b', 'value.ts'),
+      'export const value = 1;\n'
+    );
+    const model = {
+      projects: [
+        { name: 'a', path: 'a', runtime: 'node', framework: 'node' },
+        { name: 'b', path: 'b', runtime: 'node', framework: 'node' },
+      ],
+    } as never;
+    const bounded = await inferWorkspaceDependencyGraph({
+      workspacePath,
+      model,
+      maxImportFilesPerProject: 1,
+    });
+    expect(bounded.edges.filter((edge) => edge.kind === 'code-import')).toHaveLength(0);
+    expect(bounded.diagnostics?.map((item) => item.code)).toContain(
+      'graph.import_scan.file-budget'
+    );
+    const complete = await inferWorkspaceDependencyGraph({
+      workspacePath,
+      model,
+      maxImportFilesPerProject: 10,
+    });
+    expect(complete.edges.filter((edge) => edge.kind === 'code-import')).toHaveLength(1);
+    expect(complete.edges.find((edge) => edge.kind === 'code-import')?.to).toBe('b');
   });
 });

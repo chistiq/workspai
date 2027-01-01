@@ -665,8 +665,9 @@ a general performance claim.
 - Missing project edges mean “relationship not proven,” not “projects are
   independent.” Author service contracts or provide API/package/runtime
   evidence to close that gap.
-- The standalone `@workspai/graph` package remains unpublished while its public
-  contracts and conformance gates are developed.
+- `@workspai/graph` is a private package built and bundled with the CLI. Its
+  standalone checks verify the package boundary, and its CLI checks verify the
+  installed command surface and bundled engine.
 
 ## When the graph looks incomplete
 

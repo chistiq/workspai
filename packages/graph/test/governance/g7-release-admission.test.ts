@@ -83,7 +83,13 @@ function g6Candidate(sourceCommit: string, testedCommit: string, extra = {}) {
   };
 }
 
-function combine(directory: string, g6Path: string, sourceCommit: string, testedCommit: string) {
+function combine(
+  directory: string,
+  g6Path: string,
+  sourceCommit: string,
+  testedCommit: string,
+  extra: string[] = []
+) {
   const output = path.join(directory, 'candidate.json');
   const result = spawnSync(
     process.execPath,
@@ -99,13 +105,16 @@ function combine(directory: string, g6Path: string, sourceCommit: string, tested
       testedCommit,
       '--output',
       portableRelativePath(output),
+      ...extra,
     ],
     { cwd: repositoryRoot, encoding: 'utf8' }
   );
   return { result, output };
 }
 
-function matrixFixture(options: { g6?: Record<string, unknown> } = {}) {
+function matrixFixture(
+  options: { g6?: Record<string, unknown>; report?: Record<string, unknown> } = {}
+) {
   const resultRoot = path.join(packageRoot, 'test-results');
   fs.mkdirSync(resultRoot, { recursive: true });
   const directory = fs.mkdtempSync(path.join(resultRoot, 'g7-release-matrix-'));
@@ -119,7 +128,7 @@ function matrixFixture(options: { g6?: Record<string, unknown> } = {}) {
   ] as const) {
     fs.writeFileSync(
       path.join(directory, `${runnerOs}.json`),
-      JSON.stringify(platformReport(runnerOs, platform, sourceCommit, testedCommit))
+      JSON.stringify(platformReport(runnerOs, platform, sourceCommit, testedCommit, options.report))
     );
   }
   const g6Path = path.join(directory, 'g6-candidate.fixture');
@@ -128,6 +137,21 @@ function matrixFixture(options: { g6?: Record<string, unknown> } = {}) {
 }
 
 describe('Graph G7 release-candidate admission', () => {
+  it('rejects an internally consistent matrix replayed from another GitHub run', () => {
+    const { directory, g6Path, sourceCommit, testedCommit } = matrixFixture();
+    const { result, output } = combine(directory, g6Path, sourceCommit, testedCommit, [
+      '--run-id',
+      '999',
+      '--event',
+      'pull_request',
+    ]);
+    expect(result.status).toBe(1);
+    expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toMatchObject({
+      candidatePassed: false,
+      status: 'blocked',
+    });
+  });
+
   it('reports an honest local candidate without claiming publication or stability', () => {
     const resultRoot = path.join(packageRoot, 'test-results');
     fs.mkdirSync(resultRoot, { recursive: true });
@@ -172,6 +196,42 @@ describe('Graph G7 release-candidate admission', () => {
       nextStageAuthorized: false,
       requiredRunnerOperatingSystems: ['Linux', 'Windows', 'macOS'],
       failures: [],
+    });
+  });
+
+  it('retains historical G7 verification after the admitted registry enters G8', () => {
+    const fixture = matrixFixture({ report: { registryStage: 'G8' } });
+    const { result, output } = combine(
+      fixture.directory,
+      fixture.g6Path,
+      fixture.sourceCommit,
+      fixture.testedCommit
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toMatchObject({
+      status: 'verified-release-candidate',
+      candidatePassed: true,
+      failures: [],
+    });
+  });
+
+  it('rejects the unadmitted intermediate G7 registry state', () => {
+    const fixture = matrixFixture({ report: { registryStage: 'G7' } });
+    const { result, output } = combine(
+      fixture.directory,
+      fixture.g6Path,
+      fixture.sourceCommit,
+      fixture.testedCommit
+    );
+    expect(result.status).not.toBe(0);
+    expect(JSON.parse(fs.readFileSync(output, 'utf8'))).toMatchObject({
+      status: 'blocked',
+      candidatePassed: false,
+      failures: expect.arrayContaining([
+        'Linux: G7 release-candidate evidence is invalid',
+        'macOS: G7 release-candidate evidence is invalid',
+        'Windows: G7 release-candidate evidence is invalid',
+      ]),
     });
   });
 

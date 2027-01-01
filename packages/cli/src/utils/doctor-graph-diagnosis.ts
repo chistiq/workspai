@@ -1,6 +1,5 @@
+import { executeWorkspaceAlgorithm } from '../graph-package-workspace-algorithms.js';
 import path from 'node:path';
-
-import fsExtra from 'fs-extra';
 
 import {
   DOCTOR_GRAPH_DIAGNOSIS_SCHEMA_VERSION,
@@ -13,12 +12,12 @@ import type {
   WorkspaceKnowledgeEntityKind,
   WorkspaceKnowledgeGraph,
 } from '../contracts/workspace-knowledge-graph-contract.js';
-import { WORKSPACE_INTELLIGENCE_ARTIFACTS } from '../contracts/workspace-intelligence-runtime-registry.js';
+import { WORKSPACE_KNOWLEDGE_GRAPH_REPORT_PATH } from '../workspace-knowledge-graph.js';
+import { queryKnowledgePath } from '../graph-package-query-adapter.js';
 import {
-  assertWorkspaceKnowledgeGraphSourceBinding,
-  WORKSPACE_KNOWLEDGE_GRAPH_REPORT_PATH,
-} from '../workspace-knowledge-graph.js';
-import { queryKnowledgePath } from '../workspace-knowledge-graph-query.js';
+  readWorkspaceKnowledgeGraphSnapshot,
+  type WorkspaceKnowledgeGraphSnapshotResult,
+} from '../workspace-knowledge-graph-snapshot.js';
 import type { WorkspaceModel } from '../workspace-model.js';
 import { assertJsonSchemaContract } from './json-schema-contract.js';
 
@@ -64,63 +63,35 @@ const VERIFY_KINDS = new Set<WorkspaceKnowledgeEntityKind>(['test-suite', 'pipel
 
 type DoctorGraphSource = {
   graph: WorkspaceKnowledgeGraph;
-  model: WorkspaceModel;
   entitiesById: ReadonlyMap<string, WorkspaceKnowledgeEntity>;
   edges: ReadonlyMap<string, string[]>;
 };
 
-const doctorGraphSourceCache = new Map<string, Promise<DoctorGraphSource>>();
+const doctorGraphSourceCache = new WeakMap<WorkspaceKnowledgeGraph, DoctorGraphSource>();
 
-async function loadDoctorGraphSource(
-  graphPath: string,
-  modelPath: string
-): Promise<DoctorGraphSource> {
-  const [graphStat, modelStat] = await Promise.all([
-    fsExtra.stat(graphPath),
-    fsExtra.stat(modelPath),
-  ]);
-  const cacheKey = [
-    graphPath,
-    graphStat.size,
-    graphStat.mtimeMs,
-    modelPath,
-    modelStat.size,
-    modelStat.mtimeMs,
-  ].join(':');
-  const cached = doctorGraphSourceCache.get(cacheKey);
+function loadDoctorGraphSource(input: {
+  graph: WorkspaceKnowledgeGraph;
+  model: WorkspaceModel;
+}): DoctorGraphSource {
+  const cached = doctorGraphSourceCache.get(input.graph);
   if (cached) return cached;
-
-  if (doctorGraphSourceCache.size >= 4) doctorGraphSourceCache.clear();
-  const pending = (async () => {
-    const [graphPayload, modelPayload] = await Promise.all([
-      fsExtra.readJSON(graphPath),
-      fsExtra.readJSON(modelPath),
-    ]);
-    assertJsonSchemaContract(
-      graphPayload,
-      'contracts/workspace-intelligence/workspace-knowledge-graph.v1.json',
-      'Doctor graph diagnosis source'
-    );
-    assertJsonSchemaContract(
-      modelPayload,
-      'contracts/workspace-intelligence/workspace-model.v1.json',
-      'Doctor graph diagnosis model'
-    );
-    const graph = graphPayload as WorkspaceKnowledgeGraph;
-    return {
-      graph,
-      model: modelPayload as WorkspaceModel,
-      entitiesById: new Map(graph.entities.map((entity) => [entity.id, entity])),
-      edges: adjacency(graph),
-    };
-  })();
-  doctorGraphSourceCache.set(cacheKey, pending);
-  try {
-    return await pending;
-  } catch (error) {
-    doctorGraphSourceCache.delete(cacheKey);
-    throw error;
-  }
+  assertJsonSchemaContract(
+    input.graph,
+    'contracts/workspace-intelligence/workspace-knowledge-graph.v1.json',
+    'Doctor graph diagnosis source'
+  );
+  assertJsonSchemaContract(
+    input.model,
+    'contracts/workspace-intelligence/workspace-model.v1.json',
+    'Doctor graph diagnosis model'
+  );
+  const source = {
+    graph: input.graph,
+    entitiesById: new Map(input.graph.entities.map((entity) => [entity.id, entity])),
+    edges: adjacency(input.graph),
+  };
+  doctorGraphSourceCache.set(input.graph, source);
+  return source;
 }
 
 export type DoctorGraphDiagnosisProbe = {
@@ -254,18 +225,14 @@ function reachableEntityIds(
   starts: readonly string[],
   maxDepth: number
 ): string[] {
-  const visited = new Set(starts);
-  const queue = starts.map((id) => ({ id, depth: 0 }));
-  for (let index = 0; index < queue.length; index += 1) {
-    const current = queue[index];
-    if (!current || current.depth >= maxDepth) continue;
-    for (const next of edges.get(current.id) ?? []) {
-      if (visited.has(next)) continue;
-      visited.add(next);
-      queue.push({ id: next, depth: current.depth + 1 });
-    }
-  }
-  return [...visited];
+  const rows = executeWorkspaceAlgorithm({
+    operation: 'workspace-traversal',
+    origins: starts,
+    adjacency: Object.fromEntries(edges),
+    maxDepth,
+    closureOnly: true,
+  }) as { id: string }[];
+  return rows.map((row) => row.id);
 }
 
 function normalizedEntitySubjectValues(entity: WorkspaceKnowledgeEntity): Set<string> {
@@ -460,29 +427,58 @@ export async function buildDoctorGraphDiagnosis(
       'Project is not attached to a Workspai workspace; no workspace graph can be consulted.'
     );
   }
-  const graphPath = path.join(options.workspacePath, WORKSPACE_KNOWLEDGE_GRAPH_REPORT_PATH);
-  const modelPath = path.join(options.workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model);
-  if (!(await fsExtra.pathExists(graphPath))) {
+  return diagnoseProject(options, await readWorkspaceKnowledgeGraphSnapshot(options.workspacePath));
+}
+
+/** Use one live-validated snapshot per workspace scan. A later scan must revalidate it. */
+export async function buildWorkspaceDoctorGraphDiagnoses(
+  workspacePath: string,
+  projects: readonly Omit<BuildDoctorGraphDiagnosisOptions, 'workspacePath'>[]
+): Promise<DoctorGraphDiagnosis[]> {
+  if (!projects.length) return [];
+  const snapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath);
+  return projects.map((project) => diagnoseProject({ ...project, workspacePath }, snapshot));
+}
+
+function diagnoseProject(
+  options: BuildDoctorGraphDiagnosisOptions,
+  snapshot: WorkspaceKnowledgeGraphSnapshotResult
+): DoctorGraphDiagnosis {
+  if (snapshot.status === 'miss') {
+    if (snapshot.reason === 'missing-graph') {
+      return emptyDiagnosis(
+        options,
+        'graph-missing',
+        'Workspace knowledge graph is missing. Run workspace model before relying on graph-aware diagnosis.'
+      );
+    }
+    if (snapshot.reason === 'missing-model') {
+      return emptyDiagnosis(
+        options,
+        'model-missing',
+        'Canonical workspace model is missing, so graph source binding cannot be verified.'
+      );
+    }
+    const stale =
+      snapshot.reason === 'integrity-mismatch' ||
+      snapshot.reason === 'source-mismatch' ||
+      snapshot.reason === 'stale-proof' ||
+      snapshot.reason === 'live-input-mismatch' ||
+      snapshot.reason === 'incompatible-generation' ||
+      snapshot.reason === 'missing-input-fingerprint' ||
+      snapshot.reason === 'invalid-input-fingerprint';
     return emptyDiagnosis(
       options,
-      'graph-missing',
-      'Workspace knowledge graph is missing. Run workspace model before relying on graph-aware diagnosis.'
-    );
-  }
-  if (!(await fsExtra.pathExists(modelPath))) {
-    return emptyDiagnosis(
-      options,
-      'model-missing',
-      'Canonical workspace model is missing, so graph source binding cannot be verified.'
+      stale ? 'stale' : 'invalid',
+      `Graph-aware diagnosis rejected ${stale ? 'stale' : 'invalid'} evidence (${snapshot.reason}).`
     );
   }
 
   let graph: WorkspaceKnowledgeGraph;
-  let model: WorkspaceModel;
   let entitiesById: ReadonlyMap<string, WorkspaceKnowledgeEntity>;
   let edges: ReadonlyMap<string, string[]>;
   try {
-    ({ graph, model, entitiesById, edges } = await loadDoctorGraphSource(graphPath, modelPath));
+    ({ graph, entitiesById, edges } = loadDoctorGraphSource(snapshot));
   } catch (error) {
     return emptyDiagnosis(
       options,
@@ -500,17 +496,6 @@ export async function buildDoctorGraphDiagnosis(
     relationCount: graph.relations.length,
     proofCount: graph.proofs.length,
   };
-  try {
-    assertWorkspaceKnowledgeGraphSourceBinding(graph, model);
-  } catch (error) {
-    return emptyDiagnosis(
-      options,
-      'stale',
-      error instanceof Error ? error.message : String(error),
-      graphMetadata
-    );
-  }
-
   const project = resolveProjectEntity(graph, options);
   if (!project) {
     return emptyDiagnosis(

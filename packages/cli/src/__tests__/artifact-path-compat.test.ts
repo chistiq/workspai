@@ -5,6 +5,7 @@ import { open } from 'node:fs/promises';
 import fsExtra from 'fs-extra';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as frames from '../utils/write-json-frames.js';
 import {
   firstExistingWorkspaceArtifactPath,
   isWorkspaceArtifactLockContentionError,
@@ -43,10 +44,10 @@ describe('workspace artifact path compatibility', () => {
     const second = '.workspai/cache/second.json';
     await writeWorkspaceArtifactJson(root, first, { revision: 1 });
     await writeWorkspaceArtifactJson(root, second, { revision: 1 });
-    const write = fsExtra.writeJson.bind(fsExtra);
+    const write = frames.writeJsonFrames;
     const rename = vi.spyOn(fsExtra, 'rename');
     const writeSpy = vi
-      .spyOn(fsExtra, 'writeJson')
+      .spyOn(frames, 'writeJsonFrames')
       .mockImplementation(async (file, value, options) => {
         if (String(file).includes('second.json.')) {
           throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });

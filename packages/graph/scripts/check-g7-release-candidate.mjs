@@ -95,6 +95,18 @@ function digestFiles(files) {
 }
 
 const failures = [];
+if (
+  JSON.parse(
+    fs.readFileSync(path.join(repositoryRoot, 'independent-packages.json'), 'utf8')
+  ).packages.some(
+    (entry) =>
+      entry.name === '@workspai/graph' && entry.cliRuntimeIntegration === 'package-primary-local'
+  )
+) {
+  const { auditLocalCutover } = await import('./check-g8-local-cutover.mjs');
+  failures.push(...auditLocalCutover().failures);
+}
+
 const manifest = readJson('packages/graph/package.json');
 const registry = readJson('independent-packages.json');
 const graph = registry.packages?.find((entry) => entry.name === manifest.name);
@@ -103,12 +115,17 @@ const closure = readJson(closurePath);
 const inventory = readJson(inventoryPath);
 const sbom = readJson(sbomPath);
 
-if (
-  graph?.currentStage !== 'G5' ||
-  graph?.stageStatus !== 'local-source-complete' ||
-  graph?.standaloneStability !== 'not-admitted' ||
-  graph?.cliRuntimeIntegration !== 'prohibited-before-standalone-stability'
-) {
+const failClosedG5 =
+  graph?.currentStage === 'G5' &&
+  graph?.stageStatus === 'local-source-complete' &&
+  graph?.standaloneStability === 'not-admitted' &&
+  graph?.cliRuntimeIntegration === 'prohibited-before-standalone-stability';
+const admittedG8 =
+  graph?.currentStage === 'G8' &&
+  graph?.stageStatus === 'in-progress' &&
+  graph?.standaloneStability === 'admitted' &&
+  ['g8-shadow-comparison-only', 'package-primary-local'].includes(graph?.cliRuntimeIntegration);
+if (!failClosedG5 && !admittedG8) {
   failures.push('Graph registry must remain fail-closed on G5');
 }
 if (

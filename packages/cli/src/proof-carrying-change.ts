@@ -45,6 +45,7 @@ import {
   type DecisionTransactionRecord,
 } from './decisions/decision-store.js';
 import { inspectGoalLifecycle, linkGoalChangeTransaction } from './goal-lifecycle.js';
+import { resolveGraphProjectScopeId } from './graph-project-identity.js';
 import { assertJsonSchemaContract } from './utils/json-schema-contract.js';
 import {
   resolveContainedWorkspaceArtifactPath,
@@ -1924,7 +1925,9 @@ export async function verifyProofCarryingChange(input: {
   }
   const generatedAt = new Date().toISOString();
   const scopedProjects = snapshot.model.projects.filter((project) =>
-    lease.scope.projects.includes(project.name)
+    lease.scope.projects.includes(
+      resolveGraphProjectScopeId(snapshot.graph, project.name, project.path)
+    )
   );
   const scopedProjectPrefixes = scopedProjects
     .map((project) => normalizedArtifactIdentity(project.path).replace(/\/$/u, ''))
@@ -2124,7 +2127,7 @@ export async function verifyProofCarryingChange(input: {
   );
   const projectScopeName = lease.scope.projects[0];
   const scopedProjectRoots = scopedProjects.map((project) =>
-    resolveWorkspaceProjectFilesystemPath(workspacePath, project.path)
+    resolveWorkspaceProjectFilesystemPath(workspacePath, project.path, project)
   );
   const projectVerification = await canUseProjectVerification({
     workspacePath,

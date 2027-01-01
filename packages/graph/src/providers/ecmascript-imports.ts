@@ -1,3 +1,12 @@
+import { selectImportInventoryNative } from './import-inventory-native.js';
+import { materializeNativeCompactFacts } from './native-compact-materialized.js';
+import type { GraphNativePort } from '../ports/index.js';
+import {
+  openEcmascriptImportSession,
+  scanEcmascriptImportsNative,
+  projectEcmascriptImportsCompactNative,
+} from './ecmascript-imports-compact-native.js';
+
 import {
   GRAPH_FACT_BATCH_CONTRACT,
   GRAPH_IDENTITY_SCHEME,
@@ -9,85 +18,277 @@ import {
   type GraphProviderRuntime,
   type GraphWorkspaceFact,
 } from '../contracts/index.js';
+import {
+  encodeProviderCountBatchIdentity,
+  encodeFactBatchIdentity,
+} from '../conformance/portable-identifier-codec.js';
+import type { GraphProviderCollectionRequest } from '../contracts/provider.js';
+import type { ProviderPullSlowPhase } from './provider-stream-pull-telemetry.js';
 
 export const ECMASCRIPT_IMPORTS_PROVIDER_ID = 'workspai.graph.provider.ecmascript-imports';
 
-const SOURCE_EXTENSIONS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts']);
-const RESOLUTION_EXTENSIONS = ['', ...SOURCE_EXTENSIONS];
-const TYPESCRIPT_RUNTIME_REWRITES: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  '.js': Object.freeze(['.ts', '.tsx']),
-  '.jsx': Object.freeze(['.tsx']),
-  '.mjs': Object.freeze(['.mts']),
-  '.cjs': Object.freeze(['.cts']),
-});
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
 const MAX_FACTS = 500_000;
-const STATIC_IMPORT =
-  /^\s*(?:import\s+(?:[^'";]+?\s+from\s+)?|export\s+[^'";]+?\s+from\s+)['"]([^'"\r\n]+)['"]/gmu;
-const LITERAL_COMMONJS_REQUIRE = /\brequire\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/gmu;
-const LITERAL_DYNAMIC_IMPORT = /\bimport\s*\(\s*(['"])([^'"\r\n]+)\1\s*\)/gmu;
-
-function extension(locator: string): string {
-  const name = locator.slice(locator.lastIndexOf('/') + 1);
-  const dot = name.lastIndexOf('.');
-  return dot <= 0 ? '' : name.slice(dot).toLowerCase();
-}
-
-function directory(locator: string): string {
-  const separator = locator.lastIndexOf('/');
-  return separator === -1 ? '' : locator.slice(0, separator);
-}
-
-function resolveRelative(base: string, relative: string): string | null {
-  const normalized: string[] = [];
-  for (const segment of [...(base ? base.split('/') : []), ...relative.split('/')]) {
-    if (!segment || segment === '.') continue;
-    if (segment === '..') {
-      if (normalized.length === 0) return null;
-      normalized.pop();
-    } else normalized.push(segment);
-  }
-  return normalized.join('/');
-}
-
-function sourceInputs(inputs: readonly GraphProviderInput[]): GraphProviderInput[] {
-  return inputs
-    .filter((input) => SOURCE_EXTENSIONS.has(extension(input.locator)))
-    .sort((left, right) => left.locator.localeCompare(right.locator));
-}
-
-function resolveLocalImport(
-  source: string,
-  specifier: string,
-  available: ReadonlySet<string>
-): string | null {
-  const candidate = resolveRelative(directory(source), specifier);
-  if (!candidate) return null;
-  const runtimeExtension = extension(candidate);
-  const rewrites = TYPESCRIPT_RUNTIME_REWRITES[runtimeExtension] ?? [];
-  if (rewrites.length > 0) {
-    const stem = candidate.slice(0, -runtimeExtension.length);
-    for (const rewrite of rewrites) {
-      const typescriptSource = `${stem}${rewrite}`;
-      if (available.has(typescriptSource)) return typescriptSource;
-    }
-  }
-  for (const extension of RESOLUTION_EXTENSIONS) {
-    const direct = `${candidate}${extension}`;
-    if (available.has(direct)) return direct;
-  }
-  for (const extension of SOURCE_EXTENSIONS) {
-    const indexed = `${candidate}/index${extension}`;
-    if (available.has(indexed)) return indexed;
-  }
-  return null;
-}
 
 function warning(code: string, scope: string, message: string): GraphDiagnostic {
   return { code, severity: 'warning', path: scope, message };
 }
 
-export function createEcmaScriptImportsProvider(): GraphProviderRuntime {
+async function processEcmascriptImportInput(
+  manifest: {
+    readonly id: string;
+    readonly version: string;
+    readonly limits: { readonly maxFacts: number };
+  },
+  request: GraphProviderCollectionRequest,
+  input: GraphProviderInput,
+  inputIndex: number,
+  factBudget: { remaining: number },
+  native: GraphNativePort,
+  importSession: number
+): Promise<{
+  readonly facts: GraphWorkspaceFact[];
+  readonly nativeCompactBatches?: readonly NonNullable<GraphFactBatch['nativeCompactBatch']>[];
+  readonly processing: GraphFactBatch['processing'][number];
+  readonly diagnostics: GraphDiagnostic[];
+  readonly unknownZones: GraphFactBatch['unknownZones'][number][];
+}> {
+  const notePhase = (phase: ProviderPullSlowPhase) => request.pullTelemetry?.setPhase(phase);
+  const facts: GraphWorkspaceFact[] = [];
+  const nativeCompactBatches: NonNullable<GraphFactBatch['nativeCompactBatch']>[] = [];
+  const diagnostics: GraphDiagnostic[] = [];
+  const unknownZones: GraphFactBatch['unknownZones'][number][] = [];
+  let outcome: GraphFactBatch['processing'][number]['outcome'] = 'processed';
+  const inputDiagnostics: GraphDiagnostic[] = [];
+  try {
+    notePhase('esm-read');
+    const source = request.sharedSourceAnalysis
+      ? await request.sharedSourceAnalysis.readStrictUtf8Text(request, input, {
+          maxBytes: MAX_SOURCE_BYTES,
+        })
+      : new TextDecoder('utf-8', { fatal: true }).decode(
+          await request.readInput(input, {
+            maxBytes: MAX_SOURCE_BYTES,
+            signal: request.signal,
+          })
+        );
+    notePhase('esm-mask');
+    const publishedSpecifiers = request.sharedSourceAnalysis?.ecmascriptModuleSpecifiers(input);
+    let uniqueSpecifiers: string[];
+    let nativeComputed = request.sharedSourceAnalysis?.ecmascriptComputedModuleCall?.(input);
+    if (publishedSpecifiers && nativeComputed !== undefined) {
+      notePhase('esm-scan');
+      // Rust BTreeSet order is codepoint Ord; product factIds use localeCompare order.
+      uniqueSpecifiers = [...publishedSpecifiers].sort((left, right) => left.localeCompare(right));
+    } else {
+      if (!importSession) throw new Error('esm-native-session');
+      notePhase('esm-scan');
+      const scanned = scanEcmascriptImportsNative(native, importSession, source);
+      uniqueSpecifiers = scanned.specifiers.sort((left, right) => left.localeCompare(right));
+      nativeComputed = scanned.computed;
+    }
+    if (!importSession) throw new Error('esm-native-session');
+    notePhase('esm-project');
+    const projected = projectEcmascriptImportsCompactNative(native, importSession, {
+      input,
+      inputIndex,
+      scope: request.scope,
+      providerId: manifest.id,
+      providerVersion: manifest.version,
+      remaining: factBudget.remaining,
+      specifiers: uniqueSpecifiers,
+    });
+    nativeCompactBatches.push(...projected.chunks);
+    factBudget.remaining -= projected.factCount;
+    for (let i = 0; i < projected.unresolved; i++)
+      unknownZones.push({
+        code: 'graph.ecmascript-local-import-unresolved',
+        scope: input.locator,
+        reason: 'A relative static import did not resolve to an inventoried source file.',
+      });
+    for (let i = 0; i < projected.unsupported; i++)
+      unknownZones.push({
+        code: 'graph.ecmascript-import-specifier-unsupported',
+        scope: input.locator,
+        reason: 'A static import specifier is not a portable relative or package locator.',
+      });
+    if (projected.truncated) {
+      outcome = 'omitted';
+      unknownZones.push({
+        code: 'graph.ecmascript-imports-truncated',
+        scope: input.locator,
+        reason: 'Static import facts exceeded the provider output budget.',
+      });
+    }
+    if (!request.consumeObservedEdgeNativeCompact) {
+      for (const compact of nativeCompactBatches)
+        facts.push(
+          ...materializeNativeCompactFacts(native, compact, input.locator, request.observedAt)
+        );
+      nativeCompactBatches.length = 0;
+    }
+    // Preserve chunks already accepted before a later identity rejection.
+    // The existing failure boundary emits the same input evidence as collect().
+    if (projected.identityFailed) throw new Error('esm-native-module-identity');
+    notePhase('esm-scan');
+    if (nativeComputed === undefined) throw new Error('esm-native-scan-incomplete');
+    const computed = nativeComputed;
+    if (computed)
+      unknownZones.push({
+        code: 'graph.ecmascript-dynamic-import-unsupported',
+        scope: input.locator,
+        reason: 'Computed CommonJS or dynamic import targets are outside this profile.',
+      });
+  } catch {
+    const failure = warning(
+      'graph.ecmascript-source-invalid',
+      input.locator,
+      'Source input could not be decoded or analyzed within the admitted boundary.'
+    );
+    diagnostics.push(failure);
+    inputDiagnostics.push(failure);
+    unknownZones.push({
+      code: 'graph.ecmascript-source-unreadable',
+      scope: input.locator,
+      reason: 'Static imports are unknown because the source input could not be admitted.',
+    });
+    outcome = 'failed';
+  }
+  return {
+    facts,
+    ...(nativeCompactBatches.length ? { nativeCompactBatches } : {}),
+    processing: {
+      input: { locator: input.locator, digest: input.digest },
+      provider: { id: manifest.id, version: manifest.version },
+      stage: { id: 'ecmascript-static-imports', version: manifest.version },
+      outcome,
+      ...(outcome === 'processed' ? { outputDigest: input.digest } : {}),
+      diagnostics: inputDiagnostics,
+    },
+    diagnostics,
+    unknownZones,
+  };
+}
+
+async function* streamEcmascriptImportBatches(
+  manifest: {
+    readonly id: string;
+    readonly version: string;
+    readonly limits: { readonly maxFacts: number };
+  },
+  request: GraphProviderCollectionRequest,
+  options: {
+    readonly skipEmptyLocatorBatches?: boolean;
+    readonly loadNative?: () => Promise<GraphNativePort | undefined>;
+  } = {}
+): AsyncGenerator<GraphFactBatch> {
+  if (request.signal?.aborted) throw new Error('Source import collection was cancelled.');
+  const native = await options.loadNative?.();
+  if (
+    !native?.sourcePipelineCommand ||
+    !native.openSourcePipelineSession ||
+    !native.releaseSourcePipelineSession
+  ) {
+    throw new Error('observed-edge-native-unavailable');
+  }
+  const ordered = [...request.inputs].sort((a, b) => a.locator.localeCompare(b.locator));
+  const inventory = selectImportInventoryNative(
+    native,
+    'ecmascript',
+    false,
+    ordered.map((input) => input.locator)
+  );
+  const inputs = inventory.selected.map(({ index }) => ordered[index]!);
+  const importSession = openEcmascriptImportSession(
+    native,
+    request.inputs.map((input) => input.locator)
+  );
+  try {
+    yield {
+      contract: GRAPH_FACT_BATCH_CONTRACT,
+      provider: { id: manifest.id, version: manifest.version },
+      batchId: encodeProviderCountBatchIdentity(manifest.id, inputs.length),
+      scope: request.scope,
+      inputs: inputs.map((input) => ({ locator: input.locator, digest: input.digest })),
+      facts: [],
+      diagnostics: [],
+      coverage: [
+        { dimension: 'ecmascript-source', observed: inputs.length, expected: inputs.length },
+      ],
+      unknownZones: [],
+      unsupportedZones: [],
+      redaction: { policy: 'portable-default', redacted: 0, omitted: 0 },
+      status: 'complete',
+      processing: inputs.map((input) => ({
+        input: { locator: input.locator, digest: input.digest },
+        provider: { id: manifest.id, version: manifest.version },
+        stage: { id: 'ecmascript-static-imports-receipt', version: manifest.version },
+        outcome: 'processed' as const,
+        outputDigest: input.digest,
+        diagnostics: [],
+      })),
+    };
+    const factBudget = { remaining: manifest.limits.maxFacts };
+    const skipEmpty = options.skipEmptyLocatorBatches === true;
+    for (const [inputIndex, input] of inputs.entries()) {
+      if (request.signal?.aborted) throw new Error('Source import collection was cancelled.');
+      const processed = await processEcmascriptImportInput(
+        manifest,
+        request,
+        input,
+        inputIndex,
+        factBudget,
+        native,
+        importSession
+      );
+      if (
+        skipEmpty &&
+        processed.facts.length === 0 &&
+        !processed.nativeCompactBatches?.length &&
+        processed.diagnostics.length === 0 &&
+        processed.unknownZones.length === 0
+      ) {
+        continue;
+      }
+      request.pullTelemetry?.setPhase('yield-batch');
+      const compactSlices = processed.nativeCompactBatches ?? [undefined];
+      for (const [subpartition, compact] of compactSlices.entries()) {
+        yield {
+          contract: GRAPH_FACT_BATCH_CONTRACT,
+          provider: { id: manifest.id, version: manifest.version },
+          batchId: encodeFactBatchIdentity(
+            manifest.id,
+            subpartition === 0 ? input.locator : `${input.locator}\0${subpartition}`
+          ),
+          ...(subpartition > 0 ? { semanticSubpartition: subpartition } : {}),
+          scope: request.scope,
+          inputs: [{ locator: input.locator, digest: input.digest }],
+          facts: processed.facts,
+          ...(compact ? { nativeCompactBatch: compact } : {}),
+          diagnostics: processed.diagnostics,
+          coverage: [],
+          unknownZones: processed.unknownZones,
+          unsupportedZones: [],
+          redaction: { policy: 'portable-default', redacted: 0, omitted: 0 },
+          status: processed.processing.outcome === 'processed' ? 'complete' : 'partial',
+          processing: [processed.processing],
+        };
+      }
+    }
+  } finally {
+    if (native && importSession) native.releaseSourcePipelineSession?.(importSession);
+  }
+}
+
+export function createEcmaScriptImportsProvider(
+  options: { readonly loadNative?: () => Promise<GraphNativePort | undefined> } = {}
+): GraphProviderRuntime {
+  const loadNative =
+    options.loadNative ??
+    (async () => {
+      const { loadNodeBundledGraphNativePort } = await import('../adapters/node/index.js');
+      return loadNodeBundledGraphNativePort();
+    });
   const manifest = {
     contract: GRAPH_PROVIDER_MANIFEST_CONTRACT,
     id: ECMASCRIPT_IMPORTS_PROVIDER_ID,
@@ -116,10 +317,12 @@ export function createEcmaScriptImportsProvider(): GraphProviderRuntime {
 
   return {
     manifest,
-    detect: (request) => {
-      const applicable = request.availableInputs.some((locator) =>
-        SOURCE_EXTENSIONS.has(extension(locator))
-      );
+    detect: async (request) => {
+      const native = await loadNative();
+      if (!native?.sourcePipelineCommand) throw new Error('observed-edge-native-unavailable');
+      const applicable =
+        selectImportInventoryNative(native, 'ecmascript', false, request.availableInputs)
+          .eligibleCount > 0;
       return {
         contract: GRAPH_PROVIDER_DETECTION_CONTRACT,
         provider: { id: manifest.id, version: manifest.version },
@@ -130,144 +333,39 @@ export function createEcmaScriptImportsProvider(): GraphProviderRuntime {
       };
     },
     collect: async (request) => {
-      const inputs = sourceInputs(request.inputs);
-      const available = new Set(request.inputs.map((input) => input.locator));
-      const facts: GraphWorkspaceFact[] = [];
-      const diagnostics: GraphDiagnostic[] = [];
-      const unknownZones: GraphFactBatch['unknownZones'][number][] = [];
-      const processing: GraphFactBatch['processing'][number][] = [];
-
-      for (const [inputIndex, input] of inputs.entries()) {
-        if (request.signal?.aborted) throw new Error('Source import collection was cancelled.');
-        let outcome: GraphFactBatch['processing'][number]['outcome'] = 'processed';
-        const inputDiagnostics: GraphDiagnostic[] = [];
-        try {
-          const bytes = await request.readInput(input, {
-            maxBytes: MAX_SOURCE_BYTES,
-            signal: request.signal,
-          });
-          const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-          const syntaxView = source.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/^\s*\/\/.*$/gmu, '');
-          const specifiers = [
-            ...[...syntaxView.matchAll(STATIC_IMPORT)].map((match) => match[1]),
-            ...[...syntaxView.matchAll(LITERAL_COMMONJS_REQUIRE)].map((match) => match[2]),
-            ...[...syntaxView.matchAll(LITERAL_DYNAMIC_IMPORT)].map((match) => match[2]),
-          ].filter((specifier): specifier is string => Boolean(specifier));
-          const uniqueSpecifiers = [...new Set(specifiers)].sort((left, right) =>
-            left.localeCompare(right)
-          );
-          const subject = await request.resolveIdentity({
-            namespace: 'workspai',
-            kind: 'file',
-            relativeLocator: input.locator,
-            caseSensitivity: 'sensitive',
-            scope: request.scope,
-          });
-          if (!subject.accepted) throw new Error('Source identity could not be resolved.');
-
-          for (const [specifierIndex, specifier] of uniqueSpecifiers.entries()) {
-            if (facts.length >= manifest.limits.maxFacts) {
-              outcome = 'omitted';
-              unknownZones.push({
-                code: 'graph.ecmascript-imports-truncated',
-                scope: input.locator,
-                reason: 'Static import facts exceeded the provider output budget.',
-              });
-              break;
-            }
-            const local = specifier.startsWith('.')
-              ? resolveLocalImport(input.locator, specifier, available)
-              : null;
-            if (specifier.startsWith('.') && !local) {
-              unknownZones.push({
-                code: 'graph.ecmascript-local-import-unresolved',
-                scope: input.locator,
-                reason: 'A relative static import did not resolve to an inventoried source file.',
-              });
-              continue;
-            }
-            const object = await request.resolveIdentity({
-              namespace: local ? 'workspai' : 'ecmascript-module',
-              kind: local ? 'file' : 'module',
-              relativeLocator: local ?? specifier,
-              caseSensitivity: 'sensitive',
-              scope: request.scope,
-            });
-            if (!object.accepted)
-              throw new Error('Imported entity identity could not be resolved.');
-            facts.push({
-              factId: `fact:ecmascript-import:${String(inputIndex).padStart(8, '0')}:${String(specifierIndex).padStart(8, '0')}:${input.digest.value}`,
-              factType: 'source.static-import',
-              subject: subject.value.reference,
-              predicate: 'imports',
-              object: object.value.reference,
-              scope: request.scope,
-              evidence: [
-                {
-                  id: `evidence:ecmascript-import:${String(inputIndex).padStart(8, '0')}`,
-                  sourceKind: 'source-file',
-                  relativeLocator: input.locator,
-                  digest: input.digest,
-                },
-              ],
-              provenance: { id: manifest.id, version: manifest.version },
-              derivation: 'extracted',
-              authority: 'observed',
-              confidence: 1,
-              freshness: { status: 'current' },
-              truthLifecycle: { invalidatedBy: ['input-change', 'deletion'] },
-              observedAt: request.observedAt,
-              inputDigest: input.digest,
-              unknownZones: [],
-            });
-          }
-          const withoutLiteralModuleCalls = syntaxView
-            .replace(LITERAL_COMMONJS_REQUIRE, '')
-            .replace(LITERAL_DYNAMIC_IMPORT, '');
-          if (/\brequire\s*\(|\bimport\s*\(/u.test(withoutLiteralModuleCalls)) {
-            unknownZones.push({
-              code: 'graph.ecmascript-dynamic-import-unsupported',
-              scope: input.locator,
-              reason: 'Computed CommonJS or dynamic import targets are outside this profile.',
-            });
-            outcome = outcome === 'omitted' ? outcome : 'unsupported';
-          }
-        } catch {
-          const failure = warning(
-            'graph.ecmascript-source-invalid',
-            input.locator,
-            'Source input could not be decoded or analyzed within the admitted boundary.'
-          );
-          diagnostics.push(failure);
-          inputDiagnostics.push(failure);
-          unknownZones.push({
-            code: 'graph.ecmascript-source-unreadable',
-            scope: input.locator,
-            reason: 'Static imports are unknown because the source input could not be admitted.',
-          });
-          outcome = 'failed';
-        }
-        processing.push({
-          input: { locator: input.locator, digest: input.digest },
-          provider: { id: manifest.id, version: manifest.version },
-          stage: { id: 'ecmascript-static-imports', version: manifest.version },
-          outcome,
-          ...(outcome === 'processed' ? { outputDigest: input.digest } : {}),
-          diagnostics: inputDiagnostics,
-        });
+      const batches: GraphFactBatch[] = [];
+      for await (const batch of streamEcmascriptImportBatches(
+        manifest,
+        {
+          ...request,
+          consumeObservedEdgeNativeCompact: false,
+        },
+        { loadNative }
+      )) {
+        batches.push(batch);
       }
-
+      const receipt = batches[0];
+      if (!receipt || receipt.facts.length > 0) {
+        throw new Error('ecmascript-imports-receipt');
+      }
+      const facts = batches.slice(1).flatMap((batch) => batch.facts);
+      const processing = batches
+        .slice(1)
+        .flatMap((batch) => batch.processing)
+        .sort((left, right) => left.input.locator.localeCompare(right.input.locator));
+      const diagnostics = batches.slice(1).flatMap((batch) => batch.diagnostics);
+      const unknownZones = batches.slice(1).flatMap((batch) => batch.unknownZones);
       return {
         contract: GRAPH_FACT_BATCH_CONTRACT,
         provider: { id: manifest.id, version: manifest.version },
-        batchId: `batch:ecmascript-imports:${inputs.length}`,
+        batchId: encodeProviderCountBatchIdentity(manifest.id, receipt.inputs.length),
         scope: request.scope,
-        inputs: inputs.map((input) => ({ locator: input.locator, digest: input.digest })),
+        inputs: receipt.inputs,
         facts,
-        diagnostics,
-        coverage: [
-          { dimension: 'ecmascript-source', observed: inputs.length, expected: inputs.length },
-        ],
+        diagnostics: [...diagnostics].sort((left, right) =>
+          `${left.code}\0${left.path ?? ''}`.localeCompare(`${right.code}\0${right.path ?? ''}`)
+        ),
+        coverage: receipt.coverage,
         unknownZones,
         unsupportedZones: [],
         redaction: { policy: 'portable-default', redacted: 0, omitted: 0 },
@@ -275,5 +373,10 @@ export function createEcmaScriptImportsProvider(): GraphProviderRuntime {
         processing,
       } satisfies GraphFactBatch;
     },
+    partitionStream: (request) =>
+      streamEcmascriptImportBatches(manifest, request, {
+        loadNative,
+        skipEmptyLocatorBatches: true,
+      }),
   };
 }

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { assignStableGraphProjectIdentities } from './graph-project-identity.js';
 
 import chalk from 'chalk';
 import { execa } from 'execa';
@@ -32,6 +33,7 @@ import {
 } from './utils/platform-capabilities.js';
 import { discoverWorkspaceProjects as discoverWorkspaceProjectsShared } from './utils/workspace-discovery.js';
 import { closureFromAdjacency } from './workspace-graph-traversal.js';
+import { readWorkspaceKnowledgeGraphSnapshot } from './workspace-knowledge-graph-snapshot.js';
 import {
   publishWorkspaceRunStageReport,
   readWorkspaceRunEvidence,
@@ -335,11 +337,19 @@ async function discoverWorkspaceProjects(workspacePath: string): Promise<string[
   const modelPath = path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model);
   if (await pathExists(modelPath)) {
     try {
-      const model = await readJsonFile<{ projects?: Array<{ path?: unknown }> }>(modelPath);
+      const model = await readJsonFile<{
+        projects?: Array<{ path?: unknown; absolutePath?: unknown }>;
+      }>(modelPath);
       const modeledProjects = (model.projects ?? [])
         .map((project) =>
           typeof project.path === 'string'
-            ? resolveWorkspaceProjectFilesystemPath(workspacePath, project.path)
+            ? resolveWorkspaceProjectFilesystemPath(
+                workspacePath,
+                project.path,
+                typeof project.absolutePath === 'string'
+                  ? { absolutePath: project.absolutePath }
+                  : {}
+              )
             : null
         )
         .filter((projectPath): projectPath is string => Boolean(projectPath))
@@ -438,6 +448,31 @@ async function filterProjectsByScope(
       ? normalizePathForMatch(value).toLowerCase()
       : normalizePathForMatch(value);
   const requested = matchKey(normalizedScope);
+  const canonicalPaths = new Set<string>();
+  const modelPath = path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.model);
+  if (await pathExists(modelPath)) {
+    try {
+      const model = await readJsonFile<{
+        projects?: Array<{ name: string; path: string; absolutePath?: string }>;
+      }>(modelPath);
+      const modeled = model.projects ?? [];
+      const identities = assignStableGraphProjectIdentities(
+        modeled.map((project) => ({ ...project, id: project.name }))
+      );
+      for (const project of identities) {
+        if (matchKey(project.id) === requested)
+          canonicalPaths.add(
+            resolveWorkspaceProjectFilesystemPath(
+              workspacePath,
+              project.path,
+              project.absolutePath ? { absolutePath: project.absolutePath } : {}
+            )
+          );
+      }
+    } catch {
+      // An unavailable model cannot supply stable IDs; explicit local paths remain usable.
+    }
+  }
   const matched: string[] = [];
   for (const projectPath of projects) {
     const declaredName = await readProjectDeclaredName(projectPath);
@@ -447,7 +482,7 @@ async function filterProjectsByScope(
       declaredName,
     }).map(matchKey);
     candidates.push(matchKey(path.resolve(projectPath)));
-    if (candidates.includes(requested)) {
+    if (candidates.includes(requested) || canonicalPaths.has(projectPath)) {
       matched.push(projectPath);
     }
   }
@@ -455,9 +490,10 @@ async function filterProjectsByScope(
   if (matched.length === 0) {
     throw new Error(`Workspace run scope did not match any project: ${rawScope}`);
   }
-  if (matched.length > 1) {
-    throw new Error(`Workspace run scope is ambiguous: ${rawScope}. Select a unique project path.`);
-  }
+  if (matched.length > 1)
+    throw new Error(
+      `Workspace run scope is ambiguous: ${rawScope}; use a project path or stable scope ID.`
+    );
 
   return { projects: matched, normalizedScope };
 }
@@ -514,6 +550,39 @@ async function expandAffectedWithBlastRadius(
   projects: string[],
   initialAffected: Set<string>
 ): Promise<BlastRadiusResult> {
+  const snapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath);
+  if (snapshot.status === 'hit') {
+    const knownProjects = new Set(projects.map((project) => path.resolve(project)));
+    const pathsById = new Map(
+      assignStableGraphProjectIdentities(
+        snapshot.model.projects.map((project) => ({ ...project, id: project.name }))
+      ).map((project) => [
+        project.id,
+        path.resolve(resolveWorkspaceProjectFilesystemPath(workspacePath, project.path, project)),
+      ])
+    );
+    const reverseDeps = new Map<string, Set<string>>();
+    const addDependency = (from: string | undefined, to: string | undefined) => {
+      if (!from || !to || from === to) return;
+      const source = pathsById.get(from);
+      const target = pathsById.get(to);
+      if (!source || !target || !knownProjects.has(source) || !knownProjects.has(target)) return;
+      if (!reverseDeps.has(target)) reverseDeps.set(target, new Set());
+      reverseDeps.get(target)?.add(source);
+    };
+    for (const edge of snapshot.graph.projectTopology.edges) addDependency(edge.from, edge.to);
+    const entities = new Map(snapshot.graph.entities.map((entity) => [entity.id, entity]));
+    for (const relation of snapshot.graph.relations) {
+      if (!['imports', 'depends-on', 'calls'].includes(relation.kind)) continue;
+      addDependency(entities.get(relation.from)?.projectId, entities.get(relation.to)?.projectId);
+    }
+    const closure = closureFromAdjacency(reverseDeps, initialAffected);
+    return { expanded: closure.reached, graphStatus: 'loaded', expansionDepth: closure.added };
+  }
+  // A rejected canonical snapshot must not be replaced with older evidence.
+  if (!['missing-model', 'missing-graph'].includes(snapshot.reason)) {
+    return { expanded: initialAffected, graphStatus: 'invalid', expansionDepth: 0 };
+  }
   const contractPath =
     (await firstExistingWorkspaceArtifactPath(
       workspacePath,
@@ -535,63 +604,7 @@ async function expandAffectedWithBlastRadius(
     }
   }
 
-  const graphPath =
-    (await firstExistingWorkspaceArtifactPath(
-      workspacePath,
-      '.workspai/workspace-dependency-graph.json'
-    )) ?? workspaceMetadataPath(workspacePath, 'workspace-dependency-graph.json');
-  if (!(await pathExists(graphPath))) {
-    return { expanded: initialAffected, graphStatus: 'missing', expansionDepth: 0 };
-  }
-
-  let payload: unknown;
-  try {
-    payload = await readJsonFile(graphPath);
-  } catch {
-    return { expanded: initialAffected, graphStatus: 'invalid', expansionDepth: 0 };
-  }
-
-  const knownProjects = new Set(projects.map((projectPath) => path.resolve(projectPath)));
-  const reverseDeps = new Map<string, Set<string>>();
-
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return { expanded: initialAffected, graphStatus: 'invalid', expansionDepth: 0 };
-  }
-
-  const projectEntries = Array.isArray((payload as Record<string, unknown>).projects)
-    ? ((payload as Record<string, unknown>).projects as unknown[])
-    : [];
-
-  for (const entry of projectEntries) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      continue;
-    }
-
-    const row = entry as Record<string, unknown>;
-    const rawPath = typeof row.path === 'string' ? row.path : '';
-    const sourceProject = path.resolve(workspacePath, rawPath);
-    if (!knownProjects.has(sourceProject)) {
-      continue;
-    }
-
-    const dependsOn = Array.isArray(row.dependsOn)
-      ? row.dependsOn.filter((item): item is string => typeof item === 'string')
-      : [];
-
-    for (const dep of dependsOn) {
-      const dependencyProject = path.resolve(workspacePath, dep);
-      if (!knownProjects.has(dependencyProject)) {
-        continue;
-      }
-      if (!reverseDeps.has(dependencyProject)) {
-        reverseDeps.set(dependencyProject, new Set<string>());
-      }
-      reverseDeps.get(dependencyProject)?.add(sourceProject);
-    }
-  }
-
-  const closure = closureFromAdjacency(reverseDeps, initialAffected);
-  return { expanded: closure.reached, graphStatus: 'loaded', expansionDepth: closure.added };
+  return { expanded: initialAffected, graphStatus: 'missing', expansionDepth: 0 };
 }
 
 async function expandAffectedWithContract(

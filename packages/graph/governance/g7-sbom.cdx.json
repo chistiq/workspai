@@ -1,7 +1,7 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:d19e037c-3b8f-853b-a4be-0a0c345e1df0",
+  "serialNumber": "urn:uuid:eec1b043-4eb7-88b6-bb2f-d4518bbda80a",
   "version": 1,
   "metadata": {
     "component": {
@@ -62,7 +62,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "7ac124b8f3fe9eae1d6ef0f8ce2e7406d9360b7db5ed9819410c9b5635d3e172"
+          "content": "ffd2540286f814d7c11adb81b48bdf607f7d64d002ebc4073e5541665f13557d"
         }
       ],
       "properties": [
@@ -88,7 +88,7 @@
         },
         {
           "name": "workspai:maxMemoryBytes",
-          "value": "268435456"
+          "value": "805306368"
         },
         {
           "name": "workspai:semanticAuthority",
@@ -104,7 +104,7 @@
         },
         {
           "name": "workspai:hashSubject",
-          "value": "canonical-source-and-build-policy"
+          "value": "graph-engine-sources-and-build-policy"
         },
         {
           "name": "workspai:artifactDigestPolicy",
@@ -339,6 +339,31 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:npm/jsonc-parser@3.3.1",
+      "name": "jsonc-parser",
+      "version": "3.3.1",
+      "purl": "pkg:npm/jsonc-parser@3.3.1",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "workspai:dependencyKind",
+          "value": "runtime"
+        },
+        {
+          "name": "npm:integrity",
+          "value": "sha512-HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ=="
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:npm/prettier@3.9.4",
       "name": "prettier",
       "version": "3.9.4",
@@ -384,6 +409,31 @@
         {
           "name": "npm:integrity",
           "value": "sha512-xtgkqwdhpKWr3tKPmCkvYmS9xnQK3m3XgxZHwSUjvfTjp7YfXe5tT3GgWi0F2N+ZSMsOeWeZFh7ZZFg5iPhing=="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/tsx@4.23.0",
+      "name": "tsx",
+      "version": "4.23.0",
+      "purl": "pkg:npm/tsx@4.23.0",
+      "scope": "excluded",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "workspai:dependencyKind",
+          "value": "development"
+        },
+        {
+          "name": "npm:integrity",
+          "value": "sha512-eUdUIaCr963q2h5u3+QwvYp0+eqPvn+egeqZUm0hwERCqqx1E3kK5ehbGCvqSE5MQAULr67ww0cA3jKc3YkM1w=="
         }
       ]
     },
@@ -469,6 +519,7 @@
       "dependsOn": [
         "pkg:cargo/workspai-graph-engine@0.0.0",
         "pkg:npm/%40workspai/shared@0.0.0-development",
+        "pkg:npm/jsonc-parser@3.3.1",
         "pkg:npm/yaml@2.9.0"
       ]
     },
@@ -478,6 +529,10 @@
     },
     {
       "ref": "pkg:npm/%40workspai/shared@0.0.0-development",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:npm/jsonc-parser@3.3.1",
       "dependsOn": []
     },
     {

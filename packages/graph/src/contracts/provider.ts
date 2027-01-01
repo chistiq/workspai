@@ -88,17 +88,48 @@ export interface GraphProviderCollectionRequest {
   readonly resolveIdentity: (
     input: GraphEntityIdentityInput
   ) => Promise<GraphValidationResult<GraphEntityIdentityNormalization>>;
+  /**
+   * Optional sync identity path for bulk symbol admission. Present on the Node
+   * product path when `digestSync` is available; providers fall back to
+   * `resolveIdentity` when absent.
+   */
+  readonly resolveIdentitySync?: (
+    input: GraphEntityIdentityInput
+  ) => GraphValidationResult<GraphEntityIdentityNormalization>;
+  /** Product-only batch identity backend; generic provider callers may omit it. */
+  readonly resolveIdentities?: (
+    inputs: readonly GraphEntityIdentityInput[]
+  ) => Promise<readonly GraphValidationResult<GraphEntityIdentityNormalization>[]>;
   readonly readInput: (
     input: GraphProviderInput,
     options: { readonly maxBytes: number; readonly signal?: AbortSignal }
   ) => Promise<Uint8Array>;
   readonly signal?: AbortSignal;
+  /** Repository-build scoped shared matrix analysis (not module-global). */
+  readonly sharedSourceAnalysis?: import('./shared-source-analysis.js').SharedMatrixSourceAnalysisSession;
+  /** Pull-phase marker for composition diagnostics. */
+  readonly pullTelemetry?: import('./provider-pull-telemetry.js').GraphProviderPullTelemetry;
+  /**
+   * When true, repository-files may emit compact-only `source.file` batches
+   * (empty `facts`, nonempty `nativeCompactBatch`). Set only by the product
+   * kernel stream consumer with strict compact ingest. `collect()` leaves this
+   * unset so materialization never silently drops facts.
+   */
+  readonly consumeSourceFileNativeCompact?: boolean;
+  readonly consumeObservedEdgeNativeCompact?: boolean;
+  readonly consumeCallGraphNative?: boolean;
 }
 
 export interface GraphProviderRuntime {
   readonly manifest: GraphProviderManifest;
   detect(request: GraphProviderDetectionRequest): Promise<unknown> | unknown;
   collect(request: GraphProviderCollectionRequest): Promise<unknown> | unknown;
+  /**
+   * Locator-owned batches. The product kernel pulls one batch, waits for the
+   * native acknowledgement, then pulls the next. `collect` remains the
+   * compatibility materialization of the same batches.
+   */
+  partitionStream?(request: GraphProviderCollectionRequest): AsyncIterable<GraphFactBatch>;
 }
 
 export interface GraphProviderRunSummary {
@@ -107,6 +138,8 @@ export interface GraphProviderRunSummary {
   readonly collection: GraphFactBatch['status'] | 'not-run' | 'invalid';
   readonly factCount: number;
   readonly diagnostics: readonly GraphDiagnostic[];
+  readonly detectionMs?: number;
+  readonly collectionMs?: number;
 }
 
 export function defineGraphProviderManifest<const TManifest extends GraphProviderManifest>(

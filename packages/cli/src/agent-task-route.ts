@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { projectDeclarationLine } from './graph-package-workspace-algorithms.js';
 import {
   AGENT_TASK_ROUTE_CAPABILITIES,
   AGENT_TASK_ROUTE_SCHEMA_VERSION,
@@ -14,7 +15,7 @@ import { scopedProjectPath } from './utils/scoped-project-path.js';
 import {
   projectRouteRelationHint,
   type ProjectRouteRelationAnchor,
-} from './workspace-knowledge-graph-query.js';
+} from './graph-package-query-adapter.js';
 import type { WorkspaceKnowledgeGraph } from './contracts/workspace-knowledge-graph-contract.js';
 import {
   isAgentTaskGraphRefreshEligible,
@@ -274,9 +275,16 @@ function discovery(
         seeds.push({ id: match.id, artifact: proof.artifact, terms: match.reason.terms });
         directPaths.push(relative);
       }
+      const line =
+        proof.line ??
+        (match.kind === 'symbol' &&
+        proof.provider === match.project + ':workspai.graph.package' &&
+        proof.contentHash
+          ? projectDeclarationLine(input.root, relative, match.label, proof.contentHash)
+          : undefined);
       files.set(relative, {
         path: relative,
-        ...(proof.line && proof.line > 0 ? { line: proof.line } : {}),
+        ...(line && line > 0 ? { line } : {}),
         evidenceId: match.id,
       });
     }

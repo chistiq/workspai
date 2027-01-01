@@ -1,3 +1,5 @@
+import { GraphWorkspaceAlgorithmError } from './graph-package-workspace-algorithms.js';
+import { assignStableGraphProjectIdentities } from './graph-project-identity.js';
 import path from 'path';
 import fsExtra from 'fs-extra';
 
@@ -74,7 +76,7 @@ import {
 import { normalizeRegistryPath } from './utils/registry-path.js';
 import { resolveWorkspaceProfileCompatibility } from './workspace-profile-compatibility.js';
 import {
-  buildProjectKnowledgeGraphReference,
+  buildProjectKnowledgeGraphReferences,
   type ProjectKnowledgeGraphReference,
   workspaceModelProjectRoot,
 } from './workspace-knowledge-graph-projection.js';
@@ -1972,7 +1974,8 @@ async function inferModelDependencyGraph(
       contract,
       now: options.now,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof GraphWorkspaceAlgorithmError) throw error;
     const nodes = model.projects.map((project) => ({ id: project.name, path: project.path }));
     return {
       schemaVersion: 'workspace-dependency-graph.v1',
@@ -2013,25 +2016,32 @@ async function inferModelDependencyGraph(
   }
 }
 
+type WorkspaceModelWriteOptions = {
+  refreshKnowledgeGraph?: boolean;
+  beforePublish?: (graph: WorkspaceKnowledgeGraph) => Promise<void>;
+  removeLegacyProjectGraphs?: boolean;
+};
+
 export async function writeWorkspaceModel(
   model: WorkspaceModel,
   workspacePath: string,
-  options: {
-    refreshKnowledgeGraph?: boolean;
-    beforePublish?: (graph: WorkspaceKnowledgeGraph) => Promise<void>;
-    removeLegacyProjectGraphs?: boolean;
-  } = {}
+  options: WorkspaceModelWriteOptions = {}
 ): Promise<string> {
+  const written = await writeWorkspaceModelWithGraph(model, workspacePath, options);
+  return written.modelPath;
+}
+
+/** Write the model and its graph, returning the already-owned graph to the caller. */
+export async function writeWorkspaceModelWithGraph(
+  model: WorkspaceModel,
+  workspacePath: string,
+  options: WorkspaceModelWriteOptions = {}
+): Promise<{ modelPath: string; knowledgeGraph: WorkspaceKnowledgeGraph }> {
   const contract = model.contracts.exists ? await loadWorkspaceContractSafely(workspacePath) : null;
-  const { buildWorkspaceKnowledgeGraph } = await import('./workspace-knowledge-graph.js');
+  const { resolveWorkspaceKnowledgeGraphForConsumer } =
+    await import('./graph-package-consumer-adapter.js');
   const persistedModel = attachRunCorrelation(model);
-  const previousGraph = options.refreshKnowledgeGraph
-    ? null
-    : await fsExtra
-        .readJson(path.join(workspacePath, WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph))
-        .then((value) => value as WorkspaceKnowledgeGraph)
-        .catch(() => null);
-  const knowledgeGraph = await buildWorkspaceKnowledgeGraph({
+  const knowledgeGraph = await resolveWorkspaceKnowledgeGraphForConsumer({
     workspacePath,
     workspace: {
       name: model.workspace.name,
@@ -2063,14 +2073,23 @@ export async function writeWorkspaceModel(
       hashAlgorithm: 'sha256',
       hash: hashWorkspaceModel(persistedModel),
     },
-    previousGraph,
   });
   const projectGraphArtifacts: Array<{
     rootPath: string;
     relativePath: typeof WORKSPACE_SUPPLEMENTAL_ARTIFACTS.projectKnowledgeGraphReference;
     payload: ProjectKnowledgeGraphReference;
   }> = [];
+  const projectReferenceRequests: Array<{
+    project: WorkspaceModelProject;
+    rootPath: string;
+    projectId: string;
+  }> = [];
   const projectIdsByPhysicalRoot = new Map<string, string>();
+  const graphProjectIdsByPath = new Map(
+    assignStableGraphProjectIdentities(
+      model.projects.map((entry) => ({ id: entry.name, path: entry.path }))
+    ).map((entry) => [entry.path, entry.id])
+  );
   for (const project of model.projects) {
     const projectRoot = workspaceModelProjectRoot(workspacePath, project);
     const projectStat = await fsExtra.stat(projectRoot).catch(() => null);
@@ -2083,10 +2102,24 @@ export async function writeWorkspaceModel(
       );
     }
     projectIdsByPhysicalRoot.set(projectPhysicalRoot, project.name);
-    projectGraphArtifacts.push({
+    projectReferenceRequests.push({
+      project,
       rootPath: projectRoot,
+      projectId: graphProjectIdsByPath.get(project.path)!,
+    });
+  }
+  const projectReferences = buildProjectKnowledgeGraphReferences(
+    knowledgeGraph,
+    projectReferenceRequests.map(({ project, projectId }) => ({
+      projectId,
+      displayName: project.name,
+    }))
+  );
+  for (const [index, request] of projectReferenceRequests.entries()) {
+    projectGraphArtifacts.push({
+      rootPath: request.rootPath,
       relativePath: WORKSPACE_SUPPLEMENTAL_ARTIFACTS.projectKnowledgeGraphReference,
-      payload: buildProjectKnowledgeGraphReference(knowledgeGraph, project.name),
+      payload: projectReferences[index]!,
     });
   }
   const { beforePublish } = options;
@@ -2118,5 +2151,5 @@ export async function writeWorkspaceModel(
       await fsExtra.remove(legacyPath).catch(() => undefined);
     }
   }
-  return publishedPaths[1];
+  return { modelPath: publishedPaths[1]!, knowledgeGraph };
 }

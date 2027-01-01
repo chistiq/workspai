@@ -25,8 +25,13 @@ import {
   validateGraphQualityReport,
 } from '../conformance/index.js';
 
+import { encodeFactBatchIdentity } from '../conformance/portable-identifier-codec.js';
 import { composeGraph } from './compose-graph.js';
 import { digestCanonicalGraphInput } from './digest-canonical-graph-input.js';
+import {
+  buildWorkspaceNativeBundle,
+  projectWorkspaceFactsNative,
+} from './workspace-composition-native.js';
 import {
   projectGraphReference,
   type GraphWorkspaceBuildExecution,
@@ -271,148 +276,272 @@ async function mergeWorkspaceGraphs(
 > {
   const issues: GraphValidationIssue[] = [];
   const projectGraphs = request.projects.map((project) => project.graph);
-  const nodes = mergeIdentities(
-    [...projectGraphs.map((graph) => graph.nodes), overlayGraph.nodes],
-    '/nodes',
-    issues
-  );
-  const edges = mergeIdentities<GraphEdge>(
-    [...projectGraphs.map((graph) => graph.edges), overlayGraph.edges],
-    '/edges',
-    issues
-  );
-  const assertions = mergeIdentities<GraphNaryRelationAssertion>(
-    [...projectGraphs.map((graph) => graph.assertions), overlayGraph.assertions],
-    '/assertions',
-    issues
-  );
+  const ontologyInput = [
+    ...projectGraphs.flatMap((graph) => graph.ontology),
+    ...overlayGraph.ontology,
+  ];
+  const diagnosticsInput = [
+    ...projectGraphs.flatMap((graph) => graph.diagnostics),
+    ...overlayGraph.diagnostics,
+  ];
+  const qualities = [...request.projects.map((project) => project.quality), overlayQuality];
+  let nativeMergeFailure: string | undefined;
+  const nativeBundle = request.ports.native?.sourcePipelineCommand
+    ? (() => {
+        try {
+          return buildWorkspaceNativeBundle(request.ports.native, {
+            nodes: [...projectGraphs.flatMap((graph) => graph.nodes), ...overlayGraph.nodes],
+            edges: [...projectGraphs.flatMap((graph) => graph.edges), ...overlayGraph.edges],
+            assertions: [
+              ...projectGraphs.flatMap((graph) => graph.assertions),
+              ...overlayGraph.assertions,
+            ],
+            disputes: [
+              ...projectGraphs.flatMap((graph) => graph.disputes),
+              ...overlayGraph.disputes,
+            ],
+            unresolved: [
+              ...projectGraphs.flatMap((graph) => graph.unresolved),
+              ...overlayGraph.unresolved,
+            ],
+            ontology: ontologyInput,
+            diagnostics: diagnosticsInput,
+            qualityContract: GRAPH_QUALITY_CONTRACT,
+            qualities,
+            generation: {
+              graphSchema: GRAPH_CANONICAL_GRAPH_CONTRACT,
+              graphVersion: GRAPH_CANONICAL_GRAPH_CONTRACT.version,
+              architectureEpoch: request.policy.composition.architectureEpoch,
+              inputs: request.projects.map((project) => ({
+                identity: project.projectIdentity,
+                generation: project.graph.generation.reference,
+                artifact: project.artifactRef,
+                membership: project.membership,
+              })),
+              projectProofPolicyDigests: projectGraphs.map(
+                (graph) => graph.generation.proofPolicySetDigest
+              ),
+              overlayProofPolicyDigest: overlayGraph.generation.proofPolicySetDigest,
+              projectFactSetDigests: projectGraphs.map((graph) => graph.generation.factSetDigest),
+              overlayFactSetDigest: overlayGraph.generation.factSetDigest,
+              projectProviderSetDigests: projectGraphs.map(
+                (graph) => graph.generation.providerSetDigest
+              ),
+              overlayProviderSetDigest: overlayGraph.generation.providerSetDigest,
+              workspacePolicy: request.policy.composition,
+              projectCompositionPolicyDigests: projectGraphs.map(
+                (graph) => graph.generation.compositionPolicyDigest
+              ),
+              generatedAt,
+              parents: request.projects.map((project) => project.graph.generation.reference.id),
+            },
+          });
+        } catch (error) {
+          nativeMergeFailure = error instanceof Error ? error.message : 'unknown';
+          return null;
+        }
+      })()
+    : null;
+  const mergedNative = nativeBundle?.merged;
+  if (request.ports.native?.sourcePipelineCommand && !nativeBundle) {
+    return [
+      issue(
+        'GRAPH_WORKSPACE_NATIVE_MERGE_FAILED',
+        '/native/workspace-merge',
+        `Rust workspace merge failed (${nativeMergeFailure ?? 'unknown'}); the host did not rerun identity merging in TypeScript.`
+      ),
+    ];
+  }
+  const appendNativeConflicts = (): void => {
+    for (const conflict of mergedNative?.conflicts ?? []) {
+      const path = `/${conflict.field}/${conflict.id}`;
+      issues.push(
+        issue(
+          'GRAPH_WORKSPACE_IDENTITY_CONFLICT',
+          path,
+          'Workspace composition found the same canonical identity with different content.'
+        )
+      );
+    }
+  };
+  const nodes = mergedNative
+    ? (mergedNative.nodes as unknown as GraphCanonicalGraph['nodes'])
+    : mergeIdentities(
+        [...projectGraphs.map((graph) => graph.nodes), overlayGraph.nodes],
+        '/nodes',
+        issues
+      );
+  const edges = mergedNative
+    ? (mergedNative.edges as unknown as GraphCanonicalGraph['edges'])
+    : mergeIdentities<GraphEdge>(
+        [...projectGraphs.map((graph) => graph.edges), overlayGraph.edges],
+        '/edges',
+        issues
+      );
+  const assertions = mergedNative
+    ? (mergedNative.assertions as unknown as GraphCanonicalGraph['assertions'])
+    : mergeIdentities<GraphNaryRelationAssertion>(
+        [...projectGraphs.map((graph) => graph.assertions), overlayGraph.assertions],
+        '/assertions',
+        issues
+      );
+  if (mergedNative) appendNativeConflicts();
   if (issues.length > 0) return issues;
 
-  const ontology = uniqueCanonical([
-    ...projectGraphs.map((graph) => graph.ontology),
-    overlayGraph.ontology,
-  ]);
-  const disputes = mergeIdentities(
-    [...projectGraphs.map((graph) => graph.disputes), overlayGraph.disputes],
-    '/disputes',
-    issues
-  );
-  const unresolved = mergeIdentities(
-    [...projectGraphs.map((graph) => graph.unresolved), overlayGraph.unresolved],
-    '/unresolved',
-    issues
-  );
+  const ontology = mergedNative
+    ? (mergedNative.ontology as GraphCanonicalGraph['ontology'])
+    : uniqueCanonical(projectGraphs.map((graph) => graph.ontology).concat([overlayGraph.ontology]));
+  const disputes = mergedNative
+    ? (mergedNative.disputes as unknown as GraphCanonicalGraph['disputes'])
+    : mergeIdentities(
+        [...projectGraphs.map((graph) => graph.disputes), overlayGraph.disputes],
+        '/disputes',
+        issues
+      );
+  const unresolved = mergedNative
+    ? (mergedNative.unresolved as unknown as GraphCanonicalGraph['unresolved'])
+    : mergeIdentities(
+        [...projectGraphs.map((graph) => graph.unresolved), overlayGraph.unresolved],
+        '/unresolved',
+        issues
+      );
   if (issues.length > 0) return issues;
 
-  const generationBase = Object.freeze({
-    graphSchema: GRAPH_CANONICAL_GRAPH_CONTRACT,
-    architectureEpoch: request.policy.composition.architectureEpoch,
-    ontologySetDigest: await digestCanonicalGraphInput(ontology, request.ports.digest),
-    proofPolicySetDigest: await digestCanonicalGraphInput(
-      [
-        ...projectGraphs.map((graph) => graph.generation.proofPolicySetDigest),
-        overlayGraph.generation.proofPolicySetDigest,
-      ],
-      request.ports.digest
-    ),
-    inputsDigest: await digestCanonicalGraphInput(
-      request.projects.map((project) => ({
-        identity: project.projectIdentity,
-        generation: project.graph.generation.reference,
-        artifact: project.artifactRef,
-        membership: project.membership,
-      })),
-      request.ports.digest
-    ),
-    factSetDigest: await digestCanonicalGraphInput(
-      [
-        ...projectGraphs.map((graph) => graph.generation.factSetDigest),
-        overlayGraph.generation.factSetDigest,
-      ],
-      request.ports.digest
-    ),
-    providerSetDigest: await digestCanonicalGraphInput(
-      [
-        ...projectGraphs.map((graph) => graph.generation.providerSetDigest),
-        overlayGraph.generation.providerSetDigest,
-      ],
-      request.ports.digest
-    ),
-    compositionPolicyDigest: await digestCanonicalGraphInput(
-      {
-        workspacePolicy: request.policy.composition,
-        projectPolicies: projectGraphs.map((graph) => graph.generation.compositionPolicyDigest),
-      },
-      request.ports.digest
-    ),
-  });
-  const graphPayload = {
+  const diagnostics = mergedNative
+    ? (mergedNative.diagnostics as GraphCanonicalGraph['diagnostics'])
+    : uniqueCanonical(
+        projectGraphs.map((graph) => graph.diagnostics).concat([overlayGraph.diagnostics])
+      );
+  const graphPayloadBase = {
     contract: GRAPH_CANONICAL_GRAPH_CONTRACT,
     graphVersion: GRAPH_CANONICAL_GRAPH_CONTRACT.version,
-    generation: generationBase,
     ontology,
     nodes,
     edges,
     assertions,
     disputes,
     unresolved,
-    diagnostics: uniqueCanonical([
-      ...projectGraphs.map((graph) => graph.diagnostics),
-      overlayGraph.diagnostics,
-    ]),
+    diagnostics,
   };
-  const contentDigest = await digestCanonicalGraphInput(
-    graphDigestPayload(graphPayload),
-    request.ports.digest
-  );
-  const generation: GraphGeneration = Object.freeze({
-    reference: Object.freeze({
-      id: `generation:${contentDigest.value.slice(0, 32)}`,
-      generatedAt,
-      contentDigest,
-      parents: request.projects.map((project) => project.graph.generation.reference.id).sort(),
-    }),
-    ...generationBase,
-  });
-  const graph: GraphCanonicalGraph = Object.freeze({ ...graphPayload, generation });
+  let generation: GraphGeneration;
+  if (nativeBundle?.generation) {
+    generation = nativeBundle.generation as unknown as GraphGeneration;
+  } else {
+    const generationBase = Object.freeze({
+      graphSchema: GRAPH_CANONICAL_GRAPH_CONTRACT,
+      architectureEpoch: request.policy.composition.architectureEpoch,
+      ontologySetDigest: await digestCanonicalGraphInput(ontology, request.ports.digest),
+      proofPolicySetDigest: await digestCanonicalGraphInput(
+        [
+          ...projectGraphs.map((graph) => graph.generation.proofPolicySetDigest),
+          overlayGraph.generation.proofPolicySetDigest,
+        ],
+        request.ports.digest
+      ),
+      inputsDigest: await digestCanonicalGraphInput(
+        request.projects.map((project) => ({
+          identity: project.projectIdentity,
+          generation: project.graph.generation.reference,
+          artifact: project.artifactRef,
+          membership: project.membership,
+        })),
+        request.ports.digest
+      ),
+      factSetDigest: await digestCanonicalGraphInput(
+        [
+          ...projectGraphs.map((graph) => graph.generation.factSetDigest),
+          overlayGraph.generation.factSetDigest,
+        ],
+        request.ports.digest
+      ),
+      providerSetDigest: await digestCanonicalGraphInput(
+        [
+          ...projectGraphs.map((graph) => graph.generation.providerSetDigest),
+          overlayGraph.generation.providerSetDigest,
+        ],
+        request.ports.digest
+      ),
+      compositionPolicyDigest: await digestCanonicalGraphInput(
+        {
+          workspacePolicy: request.policy.composition,
+          projectPolicies: projectGraphs.map((graph) => graph.generation.compositionPolicyDigest),
+        },
+        request.ports.digest
+      ),
+    });
+    const contentDigest = await digestCanonicalGraphInput(
+      graphDigestPayload({ ...graphPayloadBase, generation: generationBase }),
+      request.ports.digest
+    );
+    generation = Object.freeze({
+      reference: Object.freeze({
+        id: `generation:${contentDigest.value.slice(0, 32)}`,
+        generatedAt,
+        contentDigest,
+        parents: request.projects.map((project) => project.graph.generation.reference.id).sort(),
+      }),
+      ...generationBase,
+    });
+  }
+  const graph: GraphCanonicalGraph = Object.freeze({ ...graphPayloadBase, generation });
 
-  const proofStates: Record<GraphProofState, number> = {
-    supported: 0,
-    corroborated: 0,
-    verified: 0,
-    disputed: 0,
-    insufficient: 0,
-    unresolved: 0,
-  };
-  for (const edge of edges) proofStates[edge.proof.state] += 1;
-  for (const assertion of assertions) proofStates[assertion.proof.state] += 1;
-  const qualities = [...request.projects.map((project) => project.quality), overlayQuality];
-  const connected = new Set([
-    ...edges.flatMap((edge) => [edge.from, edge.to]),
-    ...assertions.flatMap((assertion) => assertion.participants.map((entry) => entry.entity.id)),
-  ]);
-  const quality: GraphQualityReport = Object.freeze({
-    contract: GRAPH_QUALITY_CONTRACT,
-    generation: generation.reference,
-    integrity: qualities.some((entry) => entry.integrity === 'blocked')
-      ? 'blocked'
-      : qualities.some((entry) => entry.integrity === 'attention') ||
-          disputes.length > 0 ||
-          unresolved.length > 0
-        ? 'attention'
-        : 'pass',
-    determinism: qualities.every((entry) => entry.determinism === 'pass') ? 'pass' : 'blocked',
-    incrementalEquivalence: 'not-assessed',
-    coverage: uniqueCanonical(qualities.map((entry) => entry.coverage)),
-    proofStates: Object.freeze(proofStates),
-    unknownZones: uniqueCanonical(qualities.map((entry) => entry.unknownZones)),
-    unsupportedZones: uniqueCanonical(qualities.map((entry) => entry.unsupportedZones)),
-    staleZones: uniqueCanonical(qualities.map((entry) => entry.staleZones)),
-    conflicts: disputes,
-    orphans: Object.freeze(nodes.filter((node) => !connected.has(node.id))),
-    providerFailures: uniqueCanonical(qualities.map((entry) => entry.providerFailures)),
-    releaseClaims: Object.freeze([]),
-  });
+  let quality: GraphQualityReport;
+  if (nativeBundle?.quality) {
+    const nativeQuality = nativeBundle.quality;
+    const sorted = <T>(values: readonly T[]): readonly T[] =>
+      Object.freeze(
+        [...values].sort((left, right) => canonical(left).localeCompare(canonical(right)))
+      );
+    quality = Object.freeze({
+      ...(nativeQuality as unknown as GraphQualityReport),
+      coverage: sorted(nativeQuality.coverage as GraphQualityReport['coverage']),
+      unknownZones: sorted(nativeQuality.unknownZones as GraphQualityReport['unknownZones']),
+      unsupportedZones: sorted(
+        nativeQuality.unsupportedZones as GraphQualityReport['unsupportedZones']
+      ),
+      staleZones: sorted(nativeQuality.staleZones as GraphQualityReport['staleZones']),
+      providerFailures: sorted(
+        nativeQuality.providerFailures as GraphQualityReport['providerFailures']
+      ),
+    });
+  } else {
+    const proofStates: Record<GraphProofState, number> = {
+      supported: 0,
+      corroborated: 0,
+      verified: 0,
+      disputed: 0,
+      insufficient: 0,
+      unresolved: 0,
+    };
+    for (const edge of edges) proofStates[edge.proof.state] += 1;
+    for (const assertion of assertions) proofStates[assertion.proof.state] += 1;
+    const connected = new Set([
+      ...edges.flatMap((edge) => [edge.from, edge.to]),
+      ...assertions.flatMap((assertion) => assertion.participants.map((entry) => entry.entity.id)),
+    ]);
+    quality = Object.freeze({
+      contract: GRAPH_QUALITY_CONTRACT,
+      generation: generation.reference,
+      integrity: qualities.some((entry) => entry.integrity === 'blocked')
+        ? 'blocked'
+        : qualities.some((entry) => entry.integrity === 'attention') ||
+            disputes.length > 0 ||
+            unresolved.length > 0
+          ? 'attention'
+          : 'pass',
+      determinism: qualities.every((entry) => entry.determinism === 'pass') ? 'pass' : 'blocked',
+      incrementalEquivalence: 'not-assessed',
+      coverage: uniqueCanonical(qualities.map((entry) => entry.coverage)),
+      proofStates: Object.freeze(proofStates),
+      unknownZones: uniqueCanonical(qualities.map((entry) => entry.unknownZones)),
+      unsupportedZones: uniqueCanonical(qualities.map((entry) => entry.unsupportedZones)),
+      staleZones: uniqueCanonical(qualities.map((entry) => entry.staleZones)),
+      conflicts: disputes,
+      orphans: Object.freeze(nodes.filter((node) => !connected.has(node.id))),
+      providerFailures: uniqueCanonical(qualities.map((entry) => entry.providerFailures)),
+      releaseClaims: Object.freeze([]),
+    });
+  }
   const graphValidation = validateCanonicalGraph(graph, CORE_GRAPH_ONTOLOGY_PROFILE);
   if (!graphValidation.accepted) return graphValidation.issues;
   const qualityValidation = validateGraphQualityReport(quality);
@@ -422,7 +551,8 @@ async function mergeWorkspaceGraphs(
 
 function workspaceCompositionBatch(
   request: GraphWorkspaceBuildRequest,
-  observedAt: string
+  observedAt: string,
+  nativeFacts?: readonly GraphWorkspaceFact[]
 ): GraphFactBatch {
   const scope = request.context.scope;
   return Object.freeze({
@@ -431,7 +561,10 @@ function workspaceCompositionBatch(
       id: WORKSPACE_COMPOSITION_PROVIDER_ID,
       version: workspaceCompositionManifest.version,
     },
-    batchId: `batch:workspace-composition:${request.context.workspaceId}`,
+    batchId: encodeFactBatchIdentity(
+      WORKSPACE_COMPOSITION_PROVIDER_ID,
+      `workspace:${request.context.workspaceId}`
+    ),
     scope,
     inputs: Object.freeze(
       request.projects.map((project) => ({
@@ -440,7 +573,8 @@ function workspaceCompositionBatch(
       }))
     ),
     facts: Object.freeze(
-      membershipFacts(scope, request.context.workspaceId, request.projects, observedAt)
+      nativeFacts ??
+        membershipFacts(scope, request.context.workspaceId, request.projects, observedAt)
     ),
     diagnostics: [],
     coverage: Object.freeze([
@@ -545,7 +679,50 @@ export async function buildWorkspaceGraph(
 
   request.ports.cancellation.throwIfAborted();
   const observedAt = request.ports.clock.now().toISOString();
-  const batch = workspaceCompositionBatch(request, observedAt);
+  const native = request.ports.native;
+  let nativeFacts: readonly GraphWorkspaceFact[] | undefined;
+  if (native?.sourcePipelineCommand) {
+    const projection = projectWorkspaceFactsNative(native, {
+      workspaceId: request.context.workspaceId,
+      providerId: WORKSPACE_COMPOSITION_PROVIDER_ID,
+      providerVersion: workspaceCompositionManifest.version,
+      scope: request.context.scope,
+      projects: request.projects.map((project) => ({
+        projectIdentity: project.projectIdentity,
+        projectScope: project.graph.nodes.find(
+          (node) =>
+            node.scope.kind === 'project' && node.scope.projectIds.includes(project.projectIdentity)
+        )!.scope,
+        generationId: project.graph.generation.reference.id,
+        artifactRef: project.artifactRef,
+        membership: project.membership,
+        digest: project.graph.generation.reference.contentDigest,
+      })),
+    });
+    if (projection.canonicalFacts.length !== projection.factCount) {
+      return {
+        accepted: false,
+        code: 'composition-failed',
+        issues: [
+          issue(
+            'GRAPH_WORKSPACE_NATIVE_PROJECTION_INVALID',
+            '/native/workspace-facts',
+            'Rust returned a workspace projection that could not be decoded completely.'
+          ),
+        ],
+      };
+    }
+    nativeFacts = Object.freeze(
+      projection.canonicalFacts.map((canonicalFact, index) => {
+        const fact = JSON.parse(canonicalFact) as GraphWorkspaceFact;
+        if (fact.factId !== projection.factIds[index]) {
+          throw new Error('workspace-native-fact-id-mismatch');
+        }
+        return Object.freeze({ ...fact, observedAt });
+      })
+    );
+  }
+  const batch = workspaceCompositionBatch(request, observedAt, nativeFacts);
   const admitted = admitGraphProviderOutput(workspaceCompositionManifest, batch);
   if (!admitted.accepted) {
     return {
@@ -575,6 +752,19 @@ export async function buildWorkspaceGraph(
     };
   }
 
+  if (composed.value.representation !== 'materialized') {
+    return {
+      accepted: false,
+      code: 'composition-failed',
+      issues: [
+        issue(
+          'GRAPH_NATIVE_SNAPSHOT_UNMATERIALIZED',
+          '/graph',
+          'Workspace merge requires an explicit materialized graph.'
+        ),
+      ],
+    };
+  }
   const merged = await mergeWorkspaceGraphs(
     request,
     composed.value.graph,

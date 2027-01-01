@@ -8,6 +8,7 @@ import { createRequire } from 'module';
 import fsExtra from 'fs-extra';
 
 import { computeInputsHash } from './contracts/freshness-metadata-contract.js';
+import { buildCleanGitEnv } from './utils/git-worktree.js';
 import type { WorkspaceModel } from './workspace-model.js';
 import {
   firstExistingWorkspaceArtifactPath,
@@ -181,10 +182,11 @@ function isFingerprintSourcePath(relativePath: string): boolean {
  */
 async function gitProjectSourceFingerprint(projectDir: string): Promise<string[] | null> {
   try {
+    const env = buildCleanGitEnv();
     const { stdout: rootOutput } = await execFileAsync(
       'git',
       ['-C', projectDir, 'rev-parse', '--show-toplevel'],
-      { encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024 }
+      { env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024 }
     );
     const repositoryRoot = rootOutput.trim();
     if (!repositoryRoot) return null;
@@ -195,18 +197,18 @@ async function gitProjectSourceFingerprint(projectDir: string): Promise<string[]
     const { stdout: treeOutput } = await execFileAsync(
       'git',
       ['-C', repositoryRoot, 'rev-parse', treeish],
-      { encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024 }
+      { env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1024 * 1024 }
     );
     const [changed, untracked] = await Promise.all([
       execFileAsync(
         'git',
         ['-C', repositoryRoot, 'diff', '--name-only', '-z', 'HEAD', '--', pathspec],
-        { encoding: 'buffer', timeout: 20_000, maxBuffer: 64 * 1024 * 1024 }
+        { env, encoding: 'buffer', timeout: 20_000, maxBuffer: 64 * 1024 * 1024 }
       ),
       execFileAsync(
         'git',
         ['-C', repositoryRoot, 'ls-files', '--others', '--exclude-standard', '-z', '--', pathspec],
-        { encoding: 'buffer', timeout: 20_000, maxBuffer: 64 * 1024 * 1024 }
+        { env, encoding: 'buffer', timeout: 20_000, maxBuffer: 64 * 1024 * 1024 }
       ),
     ]);
     const dirtyPaths = new Set(

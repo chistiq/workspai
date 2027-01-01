@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
+import { createNodeRustWasmGraphNativePort } from '../../src/adapters/node/rust-wasm-engine.js';
 
 import {
   GRAPH_STANDARD_COMPOSITION_POLICY,
@@ -112,7 +113,9 @@ function ports(): GraphExecutionPorts {
   };
 }
 
-async function workspaceBuild() {
+async function workspaceBuild(
+  native?: Awaited<ReturnType<typeof createNodeRustWasmGraphNativePort>>
+) {
   const result = await buildWorkspaceGraph({
     context: {
       workspaceId: workspaceScope.workspaceId,
@@ -133,14 +136,47 @@ async function workspaceBuild() {
       redactionProfile: 'portable-default',
       composition: GRAPH_STANDARD_COMPOSITION_POLICY,
     },
-    ports: ports(),
+    ports: { ...ports(), ...(native ? { native } : {}) },
   });
-  expect(result.accepted).toBe(true);
-  if (!result.accepted) throw new Error('workspace build failed');
+  expect(result.accepted, result.accepted ? '' : JSON.stringify(result.issues)).toBe(true);
+  if (!result.accepted) throw new Error(`workspace build failed: ${JSON.stringify(result.issues)}`);
   return result.value;
 }
 
 describe('writeWorkspaceGraphGeneration', () => {
+  it('projects workspace membership facts in Rust with identical graph output', async () => {
+    const baseline = await workspaceBuild();
+    const native = await createNodeRustWasmGraphNativePort(
+      new URL('../../dist/native/graph-engine.wasm', import.meta.url)
+    );
+    if (!native.sourcePipelineCommand) throw new Error('source-pipeline-command-unavailable');
+    const commandOps: number[] = [];
+    const sourcePipelineCommand = native.sourcePipelineCommand;
+    const instrumentedNative = {
+      ...native,
+      sourcePipelineCommand: (
+        request: Uint8Array,
+        notePhase?: (phase: 'allocate' | 'execute' | 'copy') => void
+      ) => {
+        commandOps.push(
+          new DataView(request.buffer, request.byteOffset, request.byteLength).getUint32(8, true)
+        );
+        return sourcePipelineCommand.call(native, request, notePhase);
+      },
+    };
+    const projected = await workspaceBuild(instrumentedNative);
+    expect(commandOps).toEqual([51, 55]);
+    expect(projected.graph?.edges).toEqual(baseline.graph?.edges);
+    expect(projected.graph?.nodes).toEqual(baseline.graph?.nodes);
+    expect(projected.graph?.unresolved).toEqual(baseline.graph?.unresolved);
+    expect(projected.graph?.generation).toEqual(baseline.graph?.generation);
+    expect(projected.quality.graph).toEqual(baseline.quality.graph);
+    expect(projected.graph?.generation.reference.contentDigest).toEqual(
+      baseline.graph?.generation.reference.contentDigest
+    );
+    expect(projected.metrics.workspaceFacts).toBe(baseline.metrics.workspaceFacts);
+  });
+
   it('publishes canonical immutable workspace artifacts through the injected store', async () => {
     const build = await workspaceBuild();
     const publish = vi.fn(async (publicationRequest: GraphProjectPublicationRequest) => ({

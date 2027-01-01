@@ -4,6 +4,10 @@ import type { WorkspaceKnowledgeGraph } from '../contracts/workspace-knowledge-g
 import { WorkspaceGraphStreamPublisher } from '../workspace-graph-stream.js';
 import { hashWorkspaceModel } from '../workspace-model-hash.js';
 import type { WorkspaceModel } from '../workspace-model.js';
+import {
+  createWorkspaceKnowledgeGraphGeneration,
+  sealWorkspaceKnowledgeGraph,
+} from '../workspace-knowledge-graph-generation.js';
 
 function model(projectNames: string[]): WorkspaceModel {
   return {
@@ -41,7 +45,7 @@ function model(projectNames: string[]): WorkspaceModel {
 }
 
 function graph(currentModel: WorkspaceModel, ids: string[]): WorkspaceKnowledgeGraph {
-  return {
+  return sealWorkspaceKnowledgeGraph({
     schemaVersion: 'workspace-knowledge-graph.v1',
     generatedAt: currentModel.generatedAt,
     source: {
@@ -76,7 +80,17 @@ function graph(currentModel: WorkspaceModel, ids: string[]): WorkspaceKnowledgeG
       secretValuesEmitted: false,
     },
     diagnostics: [],
-  };
+    generation: createWorkspaceKnowledgeGraphGeneration([
+      {
+        scopeId: 'workspace:fixture',
+        graphContractId: 'workspace-knowledge-graph',
+        graphContractVersion: 'v1',
+        inputsDigest: 'a'.repeat(64),
+        providerSetDigest: 'b'.repeat(64),
+        compositionPolicyDigest: 'c'.repeat(64),
+      },
+    ]),
+  });
 }
 
 describe('WorkspaceGraphStreamPublisher', () => {

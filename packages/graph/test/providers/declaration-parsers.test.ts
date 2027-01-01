@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   parseBazelBuildDocument,
   parseCmakeBuildDocument,
-} from '../../src/providers/build-topology.js';
-import { parseProtobufDocument } from '../../src/providers/protobuf-topology.js';
+} from '../support/build-topology-oracle.js';
+import { parseProtobufDocument } from '../support/protobuf-topology-oracle.js';
 
 describe('bounded declaration parsers', () => {
   it('extracts portable Bazel targets and literal dependencies', () => {

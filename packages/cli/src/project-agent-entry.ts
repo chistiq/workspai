@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { resolveGraphProjectScopeId } from './graph-project-identity.js';
 
 import {
   WORKSPACE_INTELLIGENCE_ARTIFACTS,
@@ -21,7 +22,7 @@ import type { ProjectContextAgent } from './project-intelligence-lens.js';
 import { assertJsonSchemaContract } from './utils/json-schema-contract.js';
 import { readWorkspaceKnowledgeGraphSnapshot } from './workspace-knowledge-graph-snapshot.js';
 import {
-  projectWorkspaceKnowledgeGraph,
+  buildProjectKnowledgeGraphReference,
   type ProjectKnowledgeGraphReference,
 } from './workspace-knowledge-graph-projection.js';
 import { hashCanonicalJson } from './workspace-model-hash.js';
@@ -543,6 +544,32 @@ export async function buildAgentBootstrapReceipt(input: {
     WORKSPACE_INTELLIGENCE_ARTIFACTS.model,
     WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph,
   ];
+  const inputValidationRequested = input.validateLiveInputs !== false;
+  let compatibleSnapshot:
+    Extract<WorkspaceKnowledgeGraphSnapshotResult, { status: 'hit' }> | undefined;
+  let checkedGraphSnapshot: WorkspaceKnowledgeGraphSnapshotResult;
+  try {
+    checkedGraphSnapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath, {
+      validateLiveInputs: inputValidationRequested,
+      includeInputDiagnostics: inputValidationRequested,
+      includeRefreshBase: input.onSnapshot !== undefined,
+      onCompatibleSnapshot: (snapshot) => {
+        compatibleSnapshot = snapshot;
+      },
+    });
+  } catch (error) {
+    checkedGraphSnapshot = {
+      status: 'miss',
+      reason: isFilesystemReadDenied(error) ? 'permission-denied' : 'input-scan-failed',
+    };
+  }
+  input.onSnapshot?.(checkedGraphSnapshot);
+  // The compatible snapshot supports bootstrap contract diagnostics only.
+  // Consumers receive the live verdict through onSnapshot.
+  const graphSnapshot =
+    checkedGraphSnapshot.status === 'hit' || checkedGraphSnapshot.reason === 'permission-denied'
+      ? checkedGraphSnapshot
+      : (compatibleSnapshot ?? checkedGraphSnapshot);
   const missingCanonical = canonicalFiles.filter(
     (relativePath) => !fs.existsSync(path.join(workspacePath, relativePath))
   );
@@ -557,18 +584,34 @@ export async function buildAgentBootstrapReceipt(input: {
   const invalidCanonical: string[] = [];
   let canonicalModel: Record<string, unknown> | null = null;
   let canonicalGraph: Record<string, unknown> | null = null;
+  let canonicalGraphContractValid = false;
   for (const relativePath of canonicalFiles) {
     if (missingCanonical.includes(relativePath)) continue;
     try {
+      if (relativePath === WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph) {
+        if (graphSnapshot.status !== 'hit') {
+          invalidCanonical.push(relativePath);
+          continue;
+        }
+        assertWorkspaceArtifactContract(relativePath, graphSnapshot.graph, relativePath);
+        canonicalGraph = graphSnapshot.graph as unknown as Record<string, unknown>;
+        canonicalGraphContractValid = true;
+        continue;
+      }
+      if (
+        relativePath === WORKSPACE_INTELLIGENCE_ARTIFACTS.model &&
+        graphSnapshot.status === 'hit'
+      ) {
+        assertWorkspaceArtifactContract(relativePath, graphSnapshot.model, relativePath);
+        canonicalModel = graphSnapshot.model as unknown as Record<string, unknown>;
+        continue;
+      }
       const payload = JSON.parse(
         await fsp.readFile(path.join(workspacePath, relativePath), 'utf8')
       );
       assertWorkspaceArtifactContract(relativePath, payload, relativePath);
       if (relativePath === WORKSPACE_INTELLIGENCE_ARTIFACTS.model) {
         canonicalModel = payload as Record<string, unknown>;
-      }
-      if (relativePath === WORKSPACE_INTELLIGENCE_ARTIFACTS.knowledgeGraph) {
-        canonicalGraph = payload as Record<string, unknown>;
       }
     } catch (error) {
       if (isFilesystemReadDenied(error)) throw error;
@@ -583,11 +626,47 @@ export async function buildAgentBootstrapReceipt(input: {
       : `Canonical evidence failed contract validation: ${invalidCanonical.join(', ')}.`
   );
 
+  const canonicalGraphBound =
+    canonicalModel !== null && canonicalGraph !== null && canonicalGraphContractValid;
+  check(
+    'canonical-graph-binding',
+    canonicalGraphBound ? 'passed' : 'failed',
+    canonicalGraphBound
+      ? 'The independent graph is bound to the exact canonical model and topology.'
+      : 'The canonical graph has stale model binding or a previous producer; refresh workspace intelligence.'
+  );
+
+  const modelProjects = Array.isArray(canonicalModel?.projects)
+    ? (canonicalModel.projects as Array<Record<string, unknown>>)
+    : [];
+  const boundModelProject = modelProjects.find(
+    (project) =>
+      typeof project.path === 'string' &&
+      path.resolve(
+        typeof project.absolutePath === 'string'
+          ? project.absolutePath
+          : path.resolve(workspacePath, project.path)
+      ) === path.resolve(projectPath)
+  );
+  let canonicalProjectId: string | undefined;
+  if (canonicalGraph && canonicalGraphBound) {
+    try {
+      canonicalProjectId = resolveGraphProjectScopeId(
+        canonicalGraph as unknown as WorkspaceKnowledgeGraph,
+        context.project.name,
+        typeof boundModelProject?.path === 'string'
+          ? boundModelProject.path
+          : context.project.relativePath
+      );
+    } catch {
+      // An ambiguous display name cannot authorize a project-specific reference.
+    }
+  }
   const projectGraphRelativePath = WORKSPACE_SUPPLEMENTAL_ARTIFACTS.projectKnowledgeGraphReference;
   const projectGraphPath = path.join(projectPath, projectGraphRelativePath);
   let projectGraphStatus: AgentEntryCheckStatus = 'failed';
   let projectGraphMessage = 'The project Knowledge Graph reference is missing.';
-  if (fs.existsSync(projectGraphPath) && canonicalGraph) {
+  if (fs.existsSync(projectGraphPath) && canonicalGraph && canonicalGraphBound) {
     try {
       const projectGraphReference = JSON.parse(
         await fsp.readFile(projectGraphPath, 'utf8')
@@ -597,8 +676,9 @@ export async function buildAgentBootstrapReceipt(input: {
         projectGraphReference,
         projectGraphRelativePath
       );
-      const expectedGraph = projectWorkspaceKnowledgeGraph(
+      const expectedReference = buildProjectKnowledgeGraphReference(
         canonicalGraph as unknown as WorkspaceKnowledgeGraph,
+        canonicalProjectId ?? context.project.name,
         context.project.name
       );
       const { integrity: _integrity, ...referencePayload } = projectGraphReference;
@@ -606,7 +686,12 @@ export async function buildAgentBootstrapReceipt(input: {
       const validReference =
         projectGraphReference.project.name === context.project.name &&
         projectGraphReference.canonical.sourceHash === canonicalSource?.hash &&
-        projectGraphReference.canonical.projectionHash === hashCanonicalJson(expectedGraph) &&
+        projectGraphReference.generatedAt === expectedReference.generatedAt &&
+        projectGraphReference.canonical.graph === expectedReference.canonical.graph &&
+        projectGraphReference.canonical.boundedQuery === expectedReference.canonical.boundedQuery &&
+        projectGraphReference.canonical.projectionHash ===
+          expectedReference.canonical.projectionHash &&
+        projectGraphReference.integrity.payloadHash === expectedReference.integrity.payloadHash &&
         projectGraphReference.integrity.payloadHash === hashCanonicalJson(referencePayload);
       if (validReference) {
         projectGraphStatus = 'passed';
@@ -633,15 +718,16 @@ export async function buildAgentBootstrapReceipt(input: {
   const graphEntities = Array.isArray(canonicalGraph?.entities)
     ? (canonicalGraph.entities as Array<Record<string, unknown>>)
     : [];
-  const modelProjects = Array.isArray(canonicalModel?.projects)
-    ? (canonicalModel.projects as Array<Record<string, unknown>>)
-    : [];
   const canonicalMembershipValid =
     invalidCanonical.length === 0 &&
+    canonicalGraphBound &&
     modelWorkspace?.name === context.workspace.name &&
     graphWorkspace?.name === context.workspace.name &&
-    modelProjects.some((project) => project.name === context.project.name) &&
-    graphEntities.some((entity) => entity.projectId === context.project.name);
+    (boundModelProject
+      ? boundModelProject.name === context.project.name
+      : modelProjects.filter((project) => project.name === context.project.name).length === 1) &&
+    canonicalProjectId !== undefined &&
+    graphEntities.some((entity) => entity.projectId === canonicalProjectId);
   check(
     'canonical-project-membership',
     canonicalMembershipValid ? 'passed' : 'failed',
@@ -663,36 +749,22 @@ export async function buildAgentBootstrapReceipt(input: {
   let liveInputsValidated = false;
   let liveInputCheck: AgentBootstrapReceipt['checks'][number];
   if (input.validateLiveInputs !== false) {
-    try {
-      const snapshot = await readWorkspaceKnowledgeGraphSnapshot(workspacePath, {
-        includeInputDiagnostics: true,
-        includeRefreshBase: input.onSnapshot !== undefined,
-      });
-      input.onSnapshot?.(snapshot);
-      liveInputsValidated = snapshot.status === 'hit';
-      const liveInputMessage =
-        snapshot.status === 'hit'
-          ? 'Live project inputs match the persisted Model and Knowledge Graph snapshot.'
-          : snapshot.reason === 'permission-denied'
-            ? 'Canonical evidence is not readable. Request host read permission for the resolved workspace and retry; no intelligence refresh is required to recover access.'
-            : `Live project inputs could not be validated (${snapshot.reason}); inspect that cause before authorizing any intelligence refresh.`;
-      liveInputCheck = {
-        id: 'live-inputs',
-        status: liveInputsValidated ? 'passed' : 'failed',
-        message: liveInputMessage,
-        ...(snapshot.status === 'miss' && snapshot.inputValidation
-          ? { inputValidation: snapshot.inputValidation }
-          : {}),
-      };
-    } catch (error) {
-      if (isFilesystemReadDenied(error)) throw error;
-      input.onSnapshot?.({ status: 'miss', reason: 'input-scan-failed' });
-      liveInputCheck = {
-        id: 'live-inputs',
-        status: 'failed',
-        message: 'Live project inputs could not be validated against canonical graph evidence.',
-      };
-    }
+    liveInputsValidated =
+      checkedGraphSnapshot.status === 'hit' && checkedGraphSnapshot.liveInputsVerified;
+    const liveInputMessage =
+      checkedGraphSnapshot.status === 'hit'
+        ? 'Live project inputs match the persisted Model and Knowledge Graph snapshot.'
+        : checkedGraphSnapshot.reason === 'permission-denied'
+          ? 'Canonical evidence is not readable. Request host read permission for the resolved workspace and retry; no intelligence refresh is required to recover access.'
+          : `Live project inputs could not be validated (${checkedGraphSnapshot.reason}); inspect that cause before authorizing any intelligence refresh.`;
+    liveInputCheck = {
+      id: 'live-inputs',
+      status: liveInputsValidated ? 'passed' : 'failed',
+      message: liveInputMessage,
+      ...(checkedGraphSnapshot.status === 'miss' && checkedGraphSnapshot.inputValidation
+        ? { inputValidation: checkedGraphSnapshot.inputValidation }
+        : {}),
+    };
   } else {
     liveInputCheck = {
       id: 'live-inputs',
@@ -756,7 +828,7 @@ export async function buildAgentBootstrapReceipt(input: {
     }
     if (unvalidatedLifecycle?.active) {
       const appliesToProject = unvalidatedLifecycle.active.scope.projects.includes(
-        context.project.name
+        canonicalProjectId ?? context.project.name
       );
       activeGoal = {
         present: true,
@@ -773,7 +845,9 @@ export async function buildAgentBootstrapReceipt(input: {
       try {
         const lifecycle = await inspectGoalLifecycle({ workspacePath, validateBindings: true });
         if (lifecycle.active) {
-          const appliesToProject = lifecycle.active.scope.projects.includes(context.project.name);
+          const appliesToProject = lifecycle.active.scope.projects.includes(
+            canonicalProjectId ?? context.project.name
+          );
           activeGoal = {
             present: true,
             appliesToProject,
